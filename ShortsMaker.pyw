@@ -83,6 +83,9 @@ HELP = ("한 줄에 쇼츠 1개 ─ 시작-끝 제목   (시간과 제목 사이
 GUI_PRESET_KEYS = {
     "화면모드", "배경색", "세로이동", "위자르기", "아래자르기",
     "원본확대", "가로이동", "원본세로이동",
+    "상단크기", "상단가로", "상단세로",
+    "하단크기", "하단가로", "하단세로",
+    "하단2크기", "하단2가로", "하단2세로",
     "제목", "제목크기", "제목가로비율", "제목색", "제목Y",
     "자막", "자막스타일", "글자크기", "글자색", "박스색", "강조색",
     "바높이", "간격", "테두리두께", "반응형", "모델", "가속", "영상인코더",
@@ -327,6 +330,23 @@ class App:
         self.v_video = tk.StringVar(value=st.get("video", ""))
         self.v_top = tk.StringVar(value=st.get("top", S["상단이미지"]))
         self.v_bot = tk.StringVar(value=st.get("bottom", S["하단이미지"]))
+        self.v_bot2 = tk.StringVar(value=st.get("bottom2", S["하단이미지2"]))
+        # 로고 크기(%)·가로·세로 이동(px) — 상단 1 · 하단 2
+        def g(key, val, dflt):
+            raw = st.get(key, val)
+            try:
+                return f"{float(raw):g}"
+            except (TypeError, ValueError):
+                return f"{dflt:g}"
+        self.v_lg_tp = tk.StringVar(value=g("top_pct", S["상단크기"], 100))
+        self.v_lg_tx = tk.StringVar(value=g("top_x", S["상단가로"], 0))
+        self.v_lg_ty = tk.StringVar(value=g("top_y", S["상단세로"], 0))
+        self.v_lg_bp = tk.StringVar(value=g("bot_pct", S["하단크기"], 100))
+        self.v_lg_bx = tk.StringVar(value=g("bot_x", S["하단가로"], 0))
+        self.v_lg_by = tk.StringVar(value=g("bot_y", S["하단세로"], 0))
+        self.v_lg_b2p = tk.StringVar(value=g("bot2_pct", S["하단2크기"], 100))
+        self.v_lg_b2x = tk.StringVar(value=g("bot2_x", S["하단2가로"], 0))
+        self.v_lg_b2y = tk.StringVar(value=g("bot2_y", S["하단2세로"], 0))
         self.v_out = tk.StringVar(value=st.get("out", str(sm.완성)))
         self.v_dur = tk.StringVar(value="")
         self.v_sub = tk.BooleanVar(value=st.get("sub", S["자막"]))
@@ -406,7 +426,9 @@ class App:
 
         # 설정이 바뀌면 미리보기 다시 (디바운스)
         self.preview_vars = [
-            self.v_video, self.v_top, self.v_bot, self.v_mode, self.v_bgcolor, self.v_vshift,
+            self.v_video, self.v_top, self.v_bot, self.v_bot2, self.v_mode, self.v_bgcolor, self.v_vshift,
+            self.v_lg_tp, self.v_lg_tx, self.v_lg_ty, self.v_lg_bp, self.v_lg_bx, self.v_lg_by,
+            self.v_lg_b2p, self.v_lg_b2x, self.v_lg_b2y,
             self.v_zoom, self.v_hpan, self.v_vpan,
             self.v_crop_t, self.v_crop_b, self.v_title, self.v_job_title,
             self.v_tfont, self.v_tsize, self.v_tratio, self.v_ty,
@@ -565,6 +587,7 @@ class App:
         self.pw.add(holder, minsize=LEFT_MIN, stretch="always", sticky="nsew")
 
         self._card_files()
+        self._card_logo()
         self._card_jobs()
         self._card_background()
         self._card_title()
@@ -836,10 +859,38 @@ class App:
         self.path_row(body, 0, "원본 영상", self.v_video, self.pick_video)
         tk.Label(body, textvariable=self.v_dur, bg=CARD, fg=ACCENT, font=F_BOLD, anchor="w").grid(
             row=1, column=1, sticky="w")
-        self.path_row(body, 2, "상단 이미지", self.v_top, lambda: self.pick_image(self.v_top, "상단"), clear=True)
-        self.path_row(body, 3, "하단 이미지", self.v_bot, lambda: self.pick_image(self.v_bot, "하단"), clear=True)
-        self.hint(body, 4, "크기·비율은 상관없습니다 — 영상 위·아래 빈 자리에 비율을 지켜 자동으로 맞춰 들어갑니다. (투명 PNG 그대로)")
-        self.path_row(body, 5, "저장 폴더", self.v_out, self.pick_out)
+        self.path_row(body, 2, "저장 폴더", self.v_out, self.pick_out)
+        self.hint(body, 3, "로고(상단 1개 · 하단 2개)는 아래 '로고' 카드에서 고르고 크기·위치를 맞춥니다.")
+
+    def logo_row(self, body, r, text, var, browse, pct, dx, dy):
+        """로고 한 칸 — 파일 줄(찾기·✕) + 바로 아래 크기·가로·세로 조절 줄"""
+        self.label(body, r, text)
+        f = tk.Frame(body, bg=CARD)
+        f.grid(row=r, column=1, columnspan=2, sticky="ew", pady=(5, 0))
+        ttk.Entry(f, textvariable=var, font=F_INPUT).pack(side="left", fill="x", expand=True)
+        ttk.Button(f, text="찾기", width=6, command=browse).pack(side="left", padx=(8, 0))
+        ttk.Button(f, text="✕", width=3, command=lambda: var.set("")).pack(side="left", padx=(5, 0))
+        g = tk.Frame(body, bg=CARD)
+        g.grid(row=r + 1, column=1, columnspan=2, sticky="w", pady=(3, 8))
+        for lbl, v, lo, hi, unit in (("크기", pct, 10, 300, "%"),
+                                     ("가로", dx, -1080, 1080, "px"),
+                                     ("세로", dy, -1080, 1080, "px")):
+            tk.Label(g, text=lbl, bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
+            ttk.Spinbox(g, from_=lo, to=hi, increment=5, width=5, textvariable=v,
+                        font=F_INPUT).pack(side="left", padx=(4, 2))
+            tk.Label(g, text=unit, bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(0, 12))
+
+    def _card_logo(self):
+        body = self.card(self.left, "로고", "상단 1개 · 하단 2개까지")
+        self.logo_row(body, 0, "상단 로고", self.v_top, lambda: self.pick_image(self.v_top, "상단 로고"),
+                      self.v_lg_tp, self.v_lg_tx, self.v_lg_ty)
+        self.logo_row(body, 2, "하단 로고 1", self.v_bot, lambda: self.pick_image(self.v_bot, "하단 로고 1"),
+                      self.v_lg_bp, self.v_lg_bx, self.v_lg_by)
+        self.logo_row(body, 4, "하단 로고 2", self.v_bot2, lambda: self.pick_image(self.v_bot2, "하단 로고 2"),
+                      self.v_lg_b2p, self.v_lg_b2x, self.v_lg_b2y)
+        self.hint(body, 6, "크기·비율은 상관없습니다 — 영상 위·아래 빈 자리에 비율을 지켜 자동으로 맞춥니다. (투명 PNG 그대로)\n"
+                           "크기 100% = 자동 맞춤 그대로 · 가로·세로는 자동 자리에서 옮길 픽셀 (- 왼쪽·위 / + 오른쪽·아래)\n"
+                           "하단을 2개 넣으면 빈 자리를 좌우로 나눠 나란히 놓습니다 — 크기·이동으로 원하는 곳에 놓으세요.")
 
     def _card_jobs(self):
         body = self.card(self.left, "구간", "한 줄 = 쇼츠 1개 (오른쪽 목록에 쌓임)")
@@ -2019,6 +2070,11 @@ class App:
             self.v_hpan.set(num("가로이동") or "0")
         if "원본세로이동" in vals:
             self.v_vpan.set(num("원본세로이동") or "0")
+        for key, var in (("상단크기", self.v_lg_tp), ("상단가로", self.v_lg_tx), ("상단세로", self.v_lg_ty),
+                         ("하단크기", self.v_lg_bp), ("하단가로", self.v_lg_bx), ("하단세로", self.v_lg_by),
+                         ("하단2크기", self.v_lg_b2p), ("하단2가로", self.v_lg_b2x), ("하단2세로", self.v_lg_b2y)):
+            if key in vals and num(key) is not None:
+                var.set(num(key))
         if "제목" in vals:
             self.v_title.set(bool(vals["제목"]))
         if "제목크기" in vals:
@@ -2139,6 +2195,15 @@ class App:
         S["원본확대"] = num(self.v_zoom, 100, 300, 100)
         S["가로이동"] = num(self.v_hpan, -100, 100, 0)
         S["원본세로이동"] = num(self.v_vpan, -100, 100, 0)
+        S["상단크기"] = num(self.v_lg_tp, 10, 300, 100)
+        S["상단가로"] = num(self.v_lg_tx, -1080, 1080, 0)
+        S["상단세로"] = num(self.v_lg_ty, -1080, 1080, 0)
+        S["하단크기"] = num(self.v_lg_bp, 10, 300, 100)
+        S["하단가로"] = num(self.v_lg_bx, -1080, 1080, 0)
+        S["하단세로"] = num(self.v_lg_by, -1080, 1080, 0)
+        S["하단2크기"] = num(self.v_lg_b2p, 10, 300, 100)
+        S["하단2가로"] = num(self.v_lg_b2x, -1080, 1080, 0)
+        S["하단2세로"] = num(self.v_lg_b2y, -1080, 1080, 0)
         font_file = self.fonts.get(self.v_tfont.get())
         if font_file:
             S["제목글꼴파일"] = font_file
@@ -2160,7 +2225,7 @@ class App:
 
     def current_images(self, quiet=False):
         out = []
-        for var, where in ((self.v_top, "상단"), (self.v_bot, "하단")):
+        for var, where in ((self.v_top, "상단 로고"), (self.v_bot, "하단 로고 1"), (self.v_bot2, "하단 로고 2")):
             raw = var.get().strip()
             p = Path(raw) if raw else None
             if p and not p.is_file():
@@ -2410,6 +2475,10 @@ class App:
     def save_state(self):
         st = {
             "video": self.v_video.get(), "top": self.v_top.get(), "bottom": self.v_bot.get(),
+            "bottom2": self.v_bot2.get(),
+            "top_pct": self.v_lg_tp.get(), "top_x": self.v_lg_tx.get(), "top_y": self.v_lg_ty.get(),
+            "bot_pct": self.v_lg_bp.get(), "bot_x": self.v_lg_bx.get(), "bot_y": self.v_lg_by.get(),
+            "bot2_pct": self.v_lg_b2p.get(), "bot2_x": self.v_lg_b2x.get(), "bot2_y": self.v_lg_b2y.get(),
             "out": self.v_out.get(),
             "sub": self.v_sub.get(), "box": self.sub_style_key(), "title": self.v_title.get(),
             "sub_font_file": self.fonts.get(self.v_sfont.get(), ""), "sub_size": self.v_ssize.get(),

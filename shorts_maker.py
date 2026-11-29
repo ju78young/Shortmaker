@@ -72,12 +72,26 @@ GPU정밀도 = float16
 [배경]
 ; 상단 이미지: 화면 맨 위 빈 자리에 들어갑니다. 예) 로고
 ; 하단 이미지: 화면 맨 아래 빈 자리에 들어갑니다. 예) 방송 시간, 프로그램 이미지
+;   하단 로고는 두 개까지 넣을 수 있습니다 (하단이미지 · 하단이미지2).
+;   둘 다 넣으면 빈 자리를 좌우로 나눠 나란히 놓고, 크기·위치로 원하는 곳에 옮길 수 있습니다.
 ; 이미지 크기·비율은 상관없습니다 — 영상 위·아래 빈 자리(보통 각 1080x656)에
 ; 비율을 지켜 가운데로 자동으로 맞춰 넣고, 영상을 가리지 않습니다.
-; 비워 두면 '배경' 폴더의 상단.png / 하단.png 를 찾아 씁니다. (없으면 안 넣음)
+; 비워 두면 '배경' 폴더의 상단.png / 하단.png / 하단2.png 를 찾아 씁니다. (없으면 안 넣음)
 ; 투명 PNG 를 쓰면 투명한 부분에 배경색이 보입니다.
 상단이미지 =
 하단이미지 =
+하단이미지2 =
+; 크기(%): 자동으로 맞춘 크기를 기준으로 100 = 그대로 / 150 = 1.5배 / 50 = 절반 (10~300)
+; 가로·세로 이동(px): 자동 자리에서 옮길 거리 (- = 왼쪽·위, + = 오른쪽·아래)
+상단이미지_크기_퍼센트 = 100
+상단이미지_가로_px = 0
+상단이미지_세로_px = 0
+하단이미지_크기_퍼센트 = 100
+하단이미지_가로_px = 0
+하단이미지_세로_px = 0
+하단이미지2_크기_퍼센트 = 100
+하단이미지2_가로_px = 0
+하단이미지2_세로_px = 0
 ; 이미지맞춤: 자동 = 빈 자리에 맞춰 알맞게 키우거나 줄임 (권장)
 ;             원래크기 = 키우지 않고 원본 크기대로 (빈 자리보다 클 때만 줄임)
 이미지맞춤 = 자동
@@ -177,6 +191,9 @@ GPU정밀도 = float16
 PRESET_KEYS = (
     "화면모드", "배경색", "세로이동", "위자르기", "아래자르기",
     "원본확대", "가로이동", "원본세로이동",
+    "상단크기", "상단가로", "상단세로",
+    "하단크기", "하단가로", "하단세로",
+    "하단2크기", "하단2가로", "하단2세로",
     "제목", "제목크기", "제목가로비율", "제목최대크기",
     "제목색", "제목테두리색", "제목테두리두께", "제목Y",
     "자막", "자막스타일", "글자크기", "글자색", "박스색", "테두리색", "테두리두께",
@@ -259,6 +276,22 @@ def _mode(value, default="자동"):
     return default
 
 
+def _pct(v):
+    """로고 크기(%): 10~300 사이로 — 잘못된 값이면 100"""
+    try:
+        return max(10.0, min(300.0, float(v)))
+    except (TypeError, ValueError):
+        return 100.0
+
+
+def _px(v):
+    """로고 가로·세로 이동(px): 화면을 벗어나도 되는 자유 이동"""
+    try:
+        return max(-1080.0, min(1080.0, float(v)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def load_settings():
     if not 설정파일.exists():
         설정파일.write_text(DEFAULT_INI, encoding="utf-8")
@@ -315,6 +348,16 @@ def load_settings():
         "GPU정밀도": s("성능", "GPU정밀도") or "float16",
         "상단이미지": s("배경", "상단이미지"),
         "하단이미지": s("배경", "하단이미지"),
+        "하단이미지2": s("배경", "하단이미지2"),
+        "상단크기": _pct(n("배경", "상단이미지_크기_퍼센트", float)),
+        "상단가로": _px(n("배경", "상단이미지_가로_px", float)),
+        "상단세로": _px(n("배경", "상단이미지_세로_px", float)),
+        "하단크기": _pct(n("배경", "하단이미지_크기_퍼센트", float)),
+        "하단가로": _px(n("배경", "하단이미지_가로_px", float)),
+        "하단세로": _px(n("배경", "하단이미지_세로_px", float)),
+        "하단2크기": _pct(n("배경", "하단이미지2_크기_퍼센트", float)),
+        "하단2가로": _px(n("배경", "하단이미지2_가로_px", float)),
+        "하단2세로": _px(n("배경", "하단이미지2_세로_px", float)),
         "이미지맞춤": fit,
         "이미지여백": max(0.0, min(20.0, n("배경", "이미지여백_퍼센트", float))),
         "배경색": s("배경", "배경색"),
@@ -839,11 +882,12 @@ def video_duration(ffprobe, video):
 
 # ---------------------------------------------------------------- 배경
 def find_images(S):
-    """(상단, 하단) 이미지 경로. 설정.ini 값 > 배경/상단.png·하단.png > 없음"""
+    """(상단, 하단1, 하단2) 이미지 경로. 설정.ini 값 > 배경/상단.png·하단.png·하단2.png > 없음"""
     found = []
-    for key, default_name in (("상단이미지", "상단"), ("하단이미지", "하단")):
+    for key, default_name in (("상단이미지", "상단"), ("하단이미지", "하단"),
+                              ("하단이미지2", "하단2")):
         p = None
-        if S[key]:
+        if S.get(key):
             p = Path(S[key])
             if not p.is_absolute():
                 p = BASE / p
@@ -963,14 +1007,19 @@ def _even(v):
     return v - v % 2 if v - v % 2 >= 2 else 2
 
 
-def image_place(size, region_y, region_h, S, where="top"):
-    """영상 위·아래 빈 자리에 들어갈 이미지의 (w, h, x, y).
-    - 어떤 크기·비율의 이미지든 비율을 지킨 채(contain) 자리 안에 맞춤 — 잘리지 않음
-    - 가로 가운데, 상단 이미지는 위쪽에 / 하단 이미지는 아래쪽에 붙임
-    - 자리 둘레에 '이미지여백_퍼센트' 만큼 안전 여백
-    - '이미지맞춤 = 원래크기' 면 원본보다 크게 키우지 않음
+def image_place(size, region, S, where="top", scale=100.0, dx=0.0, dy=0.0):
+    """로고가 들어갈 (w, h, x, y).
+    region = (자리 x, 자리 y, 자리 폭, 자리 높이) — 영상 위·아래 빈 자리
+      · 어떤 크기·비율의 이미지든 비율을 지킨 채(contain) 자리 안에 맞춤 — 잘리지 않음
+      · 가로는 자리 가운데, 상단 로고는 위 끝·하단 로고는 아래 끝에 붙임
+      · 자리 둘레에 '이미지여백_퍼센트' 만큼 안전 여백
+      · '이미지맞춤 = 원래크기' 면 원본보다 크게 키우지 않음
+    ★ 자동 맞춤 뒤에 사용자가 정한 크기(%)·가로·세로 이동(px)을 적용:
+      크기는 상단은 위 끝, 하단은 아래 끝을 기준으로 키우고 줄이며(화면 안쪽으로 자람),
+      이동은 자동 자리에서 옮길 거리(+ = 오른쪽·아래, - = 왼쪽·위).
+      미리보기·ffmpeg 이 모두 이 함수 하나만 쓰므로 화면과 결과가 같다.
     자리가 없으면 None."""
-    if not size or region_h < 20:
+    if not size:
         return None
     try:
         iw, ih = int(size[0]), int(size[1])
@@ -978,20 +1027,32 @@ def image_place(size, region_y, region_h, S, where="top"):
         return None
     if iw <= 0 or ih <= 0:
         return None
+    try:
+        rx, ry, rw, rh = [int(round(float(v))) for v in region]
+    except Exception:
+        return None
+    if rh < 20 or rw < 20:
+        return None
     pct = max(0.0, min(40.0, float(S.get("이미지여백", 3) or 0)))
-    mx = int(round(가로 * pct / 100))
-    my = int(round(region_h * pct / 100))
-    inner_w = max(1, 가로 - 2 * mx)
-    inner_h = max(1, region_h - 2 * my)
+    mx = int(round(rw * pct / 100))
+    my = int(round(rh * pct / 100))
+    inner_w = max(1, rw - 2 * mx)
+    inner_h = max(1, rh - 2 * my)
     if inner_h < 8:
         return None
     k = min(inner_w / iw, inner_h / ih)
     if S.get("이미지맞춤") == "원래크기":
         k = min(k, 1.0)
-    w = max(1, min(inner_w, int(round(iw * k))))
-    h = max(1, min(inner_h, int(round(ih * k))))
-    x = (가로 - w) // 2
-    y = (region_y + my) if where == "top" else (region_y + region_h - my - h)
+    base_w = max(1, min(inner_w, int(round(iw * k))))
+    base_h = max(1, min(inner_h, int(round(ih * k))))
+    z = _pct(scale) / 100.0
+    w = max(2, int(round(base_w * z)))
+    h = max(2, int(round(base_h * z)))
+    x = rx + (rw - w) // 2 + int(round(_px(dx)))
+    if where == "top":
+        y = ry + my + int(round(_px(dy)))
+    else:
+        y = ry + rh - my - h + int(round(_px(dy)))
     return (w, h, x, y)
 
 
@@ -1021,8 +1082,10 @@ def source_window(S, vw, vh):
     return w, h, x, y
 
 
-def compute_layout(S, vsize, top_size, bot_size=None):
-    """영상·이미지·제목·자막의 실제 위치 계산 (화면 1080x1920 기준)"""
+def compute_layout(S, vsize, top_size, bot_size=None, bot2_size=None):
+    """영상·로고·제목·자막의 실제 위치 계산 (화면 1080x1920 기준)
+    로고는 상단 1개 + 하단 2개까지 — 하단에 둘 다 있으면 빈 자리를 좌우로 나눠 나란히 놓는다.
+    각 로고의 크기(%)·가로·세로 이동(px)은 image_place 안에서 적용된다."""
     vw, vh = vsize or (1920, 1080)
     vw, vh = max(1, int(vw)), max(1, int(vh))
     sw, sh, sx, sy = source_window(S, vw, vh)      # 확대·이동·자르기를 반영한 원본 창
@@ -1036,8 +1099,24 @@ def compute_layout(S, vsize, top_size, bot_size=None):
     top_h = max(0, video_y)                        # 영상 위 빈 자리
     bot_h = max(0, 세로 - (video_y + dh))          # 영상 아래 빈 자리
     crop = S["화면모드"] == "crop"                # 꽉 채우기면 이미지는 안 들어감
-    top_box = None if crop else image_place(top_size, 0, top_h, S, "top")
-    bot_box = None if crop else image_place(bot_size, 세로 - bot_h, bot_h, S, "bottom")
+    top_box = None if crop else image_place(
+        top_size, (0, 0, 가로, top_h), S, "top",
+        S.get("상단크기", 100), S.get("상단가로", 0), S.get("상단세로", 0))
+    bot_box = bot_box2 = None
+    if not crop and bot_h > 0:
+        bot_y = 세로 - bot_h
+        if bot_size and bot2_size:                 # 둘 다 → 왼쪽·오른쪽 절반씩 나란히
+            half = 가로 // 2
+            bot_box = image_place(bot_size, (0, bot_y, half, bot_h), S, "bottom",
+                                  S.get("하단크기", 100), S.get("하단가로", 0), S.get("하단세로", 0))
+            bot_box2 = image_place(bot2_size, (half, bot_y, 가로 - half, bot_h), S, "bottom",
+                                   S.get("하단2크기", 100), S.get("하단2가로", 0), S.get("하단2세로", 0))
+        elif bot_size:
+            bot_box = image_place(bot_size, (0, bot_y, 가로, bot_h), S, "bottom",
+                                  S.get("하단크기", 100), S.get("하단가로", 0), S.get("하단세로", 0))
+        elif bot2_size:
+            bot_box2 = image_place(bot2_size, (0, bot_y, 가로, bot_h), S, "bottom",
+                                   S.get("하단2크기", 100), S.get("하단2가로", 0), S.get("하단2세로", 0))
     logo_bottom = (top_box[3] + top_box[1]) if top_box else 0
     title_y = S["제목Y"] if S["제목Y"] is not None else (logo_bottom + video_y) / 2
     bar_h = S["바높이"]
@@ -1052,6 +1131,7 @@ def compute_layout(S, vsize, top_size, bot_size=None):
     return {"video_y": video_y, "video_h": dh, "video_w": dw,
             "title_y": round(title_y), "sub_y": round(sub_y), "bar_h": bar_h,
             "top_h": top_h, "bot_h": bot_h, "top_box": top_box, "bot_box": bot_box,
+            "bot_box2": bot_box2,
             "src": (sw, sh, sx, sy), "zoom": float(S.get("원본확대", 100) or 100),
             "pan_x": float(S.get("가로이동", 0) or 0), "pan_y": float(S.get("원본세로이동", 0) or 0)}
 
@@ -1103,6 +1183,21 @@ def preview_summary(S, title=""):
         parts.append(z)
     if S["위자르기"] or S["아래자르기"]:
         parts.append(f"자르기 위 {S['위자르기']:g}% · 아래 {S['아래자르기']:g}%")
+    logos = []
+    for label, keys in (("상단", ("상단크기", "상단가로", "상단세로")),
+                        ("하단", ("하단크기", "하단가로", "하단세로")),
+                        ("하단2", ("하단2크기", "하단2가로", "하단2세로"))):
+        z = float(S.get(keys[0], 100) or 100)
+        dx = float(S.get(keys[1], 0) or 0)
+        dy = float(S.get(keys[2], 0) or 0)
+        if abs(z - 100) < 0.5 and abs(dx) < 0.5 and abs(dy) < 0.5:
+            continue
+        bit = (f"{z:g}%" if abs(z - 100) >= 0.5 else "") + \
+              ((" " if abs(z - 100) >= 0.5 else "") + f"{dx:+g},{dy:+g}px"
+               if abs(dx) >= 0.5 or abs(dy) >= 0.5 else "")
+        logos.append(f"{label} {bit}".strip())
+    if logos:
+        parts.append("로고: " + " · ".join(logos))
     if S["자막"]:
         style = {"바": f"바({S['바높이']}px)", "박스": f"박스({S['글자크기']}px)",
                  "테두리": f"테두리({S['글자크기']}px)"}.get(S["자막스타일"], S["자막스타일"])
@@ -1386,23 +1481,25 @@ def write_overlay(chunks, title, dur, tmp, S, srt_out, L, animate=True):
 
 # ---------------------------------------------------------------- 영상 합성
 def image_inputs(images):
-    """ffmpeg 입력 인자와 (상단 번호, 하단 번호). 0번은 원본 영상"""
-    args, idx, n = [], [None, None], 1
-    for i, p in enumerate(images):
+    """ffmpeg 입력 인자와 이미지 번호 목록. 0번은 원본 영상
+    images = (상단, 하단1, 하단2) — 빈 자리는 None"""
+    args, idx, n = [], [], 1
+    for p in (images or ()):
         if p:
             args += ["-loop", "1", "-framerate", "30", "-i", str(p)]
-            idx[i] = n
+            idx.append(n)
             n += 1
+        else:
+            idx.append(None)
     return args, idx
 
 
 def build_filter(idx, has_sub, S, L=None):
-    """화면 쌓기: 바탕(배경색/흐림) → 상단 이미지 → 하단 이미지 → 영상 → 제목·자막
-    L = compute_layout 결과 — 상·하단 이미지는 빈 자리 안에 맞춘 크기·위치 그대로 올림
+    """화면 쌓기: 바탕(배경색/흐림) → 상단 로고 → 하단 로고 1·2 → 영상 → 제목·자막
+    L = compute_layout 결과 — 로고는 크기·위치까지 계산된 그 자리 그대로 올림
     확대·이동이 있으면 원본을 먼저 crop=w:h:x:y 로 골라낸 뒤 화면 크기로 키움(crop → scale)"""
     if L is None:
         L = compute_layout(S, (1920, 1080), None, None)
-    top, bot = idx
     off = S["세로이동"]
     t, b = S["위자르기"] / 100, S["아래자르기"] / 100
     sw, sh, sx, sy = L.get("src") or (0, 0, 0, 0)
@@ -1436,12 +1533,15 @@ def build_filter(idx, has_sub, S, L=None):
                   f"[bsrc]scale={가로}:{세로},setsar=1,format=yuv420p,"
                   f"drawbox=x=0:y=0:w=iw:h=ih:color=0x{color}@1:t=fill[base0];")
         cur = "base0"
-        # 상·하단 이미지 — compute_layout 이 자리 안에 맞춰 둔 크기·위치로 그대로 올림
-        for stream, box, name, out in ((top, L.get("top_box"), "top", "base1"),
-                                       (bot, L.get("bot_box"), "bot", "base2")):
+        # 상·하단 로고 — compute_layout 이 크기·위치까지 정해 둔 값 그대로 올림
+        for i, (name, key) in enumerate((("top", "top_box"), ("bot", "bot_box"),
+                                         ("bot2", "bot_box2"))):
+            stream = idx[i] if i < len(idx) else None
+            box = L.get(key)
             if stream is None or not box:
                 continue
             w, h, x, y = box
+            out = f"base{i + 1}"
             g += (f"[{stream}:v]scale={w}:{h}:flags=lanczos,setsar=1,format=rgba[{name}];"
                   f"[{cur}][{name}]overlay={x}:{y}[{out}];")
             cur = out
@@ -1492,13 +1592,18 @@ def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None):
 
 
 def layout_for(ffprobe, video, images, S, vsize=None):
-    sizes = []
-    for p in (images or (None, None)):
-        sizes.append((probe_size(ffprobe, p) if ffprobe else pil_size(p)) if p else None)
-    while len(sizes) < 2:
+    sizes = [image_size(ffprobe, p) for p in (images or ())]
+    while len(sizes) < 3:
         sizes.append(None)
     return compute_layout(S, vsize or (probe_size(ffprobe, video) if ffprobe else None),
-                          sizes[0], sizes[1])
+                          sizes[0], sizes[1], sizes[2])
+
+
+def image_size(ffprobe, path):
+    """이미지 크기 — ffprobe 가 있으면 그것으로, 없으면 Pillow 로"""
+    if not path:
+        return None
+    return (probe_size(ffprobe, path) if ffprobe else pil_size(path)) or pil_size(path)
 
 
 # ---------------------------------------------------------------- 미리보기
@@ -1651,9 +1756,10 @@ def _preview_pillow(out_png, frame_path, images, title, S, L, size, sample=None)
 
     canvas = base.copy()
     if S["화면모드"] != "crop":
-        # 상·하단 이미지 — compute_layout(ffmpeg 과 같은 계산)이 준 자리 그대로
-        for path, key in ((images[0] if images else None, "top_box"),
-                          (images[1] if len(images) > 1 else None, "bot_box")):
+        # 상·하단 로고(최대 3개) — compute_layout(ffmpeg 과 같은 계산)이 준 자리 그대로
+        for path, key in (((images[0] if len(images) > 0 else None), "top_box"),
+                          ((images[1] if len(images) > 1 else None), "bot_box"),
+                          ((images[2] if len(images) > 2 else None), "bot_box2")):
             box = L.get(key) if isinstance(L, dict) else None
             if not path or not box or not Path(path).exists():
                 continue
@@ -1735,17 +1841,16 @@ def render_preview(ffmpeg, video, start, images, title, S, out_png, ffprobe=None
     - 영상을 고르지 않았으면 샘플 화면을 만들어 같은 방식으로 (ffmpeg, 안 되면 Pillow)"""
     out_png = Path(out_png)
     video = Path(video) if video else None
-    images = tuple(images or (None, None))
-    if len(images) < 2:
-        images = images + (None,) * (2 - len(images))
+    images = tuple(images or ())
+    if len(images) < 3:
+        images = images + (None,) * (3 - len(images))
     vsize = None
     if video:
         vsize = probe_size(ffprobe, video) if ffprobe else None
         if not vsize:
             vsize = DUMMY_SIZE
-    L = compute_layout(S, vsize or DUMMY_SIZE,
-                       (probe_size(ffprobe, images[0]) if (ffprobe and images[0]) else pil_size(images[0])),
-                       (probe_size(ffprobe, images[1]) if (ffprobe and images[1]) else pil_size(images[1])))
+    L = compute_layout(S, vsize or DUMMY_SIZE, image_size(ffprobe, images[0]),
+                       image_size(ffprobe, images[1]), image_size(ffprobe, images[2]))
     with tempfile.TemporaryDirectory(prefix="shorts_pv_") as t:
         tmp = Path(t)
         if video:
@@ -1840,9 +1945,11 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
     out_dir.mkdir(parents=True, exist_ok=True)
     total = video_duration(ffprobe, video)
     made = []
-    top, bot = images
+    images = list(images or []) + [None] * (3 - len(images or []))
+    top, bot, bot2 = images[0], images[1], images[2]
     L = layout_for(ffprobe, video, images, S)
     log(f"  상단: {top.name if top else '없음'} / 하단: {bot.name if bot else '없음'}"
+        f" / 하단2: {bot2.name if bot2 else '없음'}"
         f" / 자막: {'켜짐 (' + S['모델'] + ')' if S['자막'] else '꺼짐'}"
         + (f" / 원본 자르기 위 {S['위자르기']:g}% 아래 {S['아래자르기']:g}%"
            if S["위자르기"] or S["아래자르기"] else "")
@@ -1851,18 +1958,22 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
            if (float(S.get("원본확대", 100) or 100) > 100.5
                or abs(float(S.get("가로이동", 0) or 0)) >= 0.5
                or abs(float(S.get("원본세로이동", 0) or 0)) >= 0.5) else ""))
-    for where, p, box, room in (("상단", top, L["top_box"], L["top_h"]),
-                                ("하단", bot, L["bot_box"], L["bot_h"])):
+    logo_rows = (("상단", top, L["top_box"], "상단크기", L["top_h"]),
+                 ("하단", bot, L["bot_box"], "하단크기", L["bot_h"]),
+                 ("하단2", bot2, L["bot_box2"], "하단2크기", L["bot_h"]))
+    for where, p, box, size_key, room in logo_rows:
         if not p:
             continue
         if box:
             w, h, x, y = box
-            log(f"  {where} 이미지 자동 맞춤: {p.name} → {w}x{h}px, 가로 {x}px·위에서 {y}px"
-                f" (빈 자리 1080x{room}px)")
+            zoom = float(S.get(size_key, 100) or 100)
+            extra = f" · 크기 {zoom:g}%" if abs(zoom - 100) >= 0.5 else ""
+            log(f"  {where} 로고: {p.name} → {w}x{h}px, 가로 {x}px·위에서 {y}px"
+                f" (빈 자리 1080x{room}px){extra}")
         elif S["화면모드"] == "crop":
-            log(f"  {where} 이미지: {p.name} — '꽉 채우기' 모드에서는 들어가지 않습니다.")
+            log(f"  {where} 로고: {p.name} — '꽉 채우기' 모드에서는 들어가지 않습니다.")
         else:
-            log(f"  {where} 이미지: {p.name} — 영상이 화면을 다 써서 넣을 자리가 없습니다.")
+            log(f"  {where} 로고: {p.name} — 영상이 화면을 다 써서 넣을 자리가 없습니다.")
     log("  가속: " + gpu_status(ffmpeg, S)["summary"])
 
     for idx, (start, dur, label) in enumerate(jobs, 1):

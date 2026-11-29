@@ -13,6 +13,7 @@
 | 기능 | 설명 |
 | --- | --- |
 | 16:9 → 9:16 자동 변환 | 원본 영상을 세로 화면 가운데에 넣고, 위·아래 빈 자리에 로고 이미지를 비율 그대로 맞춰 넣습니다. (배경은 검정 / 흐린 영상 / 가운데 잘라 꽉 채우기 중 선택) |
+| 로고 크기·위치 · 하단 2개 | 상단 1개 · 하단 2개까지 넣고, 로고마다 크기(%)·가로·세로 이동(px)을 따로 조절합니다. 하단에 둘을 넣으면 좌우로 나눠 나란히 놓습니다 |
 | 구간 자르기 | 한 줄에 `시작-끝 제목` 을 적으면 그 구간만 잘라 쇼츠 하나를 만듭니다. 예) `30:20-30:50 소치동 개올림픽` |
 | AI 말자막 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 로 음성을 받아써서 반응형 말자막(지금 말하는 단어 강조)을 넣습니다. 스타일은 박스·바·테두리 중 선택, `.srt` 파일로도 저장 |
 | 제목·로고 | 시간 파일에 적은 제목을 위쪽에 크게 넣습니다. 글꼴(무료 한글 폰트 11종 동봉)·색·크기 조절 |
@@ -42,7 +43,7 @@
 
 파이썬이 없는 PC 에 나눠 줄 때는 **설치 파일**을 주는 것이 가장 간단합니다.
 
-1. [최신 릴리즈](https://github.com/ju78young/Shortmaker/releases/latest) 에서 **`Shortmaker-Setup-v1.0.1.exe`** 를 내려받습니다.
+1. [최신 릴리즈](https://github.com/ju78young/Shortmaker/releases/latest) 에서 **`Shortmaker-Setup-v1.0.2.exe`** 를 내려받습니다.
 2. 더블클릭 → [동의함] → [설치] (관리자 권한은 필요 없습니다).
 3. 바탕화면의 **[쇼츠 메이커]** 아이콘을 누르면 바로 열립니다.
 
@@ -56,7 +57,7 @@
 ### 설치 파일을 직접 빌드하려면
 
 ```
-python build_installer.py            # dist\Shortmaker-Setup-v1.0.1.exe (윈도우)
+python build_installer.py            # dist\Shortmaker-Setup-v1.0.2.exe (윈도우)
 python3 build_installer.py           # 리눅스·맥에서도 같게 (NSIS 3.11 필요)
 python3 build_installer.py --verify  # 만든 설치 파일 안을 다시 열어 확인
 ```
