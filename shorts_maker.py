@@ -1,0 +1,1991 @@
+# -*- coding: utf-8 -*-
+"""
+쇼츠 자동 제작기 (v2)
+- '입력' 폴더에 동영상과 같은 이름의 .txt(시간 지정)를 넣으면
+  지정한 구간을 9:16 세로 쇼츠(1080x1920)로 만들어 '완성' 폴더에 저장합니다.
+- 잘라낸 구간의 음성을 인식해 말자막을 화면에 입힙니다.
+- 모든 설정은 '설정.ini'에서 바꿉니다. (처음 실행 때 자동 생성, 저장하면 다음 영상부터 바로 적용)
+
+v2에서 더해진 것
+- GPU 가속: 음성 인식은 CUDA(가능하면 float16), 영상 인코딩은 h264_nvenc 를 쓰고,
+  쓸 수 없으면 조용히 CPU(libx264)로 넘어갑니다.  [설정.ini] [성능]
+- 프리셋: '프리셋' 폴더의 .json 을 저장·불러오기·삭제.  기본 3종 포함
+- 미리보기: 영상이 없어도 샘플 화면 위에 제목·자막·배경 배치를 그려 줍니다.
+- 유튜브 자동 업로드: 만든 쇼츠를 그대로 유튜브에 올립니다(youtube_uploader.py).
+  제목은 '제작 목록'의 제목(없으면 파일 이름), 설명·태그·공개 설정은 [유튜브] 절과 창의 칸으로.
+  설정.ini [유튜브] 자동업로드 = True 면 '입력' 폴더 감시 모드에서도 올립니다.
+
+시간 파일 예시 (영상.mp4 옆에 영상.txt):
+    30:20-30:50 소치동 개올림픽   -> 30분 20초 ~ 30분 50초, 제목
+    3분10초~3분40초 반도체        -> 한글 표기도 가능
+    1:05:00-1:06:00             -> 시:분:초
+    12:00                       -> 12분부터 기본 길이(60초)
+    # 으로 시작하는 줄은 무시
+  한 줄 = 쇼츠 1개.
+"""
+
+import configparser
+import json
+import math
+import re
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+# .exe(PyInstaller)로 묶었을 때는 __file__ 이 임시 폴더를 가리키므로
+# 실행 파일이 있는 폴더를 프로그램 폴더로 씁니다.
+BASE = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent)
+입력 = BASE / "입력"
+완성 = BASE / "완성"
+처리완료 = BASE / "처리완료"
+배경폴더 = BASE / "배경"
+글꼴폴더 = BASE / "글꼴"
+프리셋폴더 = BASE / "프리셋"
+설정파일 = BASE / "설정.ini"
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+VIDEO_EXT = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm", ".wmv", ".flv", ".ts"}
+가로, 세로 = 1080, 1920
+DUMMY_SIZE = (1920, 1080)          # 영상을 고르지 않았을 때 미리보기에 쓰는 샘플 화면 크기
+
+DEFAULT_INI = r"""; 쇼츠 자동 제작기 설정 (v2)
+; 저장하면 다음 영상부터 바로 적용됩니다. (프로그램 재시작 필요 없음)
+
+[기본]
+; 시간 파일에 시작 시간만 적었을 때의 길이(초)
+기본길이_초 = 60
+; 화질: 낮을수록 고화질·큰 용량 (18~23 권장)
+화질_CRF = 20
+
+[성능]
+; 가속: 자동 = NVIDIA GPU(CUDA)가 있으면 GPU, 없으면 CPU / gpu = GPU 먼저 / cpu = 항상 CPU
+가속 = 자동
+; 영상 인코딩: 자동 = h264_nvenc(GPU)가 되면 사용, 안 되면 libx264 / cpu = 항상 libx264
+영상인코더 = 자동
+; GPU 음성 인식 정밀도: float16(기본, 빠름) / int8_float16(메모리 절약)
+GPU정밀도 = float16
+
+[배경]
+; 상단 이미지: 화면 맨 위 빈 자리에 들어갑니다. 예) 로고
+; 하단 이미지: 화면 맨 아래 빈 자리에 들어갑니다. 예) 방송 시간, 프로그램 이미지
+; 이미지 크기·비율은 상관없습니다 — 영상 위·아래 빈 자리(보통 각 1080x656)에
+; 비율을 지켜 가운데로 자동으로 맞춰 넣고, 영상을 가리지 않습니다.
+; 비워 두면 '배경' 폴더의 상단.png / 하단.png 를 찾아 씁니다. (없으면 안 넣음)
+; 투명 PNG 를 쓰면 투명한 부분에 배경색이 보입니다.
+상단이미지 =
+하단이미지 =
+; 이미지맞춤: 자동 = 빈 자리에 맞춰 알맞게 키우거나 줄임 (권장)
+;             원래크기 = 키우지 않고 원본 크기대로 (빈 자리보다 클 때만 줄임)
+이미지맞춤 = 자동
+; 이미지 둘레 여백 (빈 자리 높이 기준 %)
+이미지여백_퍼센트 = 3
+배경색 = 000000
+; black = 배경색으로 채우기 / blur = 영상을 흐리게 깔기 / crop = 가운데만 잘라 꽉 채우기(이미지 안 씀)
+화면모드 = black
+; 영상 위치: 0 = 정가운데, 음수 = 위로, 양수 = 아래로 (픽셀)
+영상_세로이동 = 0
+; 원본 영상의 위/아래를 잘라냄(%) — 원본에 박힌 뉴스 자막 띠 등을 없앨 때
+위자르기_퍼센트 = 0
+아래자르기_퍼센트 = 0
+; 원본 확대(줌): 100 = 원본 그대로 / 150 = 1.5배 확대 / 200 = 2배 / 300 = 3배 (최대 300)
+;   확대해도 상·하단 이미지(로고) 자리는 그대로 두고 영상 안쪽만 당겨 보여 줍니다.
+원본확대_퍼센트 = 100
+; 확대했을 때 어느 부분을 보여 줄지: -100 = 왼쪽 끝 / 0 = 가운데 / +100 = 오른쪽 끝
+가로이동_퍼센트 = 0
+; 세로도 같은 방식: -100 = 위쪽 끝 / 0 = 가운데 / +100 = 아래쪽 끝 (가로와 함께 쓰면 원하는 곳을 정확히 줌인)
+원본_세로이동_퍼센트 = 0
+
+[제목]
+; 시간 파일에서 시간 뒤에 적은 글을 화면 위쪽에 큰 제목으로 넣습니다.
+;   예) 30:20-30:50 소치동 개올림픽
+;   두 줄로 쓰려면 | 로 나눔:  30:20-30:50 소치동|개올림픽
+사용 = 예
+; 글꼴 파일 (프로그램 폴더 기준 경로도 됨). 글꼴이름을 비우면 파일에서 자동으로 읽음
+글꼴파일 = 글꼴\BMJUA_ttf.ttf
+글꼴이름 =
+; 글자크기: 자동 = 제목 길이에 맞춰 화면 가로의 '가로비율'% 를 차지 / 숫자 = 고정 크기
+글자크기 = 자동
+가로비율 = 75
+최대크기 = 170
+글자색 = 2BFF2B
+테두리색 = 000000
+테두리두께 = 0
+; 제목 세로 위치: 자동 = 상단 이미지와 영상 사이 가운데 / 숫자 = 화면 위에서부터 픽셀
+위치_Y = 자동
+
+[자막]
+; 말자막 넣기: 예 / 아니오
+사용 = 예
+; 음성 인식 모델: small(빠름) / medium / large-v3-turbo(추천) / large-v3(가장 정확, 느림)
+; 처음 쓸 때 모델을 내려받습니다(수백 MB~1.5GB).
+모델 = large-v3-turbo
+; 언어: ko = 한국어, en = 영어, 비우면 자동 감지
+언어 = ko
+; 글꼴: 글꼴 파일 경로와 글꼴 이름을 함께 적어 주세요.
+글꼴파일 = C:\Windows\Fonts\malgunbd.ttf
+글꼴이름 = Malgun Gothic
+글자크기 = 56
+; 한 번에 보여줄 최대 글자 수 (넘으면 다음 자막으로 넘어감)
+최대글자 = 18
+; 자막 세로 위치: 자동 = 영상 바로 아래 / 숫자 = 화면 위에서부터 픽셀(글자 가운데)
+위치_Y = 자동
+; 스타일: 박스 = 글자 길이에 맞춘 흰 박스 안에 검은 글씨 (기본)
+;         바 = 화면 폭 전체 흰 바 / 테두리 = 박스 없이 글자에 테두리
+스타일 = 박스
+; 바 높이 (픽셀)
+바높이 = 110
+; 영상과 자막 바 사이 간격 (픽셀, 위치_Y 가 자동일 때)
+영상과_간격 = 30
+; 반응형 자막: 지금 말하는 단어를 강조색으로 + 새 줄이 '톡' 나타나는 효과 (예 / 아니오)
+반응형 = 예
+; 강조색 (비우면 자동: 바·박스 = 빨강 E8251F, 테두리 = 노랑 FFE400)
+강조색 =
+; 색상 (RGB 16진수)
+;   바·박스: 글자색 = 글씨, 박스색 = 바/박스 바탕
+;   테두리: 글자색 = 글씨, 테두리색 = 글자 테두리
+글자색 = 000000
+박스색 = FFFFFF
+테두리색 = 000000
+; 박스 스타일: 글자와 박스 테두리 사이 여백(픽셀) / 테두리 스타일: 글자 테두리 두께
+테두리두께 = 12
+; 문장 끝 마침표·쉼표 지우기: 예 / 아니오
+문장부호_제거 = 예
+; 인식된 자막을 .srt 파일로도 저장: 예 / 아니오  ('완성\자막파일' 폴더에 저장 — 재생기가 자동으로 겹쳐 띄우지 않도록)
+자막파일_저장 = 예
+
+[유튜브]
+; 제작이 끝나면 유튜브 쇼츠로 바로 올리기 (창의 '자동 업로드' 체크박스가 이 값을 기억합니다)
+자동업로드 = False
+; 공개 설정: private(비공개) / unlisted(일부공개) / public(공개)
+;   ※ 구글 앱이 미검수 상태면 '비공개(private)'로만 올라갑니다.
+공개설정 = private
+; 제목 뒤에 #Shorts 붙이기 (유튜브 제목 100자 안에서 안전하게 처리)
+쇼츠태그 = True
+; 유튜브 설명 — 창의 '유튜브 설명' 칸에 적은 값이 저장됩니다 (여러 줄 가능)
+기본설명 =
+; 태그 — 쉼표로 구분 (예: 쇼츠,부산,라디오)
+기본태그 = 쇼츠,Shorts
+; 카테고리 번호 (22 = People & Blogs · 24 = Entertainment · 25 = News & Politics · 27 = Education)
+카테고리 = 22
+"""
+
+# 프리셋(.json)에 담는 설정 — 이 키들만 저장·적용합니다
+PRESET_KEYS = (
+    "화면모드", "배경색", "세로이동", "위자르기", "아래자르기",
+    "원본확대", "가로이동", "원본세로이동",
+    "제목", "제목크기", "제목가로비율", "제목최대크기",
+    "제목색", "제목테두리색", "제목테두리두께", "제목Y",
+    "자막", "자막스타일", "글자크기", "글자색", "박스색", "테두리색", "테두리두께",
+    "바높이", "간격", "반응형", "강조색", "최대글자", "자막Y",
+    "모델", "가속", "영상인코더", "GPU정밀도",
+)
+
+# 기본 프리셋 3종 (프리셋 폴더에 없으면 처음 한 번 만들어 둡니다)
+DEFAULT_PRESETS = {
+    "기본_블랙박스": {
+        "설명": "검정 배경 · 글자 길이에 맞춘 박스 자막 · 상하 여백 기본",
+        "설정": {
+            "화면모드": "black", "배경색": "000000", "세로이동": 0,
+            "위자르기": 0, "아래자르기": 0,
+            "제목": True, "제목크기": None, "제목가로비율": 75, "제목최대크기": 170,
+            "제목색": "2BFF2B", "제목테두리색": "000000", "제목테두리두께": 0,
+            "자막": True, "자막스타일": "박스", "글자크기": 56,
+            "글자색": "000000", "박스색": "FFFFFF", "테두리두께": 12,
+            "바높이": 110, "간격": 30, "반응형": True, "강조색": "E8251F", "최대글자": 18,
+            "모델": "large-v3-turbo", "가속": "자동", "영상인코더": "자동",
+        },
+    },
+    "뉴스클립_상하자르기": {
+        "설명": "위 10% · 아래 12%를 잘라 뉴스 자막 띠를 없앰 · 화면 폭 전체 바 자막",
+        "설정": {
+            "화면모드": "black", "배경색": "000000", "세로이동": 0,
+            "위자르기": 10, "아래자르기": 12,
+            "제목": True, "제목크기": None, "제목가로비율": 80, "제목최대크기": 150,
+            "제목색": "FFFFFF", "제목테두리색": "000000", "제목테두리두께": 8,
+            "자막": True, "자막스타일": "바", "글자크기": 52,
+            "글자색": "000000", "박스색": "FFFFFF", "테두리두께": 10,
+            "바높이": 100, "간격": 24, "반응형": True, "강조색": "E8251F", "최대글자": 20,
+            "모델": "large-v3-turbo", "가속": "자동", "영상인코더": "자동",
+        },
+    },
+    "라디오_블러배경": {
+        "설명": "영상을 흐리게 깐 배경 · 테두리만 있는 자막 · 여백 넉넉하게",
+        "설정": {
+            "화면모드": "blur", "배경색": "101010", "세로이동": 0,
+            "위자르기": 0, "아래자르기": 0,
+            "제목": True, "제목크기": None, "제목가로비율": 78, "제목최대크기": 160,
+            "제목색": "FFE94A", "제목테두리색": "000000", "제목테두리두께": 8,
+            "자막": True, "자막스타일": "테두리", "글자크기": 58,
+            "글자색": "FFFFFF", "테두리색": "000000", "테두리두께": 6,
+            "박스색": "FFFFFF", "바높이": 110, "간격": 40,
+            "반응형": True, "강조색": "FFE400", "최대글자": 16,
+            "모델": "large-v3-turbo", "가속": "자동", "영상인코더": "자동",
+        },
+    },
+}
+
+try:
+    sys.stdout.reconfigure(errors="replace")
+except Exception:
+    pass
+
+
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+LOG_HOOK = None  # 창 프로그램이 기록을 받아 가기 위한 연결 고리
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # ffmpeg 실행 시 검은 창 숨김
+
+
+def log(msg):
+    line = time.strftime("[%H:%M:%S] ") + msg
+    if LOG_HOOK:
+        LOG_HOOK(line)
+    else:
+        print(line, flush=True)
+
+
+# ---------------------------------------------------------------- 설정
+def _mode(value, default="자동"):
+    """'자동' / 'gpu' / 'cpu' 로 정리"""
+    v = (value or "").strip().lower()
+    if v in ("cpu", "off", "사용안함", "사용 안 함", "없음"):
+        return "cpu"
+    if v in ("gpu", "cuda", "nvidia", "가속"):
+        return "gpu"
+    return default
+
+
+def load_settings():
+    if not 설정파일.exists():
+        설정파일.write_text(DEFAULT_INI, encoding="utf-8")
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read_string(DEFAULT_INI)
+    try:
+        cp.read(설정파일, encoding="utf-8-sig")
+    except Exception as e:
+        log(f"설정.ini 읽기 오류 — 기본값을 사용합니다: {e}")
+
+    def s(sec, key):
+        return cp.get(sec, key, fallback="").strip().strip('"')
+
+    def n(sec, key, typ=int):
+        default = configparser.ConfigParser(interpolation=None)
+        default.read_string(DEFAULT_INI)
+        try:
+            return typ(s(sec, key))
+        except ValueError:
+            log(f"설정.ini [{sec}] {key} 값이 숫자가 아닙니다 — 기본값 사용")
+            return typ(default.get(sec, key))
+
+    def yes(sec, key):
+        return s(sec, key).lower() in ("예", "네", "yes", "y", "true", "1", "on", "켜기")
+
+    def auto(sec, key):
+        """'자동'이면 None, 아니면 숫자"""
+        v = s(sec, key)
+        if v in ("", "자동", "auto"):
+            return None
+        try:
+            return float(v)
+        except ValueError:
+            log(f"설정.ini [{sec}] {key} 값을 알 수 없어 '자동'으로 합니다: {v}")
+            return None
+
+    style = s("자막", "스타일")
+    if style not in ("바", "박스", "테두리"):
+        style = "박스"
+
+    mode = s("배경", "화면모드").lower()
+    if mode not in ("black", "blur", "crop"):
+        mode = "black"
+
+    # 이미지 맞춤: '자동'(빈 자리에 맞춰 키우거나 줄임) / '원래크기'(키우지 않음)
+    fit = s("배경", "이미지맞춤").lower()
+    fit = "원래크기" if fit in ("원래크기", "원본크기", "원본", "축소만", "actual", "none", "no") else "자동"
+
+    return {
+        "기본길이": n("기본", "기본길이_초", float),
+        "crf": n("기본", "화질_CRF"),
+        "가속": _mode(s("성능", "가속")),
+        "영상인코더": _mode(s("성능", "영상인코더")),
+        "GPU정밀도": s("성능", "GPU정밀도") or "float16",
+        "상단이미지": s("배경", "상단이미지"),
+        "하단이미지": s("배경", "하단이미지"),
+        "이미지맞춤": fit,
+        "이미지여백": max(0.0, min(20.0, n("배경", "이미지여백_퍼센트", float))),
+        "배경색": s("배경", "배경색"),
+        "화면모드": mode,
+        "세로이동": n("배경", "영상_세로이동"),
+        "위자르기": max(0.0, min(45.0, n("배경", "위자르기_퍼센트", float))),
+        "아래자르기": max(0.0, min(45.0, n("배경", "아래자르기_퍼센트", float))),
+        "원본확대": max(100.0, min(300.0, n("배경", "원본확대_퍼센트", float))),
+        "가로이동": max(-100.0, min(100.0, n("배경", "가로이동_퍼센트", float))),
+        "원본세로이동": max(-100.0, min(100.0, n("배경", "원본_세로이동_퍼센트", float))),
+        "제목": yes("제목", "사용"),
+        "제목글꼴파일": s("제목", "글꼴파일"),
+        "제목글꼴이름": s("제목", "글꼴이름"),
+        "제목크기": auto("제목", "글자크기"),
+        "제목가로비율": n("제목", "가로비율", float),
+        "제목최대크기": n("제목", "최대크기", float),
+        "제목색": s("제목", "글자색"),
+        "제목테두리색": s("제목", "테두리색"),
+        "제목테두리두께": n("제목", "테두리두께", float),
+        "제목Y": auto("제목", "위치_Y"),
+        "자막스타일": style,
+        "바높이": n("자막", "바높이"),
+        "간격": n("자막", "영상과_간격"),
+        "반응형": yes("자막", "반응형"),
+        "강조색": s("자막", "강조색"),
+        "박스색": s("자막", "박스색"),
+        "테두리색": s("자막", "테두리색"),
+        "자막": yes("자막", "사용"),
+        "모델": s("자막", "모델") or "large-v3-turbo",
+        "언어": s("자막", "언어"),
+        "글꼴파일": s("자막", "글꼴파일"),
+        "글꼴이름": s("자막", "글꼴이름") or "Malgun Gothic",
+        "글자크기": n("자막", "글자크기"),
+        "최대글자": n("자막", "최대글자"),
+        "자막Y": auto("자막", "위치_Y"),
+        "글자색": s("자막", "글자색"),
+        "테두리두께": n("자막", "테두리두께", float),
+        "부호제거": yes("자막", "문장부호_제거"),
+        "srt저장": yes("자막", "자막파일_저장"),
+        "유튜브자동": yes("유튜브", "자동업로드"),
+        "유튜브공개": (s("유튜브", "공개설정") or "private").lower(),
+        "유튜브쇼츠태그": yes("유튜브", "쇼츠태그"),
+        "유튜브설명": s("유튜브", "기본설명"),
+        "유튜브태그": s("유튜브", "기본태그"),
+        "유튜브카테고리": s("유튜브", "카테고리") or "22",
+    }
+
+
+# ---------------------------------------------------------------- 유튜브 업로드 설정
+# 창(GUI)의 유튜브 칸 이름 → 설정.ini [유튜브] 키
+YT_INI_KEYS = (("자동", "자동업로드"), ("공개", "공개설정"), ("쇼츠태그", "쇼츠태그"),
+               ("설명", "기본설명"), ("태그", "기본태그"), ("카테고리", "카테고리"))
+
+
+def youtube_options(S):
+    """설정 묶음(S)에서 유튜브 업로드에 쓰는 값만 뽑기 — 창·폴더감시·설정저장이 같이 씀"""
+    return {
+        "자동": bool(S.get("유튜브자동")),
+        "공개": str(S.get("유튜브공개") or "private"),
+        "쇼츠태그": bool(S.get("유튜브쇼츠태그")),
+        "설명": str(S.get("유튜브설명") or ""),
+        "태그": str(S.get("유튜브태그") or ""),
+        "카테고리": str(S.get("유튜브카테고리") or "22"),
+    }
+
+
+def _ini_block(key, value):
+    """설정.ini 한 줄(들) — 여러 줄 값은 다음 줄부터 들여쓰기로 이어 쓴다(configparser 규칙)"""
+    body = str(value if value is not None else "").replace("\r\n", "\n").split("\n")
+    out = [f"{key} = {body[0]}".rstrip()]
+    out += [f"    {extra}".rstrip() for extra in body[1:]]
+    return out
+
+
+def _ini_set_section(text, section, values):
+    """text 안의 [section] 블록에서 values 의 키만 바꿈 (주석·다른 절은 그대로)"""
+    lines = text.splitlines()
+    head = f"[{section}]".lower()
+    start = next((i for i, line in enumerate(lines) if line.strip().lower() == head), None)
+    if start is None:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.append(f"[{section}]")
+        for k, v in values.items():
+            lines += _ini_block(k, v)
+        return "\n".join(lines) + "\n"
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        st = lines[j].strip()
+        if st.startswith("[") and st.endswith("]"):
+            end = j
+            break
+    out, seen, skip_cont = [], set(), False
+    for line in lines[start + 1:end]:
+        if skip_cont and line[:1] in (" ", "\t") and line.strip():
+            continue                          # 앞 키에 딸린 이어지는 줄 — 새 값으로 바뀌었으니 버림
+        skip_cont = False
+        st = line.strip()
+        key = None
+        if st and not st.startswith(";") and not st.startswith("#"):
+            m = re.match(r"^([^=:#]+?)\s*[=:]\s*(.*)$", st)
+            if m:
+                key = m.group(1).strip()
+        if key in values:
+            out += _ini_block(key, values[key])
+            seen.add(key)
+            skip_cont = True
+        else:
+            out.append(line)
+    for k, v in values.items():
+        if k not in seen:
+            out += _ini_block(k, v)
+    return "\n".join(lines[:start + 1] + out + lines[end:]) + "\n"
+
+
+def save_youtube_settings(opts, path=None):
+    """창에서 적은 유튜브 값(설명·태그·공개·자동·#Shorts·카테고리)을 설정.ini [유튜브]에 저장.
+    다른 절과 주석은 건드리지 않습니다."""
+    p = Path(path or 설정파일)
+    text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
+    values = {ini: opts[key] for key, ini in YT_INI_KEYS if key in opts}
+    text = _ini_set_section(text, "유튜브", values)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def upload_callback(S, base=None):
+    """설정.ini 값으로 만든 업로드 콜백 (창 없이 도는 폴더감시에서 사용).
+    [유튜브] 자동업로드가 꺼져 있으면 None."""
+    opts = youtube_options(S)
+    if not opts["자동"]:
+        return None
+
+    def cb(path, title):
+        import youtube_uploader as yu
+        return yu.upload_video(path, title, description=opts["설명"], tags=opts["태그"],
+                               privacy=opts["공개"], category=opts["카테고리"],
+                               add_shorts=opts["쇼츠태그"], base=base or BASE)
+    return cb
+
+
+# ---------------------------------------------------------------- 프리셋
+def safe_name(name):
+    return re.sub(r'[\\/:*?"<>|]', "_", (name or "").strip())[:60] or "프리셋"
+
+
+def preset_path(name):
+    return 프리셋폴더 / f"{safe_name(name)}.json"
+
+
+def list_presets():
+    """{표시 이름: 파일 경로} — 파일 이름 순서"""
+    out = {}
+    if not 프리셋폴더.is_dir():
+        return out
+    for p in sorted(프리셋폴더.glob("*.json")):
+        name = p.stem
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+            name = str(data.get("이름") or name)
+        except Exception:
+            pass
+        out[name] = p
+    return out
+
+
+def load_preset(name):
+    """프리셋 이름 -> {설정키: 값}  (없으면 FileNotFoundError)"""
+    p = list_presets().get(name) or preset_path(name)
+    if not Path(p).exists():
+        raise FileNotFoundError(f"프리셋을 찾을 수 없습니다: {name}")
+    data = json.loads(Path(p).read_text(encoding="utf-8-sig"))
+    vals = data.get("설정", data) if isinstance(data, dict) else {}
+    return {k: v for k, v in vals.items() if not str(k).startswith("_") and k != "설명"}
+
+
+def preset_info(name):
+    p = list_presets().get(name) or preset_path(name)
+    try:
+        data = json.loads(Path(p).read_text(encoding="utf-8-sig"))
+        return str(data.get("설명", "")), str(data.get("저장일", ""))
+    except Exception:
+        return "", ""
+
+
+def save_preset(name, values, 설명="", overwrite=True):
+    프리셋폴더.mkdir(parents=True, exist_ok=True)
+    p = preset_path(name)
+    if p.exists() and not overwrite:
+        raise FileExistsError(f"같은 이름의 프리셋이 있습니다: {name}")
+    data = {"이름": safe_name(name), "설명": 설명,
+            "저장일": time.strftime("%Y-%m-%d %H:%M"),
+            "설정": {k: v for k, v in values.items() if k in PRESET_KEYS}}
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def delete_preset(name):
+    p = list_presets().get(name)
+    if p is None:
+        p = preset_path(name)
+    if Path(p).exists():
+        Path(p).unlink()
+        return True
+    return False
+
+
+def settings_to_preset(S):
+    """지금 설정에서 프리셋에 담을 값만 뽑기 (경로는 담지 않음)"""
+    out = {}
+    for k in PRESET_KEYS:
+        if k in S and S[k] is not None:
+            v = S[k]
+            out[k] = v if isinstance(v, (str, int, float, bool)) else str(v)
+        elif k in S:
+            out[k] = None
+    return out
+
+
+def ensure_default_presets():
+    """기본 프리셋 3종을 처음 한 번 만들어 둡니다 (지운 것은 다시 만들지 않음)"""
+    프리셋폴더.mkdir(parents=True, exist_ok=True)
+    mark = 프리셋폴더 / ".기본프리셋만듦"
+    if mark.exists():
+        return []
+    made = []
+    for name, data in DEFAULT_PRESETS.items():
+        p = preset_path(name)
+        if p.exists():
+            continue
+        try:
+            save_preset(name, data["설정"], data["설명"])
+            made.append(name)
+        except Exception as e:
+            log(f"  ※ 기본 프리셋 '{name}' 을 만들지 못했습니다: {e}")
+    try:
+        mark.write_text(time.strftime("%Y-%m-%d %H:%M\n"), encoding="utf-8")
+    except Exception:
+        pass
+    return made
+
+
+# ---------------------------------------------------------------- GPU
+_cuda_state = {}
+_gpu_names_cache = {}
+_encoders_cache = {}
+_enc_test_cache = {}
+_nvenc_broken = False
+_model_used = ("cpu", "int8")
+
+
+def prepare_cuda_path():
+    """pip 로 받은 NVIDIA 라이브러리(nvidia-cublas / nvidia-cudnn) 폴더를 PATH 에 추가.
+    ctranslate2 가 GPU 로 돌 때 cublas64_12.dll, cudnn64_9.dll 을 찾도록 도와줍니다."""
+    if os.name != "nt":
+        return []
+    import site
+    roots = []
+    try:
+        roots += site.getsitepackages()
+    except Exception:
+        pass
+    try:
+        roots.append(site.getusersitepackages())
+    except Exception:
+        pass
+    roots.append(str(Path(sys.prefix) / "Lib" / "site-packages"))
+    dirs = []
+    for root in roots:
+        nv = Path(root) / "nvidia"
+        if not nv.is_dir():
+            continue
+        for sub in ("cublas", "cudnn", "cuda_nvrtc", "cuda_runtime", "cuda_runtime_12"):
+            for d in (nv / sub / "bin", nv / sub / "lib"):
+                if d.is_dir() and str(d) not in dirs:
+                    dirs.append(str(d))
+    if dirs:
+        os.environ["PATH"] = os.pathsep.join(dirs + [os.environ.get("PATH", "")])
+        if hasattr(os, "add_dll_directory"):
+            for d in dirs:
+                try:
+                    os.add_dll_directory(d)
+                except Exception:
+                    pass
+    return dirs
+
+
+def reset_gpu_cache():
+    """GPU 라이브러리를 새로 설치한 뒤 다시 확인하게 함"""
+    _cuda_state.clear()
+    _gpu_names_cache.clear()
+    _encoders_cache.clear()
+    _enc_test_cache.clear()
+
+
+def cuda_available():
+    """ctranslate2 가 CUDA 장치를 볼 수 있는지 (한 번만 확인)"""
+    if "cuda" not in _cuda_state:
+        ok = False
+        try:
+            import ctranslate2
+            ok = int(ctranslate2.get_cuda_device_count()) > 0
+        except Exception:
+            ok = False
+        if ok:
+            prepare_cuda_path()
+        _cuda_state["cuda"] = ok
+    return _cuda_state["cuda"]
+
+
+def gpu_names():
+    """nvidia-smi 로 GPU 이름 목록 (없으면 [])"""
+    if "names" not in _gpu_names_cache:
+        names = []
+        try:
+            r = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                capture_output=True, text=True, creationflags=NOWIN, timeout=8,
+            )
+            if r.returncode == 0:
+                names = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+        except Exception:
+            names = []
+        _gpu_names_cache["names"] = names
+    return _gpu_names_cache["names"]
+
+
+def ffmpeg_has_encoder(ffmpeg, name="h264_nvenc"):
+    """ffmpeg -encoders 목록에 해당 인코더가 있는지"""
+    if not ffmpeg:
+        return False
+    key = (str(ffmpeg), name)
+    if key not in _encoders_cache:
+        ok = False
+        try:
+            r = subprocess.run([ffmpeg, "-hide_banner", "-encoders"],
+                               capture_output=True, text=True,
+                               creationflags=NOWIN, timeout=20)
+            text = (r.stdout or "") + (r.stderr or "")
+            ok = r.returncode == 0 and name in text
+        except Exception:
+            ok = False
+        _encoders_cache[key] = ok
+    return _encoders_cache[key]
+
+
+def nvenc_works(ffmpeg):
+    """목록에만 있고 실제로는 안 되는 경우가 많아, 아주 짧게 한 번 진짜로 인코딩해 봅니다"""
+    if not ffmpeg:
+        return False
+    key = str(ffmpeg)
+    if key not in _enc_test_cache:
+        ok = False
+        if ffmpeg_has_encoder(ffmpeg, "h264_nvenc"):
+            try:
+                r = subprocess.run(
+                    [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                     "-i", "color=c=black:s=256x256:d=0.2", "-frames:v", "1",
+                     "-c:v", "h264_nvenc", "-f", "null", "-"],
+                    capture_output=True, creationflags=NOWIN, timeout=40,
+                )
+                ok = r.returncode == 0
+                if not ok:
+                    log("  ※ h264_nvenc 목록은 있지만 실제 인코딩이 안 됩니다 — libx264 를 씁니다.")
+            except Exception as e:
+                ok = False
+                log(f"  ※ h264_nvenc 확인 실패 — libx264 를 씁니다: {e}")
+        _enc_test_cache[key] = ok
+    return _enc_test_cache[key]
+
+
+def whisper_attempts(S=None):
+    """(장치, 정밀도) 시도 순서 — 앞에서부터 시도하고 실패하면 다음으로"""
+    S = S or {}
+    prec = (S.get("GPU정밀도") or "float16").strip() or "float16"
+    mode = _mode(S.get("가속"))
+    cpu = [("cpu", "int8")]
+    if mode == "cpu" or not cuda_available():
+        return cpu
+    out = [("cuda", prec)]
+    if prec != "int8_float16":
+        out.append(("cuda", "int8_float16"))
+    return out + cpu
+
+
+def video_encoder(ffmpeg, S=None):
+    """이번 작업에 쓸 영상 인코더: 'h264_nvenc' 또는 'libx264'"""
+    global _nvenc_broken
+    S = S or {}
+    if _nvenc_broken or _mode(S.get("영상인코더")) == "cpu":
+        return "libx264"
+    return "h264_nvenc" if nvenc_works(ffmpeg) else "libx264"
+
+
+def gpu_status(ffmpeg=None, S=None):
+    """지금 이 PC가 GPU로 도는지 CPU로 도는지 한눈에 보여 줄 정보"""
+    S = S or load_settings()
+    cuda = cuda_available()
+    names = gpu_names()
+    whisper = "cuda" if (cuda and _mode(S.get("가속")) != "cpu") else "cpu"
+    encoder = video_encoder(ffmpeg, S) if ffmpeg else "libx264"
+    prec = (S.get("GPU정밀도") or "float16").strip() or "float16"
+    dev = names[0] if names else ("CUDA 장치" if cuda else "NVIDIA GPU 없음")
+    parts = [(dev if names or cuda else "NVIDIA GPU 없음"),
+             (f"음성 {whisper}" + (f"({prec})" if whisper == "cuda" else "(int8)")),
+             ("인코딩 " + ("nvenc" if encoder == "h264_nvenc" else "libx264"))]
+    accelerated = whisper == "cuda" or encoder == "h264_nvenc"
+    head = "GPU 가속" if accelerated else "CPU 모드"
+    if not accelerated and names:
+        note = "NVIDIA GPU는 있지만 CUDA 라이브러리가 없어 CPU로 돕니다 — [구성요소 설치]에서 GPU 라이브러리를 받을 수 있어요."
+    elif not accelerated:
+        note = "NVIDIA GPU를 찾지 못해 CPU로 돕니다. (드라이버가 없거나 내장 그래픽만 있는 PC)"
+    elif whisper != "cuda":
+        note = "영상 인코딩만 GPU를 씁니다. 음성 인식은 설정의 '가속'을 GPU로 바꾸면 빨라집니다."
+    else:
+        note = "음성 인식과 영상 인코딩을 모두 GPU로 처리합니다."
+    return {"cuda": cuda, "names": names, "whisper": whisper, "encoder": encoder,
+            "compute": prec if whisper == "cuda" else "int8",
+            "accelerated": accelerated, "head": head, "note": note,
+            "summary": f"{head} · " + " · ".join(parts)}
+
+
+# ---------------------------------------------------------------- 도구
+def find_tool(name):
+    p = shutil.which(name)
+    if p:
+        return p
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    candidates = [
+        BASE / "ffmpeg" / f"{name}.exe",      # 처음 실행 때 자동으로 받은 것
+        local / "Microsoft" / "WinGet" / "Links" / f"{name}.exe",
+        BASE / f"{name}.exe",
+        Path(r"C:\ffmpeg\bin") / f"{name}.exe",
+    ]
+    pkgs = local / "Microsoft" / "WinGet" / "Packages"
+    if pkgs.exists():
+        candidates += list(pkgs.glob(f"Gyan.FFmpeg*/**/bin/{name}.exe"))
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return None
+
+
+# ---------------------------------------------------------------- 시간 파일
+# 시간 표기: 3:10 / 1:05:00 / 190 / 3분10초 / 3분 / 40초 / 1시간5분 / 1시간 5분 10초
+_COLON = r"\d+(?::\d{1,2}){1,2}(?:\.\d+)?"
+_KOR = r"(?:\d+\s*시간)?\s*(?:\d+\s*분)?\s*(?:\d+(?:\.\d+)?\s*초)?"
+_PLAIN = r"\d+(?:\.\d+)?"
+TIME_RE = rf"(?:{_COLON}|{_KOR}|{_PLAIN})"
+LINE_RE = re.compile(
+    rf"^(?P<a>{TIME_RE})\s*(?:[-~〜–—]\s*(?P<b>{TIME_RE}))?(?:\s+(?P<t>.*))?$"
+)
+
+
+def parse_time(s):
+    """'190', '3:10', '1:05:00', '3분10초', '1시간 5분' -> 초"""
+    s = s.strip()
+    if re.fullmatch(_COLON, s):
+        sec = 0.0
+        for part in s.split(":"):
+            sec = sec * 60 + float(part)
+        return sec
+    if re.fullmatch(_PLAIN, s):
+        return float(s)
+    m = re.fullmatch(r"(?:(\d+)\s*시간)?\s*(?:(\d+)\s*분)?\s*(?:(\d+(?:\.\d+)?)\s*초)?", s)
+    if m and any(m.groups()):
+        h, mi, se = (float(g) if g else 0.0 for g in m.groups())
+        return h * 3600 + mi * 60 + se
+    raise ValueError(f"시간 형식 오류: '{s}'")
+
+
+def fmt_time(sec):
+    sec = int(round(sec))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def parse_time_file(path, default_len):
+    return parse_commands(path.read_text(encoding="utf-8-sig", errors="ignore"), default_len)
+
+
+def parse_commands(text, default_len):
+    """'30:20-30:50 제목' 형식의 여러 줄 -> [(시작초, 길이초, 제목), ...]"""
+    jobs = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = LINE_RE.match(line)
+        if not m or not m.group("a").strip():
+            raise ValueError(
+                f"{n}번째 줄을 이해할 수 없습니다: '{line}'\n\n"
+                "이렇게 적어 주세요:\n  3:10-3:40 제목\n  3분10초~3분40초 제목\n"
+                "(시간과 제목 사이는 한 칸 띄우기)")
+        start = parse_time(m.group("a"))
+        if m.group("b"):
+            end = parse_time(m.group("b"))
+            if end <= start:
+                raise ValueError(f"{n}번째 줄: 끝 시간이 시작 시간보다 빠릅니다.")
+            dur = end - start
+        else:
+            dur = default_len
+        title = (m.group("t") or "").strip().strip("'\"‘’“”").strip()
+        jobs.append((start, dur, title))
+    if not jobs:
+        raise ValueError("시간 파일에 시간이 적혀 있지 않습니다.")
+    return jobs
+
+
+def video_duration(ffprobe, video):
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", str(video)],
+            capture_output=True, text=True, check=True, creationflags=NOWIN,
+        ).stdout.strip()
+        return float(out)
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- 배경
+def find_images(S):
+    """(상단, 하단) 이미지 경로. 설정.ini 값 > 배경/상단.png·하단.png > 없음"""
+    found = []
+    for key, default_name in (("상단이미지", "상단"), ("하단이미지", "하단")):
+        p = None
+        if S[key]:
+            p = Path(S[key])
+            if not p.is_absolute():
+                p = BASE / p
+            if not p.exists():
+                log(f"  설정.ini {key}를 찾을 수 없습니다: {p}")
+                p = None
+        if p is None:
+            p = next((배경폴더 / f"{default_name}{e}" for e in IMAGE_EXT
+                      if (배경폴더 / f"{default_name}{e}").exists()), None)
+        found.append(p)
+    return tuple(found)
+
+
+def resolve(p):
+    """설정에 적힌 경로: 상대 경로면 프로그램 폴더 기준.
+    윈도우 형식(C:\\...)과 역슬래시로 적은 상대 경로(글꼴\\a.ttf)도 알아서 찾습니다."""
+    if not p:
+        return None
+    s = str(p).strip().strip('"')
+    direct = Path(os.path.expanduser(s))
+    if direct.exists():
+        return direct
+    if re.match(r"^[A-Za-z]:[\\/]", s):        # 윈도우 절대 경로
+        return direct
+    if not direct.is_absolute():
+        cand = BASE / s
+        if cand.exists():
+            return cand
+        alt = BASE / Path(s.replace("\\", os.sep))
+        if alt.exists() or os.sep == "\\":
+            return alt
+        return alt
+    return direct
+
+
+def font_family_name(path):
+    """TTF/OTF 파일 안에 적힌 글꼴 이름(family)을 읽음. 못 읽으면 None"""
+    import struct
+    try:
+        data = Path(path).read_bytes()
+        off = struct.unpack(">I", data[12:16])[0] if data[:4] == b"ttcf" else 0
+        num = struct.unpack(">H", data[off + 4:off + 6])[0]
+        toff = None
+        for i in range(num):
+            rec = off + 12 + 16 * i
+            if data[rec:rec + 4] == b"name":
+                toff = struct.unpack(">I", data[rec + 8:rec + 12])[0]
+                break
+        if toff is None:
+            return None
+        _, count, str_off = struct.unpack(">HHH", data[toff:toff + 6])
+        best, best_score = None, -1
+        for i in range(count):
+            p, e, lang, nid, ln, o = struct.unpack(">6H", data[toff + 6 + 12 * i:toff + 18 + 12 * i])
+            if nid not in (1, 16):
+                continue
+            raw = data[toff + str_off + o:toff + str_off + o + ln]
+            if p in (0, 3):
+                name = raw.decode("utf-16-be", "ignore")
+            elif p == 1:
+                name = raw.decode("latin-1", "ignore")
+            else:
+                continue
+            score = (10 if nid == 1 else 0) + (5 if p == 3 else 0) + (3 if lang == 0x409 else 0)
+            if name.strip() and score > best_score:
+                best, best_score = name.strip(), score
+        return best
+    except Exception:
+        return None
+
+
+def font_name_for(file_key, name_key, S, fallback="Malgun Gothic"):
+    if S.get(name_key):
+        return S[name_key]
+    f = resolve(S.get(file_key))
+    return (font_family_name(f) if f and f.exists() else None) or fallback
+
+
+def probe_size(ffprobe, path):
+    """영상/이미지의 (가로, 세로). 실패하면 None"""
+    if not path:
+        return None
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(path)],
+            capture_output=True, text=True, check=True, creationflags=NOWIN,
+        ).stdout.strip().splitlines()[0]
+        w, h = out.split("x")[:2]
+        return int(w), int(h)
+    except Exception:
+        return pil_size(path)
+
+
+def pil_size(path):
+    """Pillow 로 이미지 크기 읽기 (ffprobe 가 없을 때)"""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return None
+
+
+def _crop_height(vh, S):
+    """ffmpeg 의 crop=iw:trunc(ih*keep/2)*2 와 같은 높이(픽셀)"""
+    t, b = S["위자르기"] / 100, S["아래자르기"] / 100
+    if not (t or b):
+        return max(2, int(vh))
+    keep = float(f"{1 - t - b:.4f}")          # build_filter 와 같은 자리수
+    return max(2, int(math.trunc(vh * keep / 2) * 2))
+
+
+def _even(v):
+    """짝수로 (영상 합성 좌표가 딱 떨어지게)"""
+    v = int(round(v))
+    return v - v % 2 if v - v % 2 >= 2 else 2
+
+
+def image_place(size, region_y, region_h, S, where="top"):
+    """영상 위·아래 빈 자리에 들어갈 이미지의 (w, h, x, y).
+    - 어떤 크기·비율의 이미지든 비율을 지킨 채(contain) 자리 안에 맞춤 — 잘리지 않음
+    - 가로 가운데, 상단 이미지는 위쪽에 / 하단 이미지는 아래쪽에 붙임
+    - 자리 둘레에 '이미지여백_퍼센트' 만큼 안전 여백
+    - '이미지맞춤 = 원래크기' 면 원본보다 크게 키우지 않음
+    자리가 없으면 None."""
+    if not size or region_h < 20:
+        return None
+    try:
+        iw, ih = int(size[0]), int(size[1])
+    except Exception:
+        return None
+    if iw <= 0 or ih <= 0:
+        return None
+    pct = max(0.0, min(40.0, float(S.get("이미지여백", 3) or 0)))
+    mx = int(round(가로 * pct / 100))
+    my = int(round(region_h * pct / 100))
+    inner_w = max(1, 가로 - 2 * mx)
+    inner_h = max(1, region_h - 2 * my)
+    if inner_h < 8:
+        return None
+    k = min(inner_w / iw, inner_h / ih)
+    if S.get("이미지맞춤") == "원래크기":
+        k = min(k, 1.0)
+    w = max(1, min(inner_w, int(round(iw * k))))
+    h = max(1, min(inner_h, int(round(ih * k))))
+    x = (가로 - w) // 2
+    y = (region_y + my) if where == "top" else (region_y + region_h - my - h)
+    return (w, h, x, y)
+
+
+def source_window(S, vw, vh):
+    """원본 영상에서 실제로 보여 줄 부분 (자르기 + 확대 + 가로·세로 이동).
+    돌려주는 (w, h, x, y) — 원본 좌표. ffmpeg 의 crop=w:h:x:y 와 같은 값.
+      · 위/아래 자르기(%): 먼저 위아래 뉴스 띠를 덜어냄
+      · 원본확대(%): 100 이면 그대로, 150 이면 가로·세로 2/3 만큼만 골라 1.5배로 확대
+      · 가로이동(%): -100 = 왼쪽 끝 · 0 = 가운데 · +100 = 오른쪽 끝
+      · 원본세로이동(%): -100 = 위 끝 · 0 = 가운데 · +100 = 아래 끝
+    """
+    vw, vh = max(1, int(vw)), max(1, int(vh))
+    t, b = S["위자르기"] / 100, S["아래자르기"] / 100
+    y0 = max(0, int(round(vh * t)))
+    ch = _crop_height(vh, S)                       # 위·아래 자르기 뒤 높이 (짝수)
+    ch = max(2, min(ch, vh - y0))
+    z = max(1.0, float(S.get("원본확대", 100) or 100) / 100.0)
+    w = max(2, int(math.trunc(vw / z / 2) * 2))
+    h = max(2, int(math.trunc(ch / z / 2) * 2))
+    w, h = min(w, vw), min(h, ch)
+    px = max(-100.0, min(100.0, float(S.get("가로이동", 0) or 0)))
+    py = max(-100.0, min(100.0, float(S.get("원본세로이동", 0) or 0)))
+    x = int(round((vw - w) / 2 * (1 + px / 100)))
+    y = y0 + int(round((ch - h) / 2 * (1 + py / 100)))
+    x = max(0, min(vw - w, x))
+    y = max(0, min(vh - h, y))
+    return w, h, x, y
+
+
+def compute_layout(S, vsize, top_size, bot_size=None):
+    """영상·이미지·제목·자막의 실제 위치 계산 (화면 1080x1920 기준)"""
+    vw, vh = vsize or (1920, 1080)
+    vw, vh = max(1, int(vw)), max(1, int(vh))
+    sw, sh, sx, sy = source_window(S, vw, vh)      # 확대·이동·자르기를 반영한 원본 창
+    if 가로 / sw <= 세로 / sh:                     # 가로가 먼저 차는 경우
+        dw, dh = 가로, _even(sh * 가로 / sw)
+    else:
+        dh, dw = 세로, _even(sw * 세로 / sh)
+    dh = min(dh, 세로)
+    dw = min(dw, 가로)
+    video_y = int(round((세로 - dh) / 2 + S["세로이동"]))
+    top_h = max(0, video_y)                        # 영상 위 빈 자리
+    bot_h = max(0, 세로 - (video_y + dh))          # 영상 아래 빈 자리
+    crop = S["화면모드"] == "crop"                # 꽉 채우기면 이미지는 안 들어감
+    top_box = None if crop else image_place(top_size, 0, top_h, S, "top")
+    bot_box = None if crop else image_place(bot_size, 세로 - bot_h, bot_h, S, "bottom")
+    logo_bottom = (top_box[3] + top_box[1]) if top_box else 0
+    title_y = S["제목Y"] if S["제목Y"] is not None else (logo_bottom + video_y) / 2
+    bar_h = S["바높이"]
+    if S["자막Y"] is not None:
+        sub_y = S["자막Y"]
+    elif S["자막스타일"] == "바":
+        sub_y = video_y + dh + S["간격"] + bar_h / 2
+    else:
+        # 박스: 글자 높이 절반 + 여백 만큼 내려야 박스 윗변이 '간격' 위치에 옴
+        pad = S["테두리두께"] if S["자막스타일"] == "박스" else 0
+        sub_y = video_y + dh + S["간격"] + S["글자크기"] * 0.65 + pad
+    return {"video_y": video_y, "video_h": dh, "video_w": dw,
+            "title_y": round(title_y), "sub_y": round(sub_y), "bar_h": bar_h,
+            "top_h": top_h, "bot_h": bot_h, "top_box": top_box, "bot_box": bot_box,
+            "src": (sw, sh, sx, sy), "zoom": float(S.get("원본확대", 100) or 100),
+            "pan_x": float(S.get("가로이동", 0) or 0), "pan_y": float(S.get("원본세로이동", 0) or 0)}
+
+
+def title_place_y(S, L, title):
+    """제목이 들어갈 세로 위치(글자 가운데).
+    자동이면 '상단 이미지 아래 ~ 영상 위' 가운데 — 그 자리에 제목이 다 들어가지 않으면
+    (로고가 자리를 꼭 잡은 경우) 영상 위쪽으로 내려 글자가 경계에 걸치지 않게 합니다."""
+    if S["제목Y"] is not None:
+        return S["제목Y"]
+    y = L["title_y"]
+    if not title:
+        return y
+    fsize = title_font_size(S, title)
+    lines = max(1, len(ass_escape(title).split("|")))
+    h = fsize * 1.18 * lines
+    box = L.get("top_box")
+    logo_bottom = (box[3] + box[1]) if box else 0
+    if y - h / 2 >= logo_bottom + 2:            # 지금 자리에 그대로 들어감
+        return y
+    y2 = L["video_y"] + h / 2 + 10               # 영상 위쪽으로 내려 놓음
+    y2 = min(y2, L["sub_y"] - h / 2 - 10)        # 말자막 자리와는 겹치지 않게
+    return max(min(y2, 세로 - h / 2), h / 2 + 2)
+
+
+def title_font_size(S, title):
+    if S["제목크기"]:
+        return int(S["제목크기"])
+
+    def units(line):
+        return sum(1.0 if ord(c) >= 0x2E80 else 0.33 if c == " " else 0.6 for c in line) or 1
+    longest = max(units(line) for line in (title or "가").split("|"))
+    return int(min(S["제목최대크기"], 가로 * S["제목가로비율"] / 100 / longest))
+
+
+def preview_summary(S, title=""):
+    """미리보기 아래에 한 줄로 보여 줄 요약 — 예) 배경: blur · 자막: 바(110px) · 제목: 75%"""
+    mode = {"black": "검정 배경", "blur": "blur", "crop": "꽉 채우기"}.get(S["화면모드"], S["화면모드"])
+    parts = [f"배경: {mode}"]
+    zoom = float(S.get("원본확대", 100) or 100)
+    px = float(S.get("가로이동", 0) or 0)
+    py = float(S.get("원본세로이동", 0) or 0)
+    if zoom > 100.5 or abs(px) >= 0.5 or abs(py) >= 0.5:
+        z = f"확대 {zoom:g}%" if zoom > 100.5 else "확대 원본"
+        if abs(px) >= 0.5:
+            z += f" · 좌우 {px:+g}%"
+        if abs(py) >= 0.5:
+            z += f" · 위아래 {py:+g}%"
+        parts.append(z)
+    if S["위자르기"] or S["아래자르기"]:
+        parts.append(f"자르기 위 {S['위자르기']:g}% · 아래 {S['아래자르기']:g}%")
+    if S["자막"]:
+        style = {"바": f"바({S['바높이']}px)", "박스": f"박스({S['글자크기']}px)",
+                 "테두리": f"테두리({S['글자크기']}px)"}.get(S["자막스타일"], S["자막스타일"])
+        parts.append(f"자막: {style}")
+    else:
+        parts.append("자막: 끔")
+    if S["제목"]:
+        size = f"{int(S['제목크기'])}px" if S["제목크기"] else f"{S['제목가로비율']:g}%"
+        parts.append(f"제목: {size}")
+    else:
+        parts.append("제목: 끔")
+    return " · ".join(parts)
+
+
+# ---------------------------------------------------------------- 자막
+_models = {}
+
+
+def get_model(name, S=None):
+    """(가능하면 GPU, 안 되면 CPU) 모델 준비. 쓴 장치는 _model_used 에 기록"""
+    global _model_used
+    S = S or {}
+    attempts = whisper_attempts(S)
+    want = attempts[0]
+    key = (name, want)
+    if key in _models:
+        _model_used = want
+        return _models[key]
+    from faster_whisper import WhisperModel
+    last = None
+    for dev, ctype in attempts:
+        try:
+            log(f"  음성 인식 모델 준비 중: {name} ({dev}/{ctype}) — 처음에는 내려받느라 시간이 걸립니다")
+            model = WhisperModel(name, device=dev, compute_type=ctype)
+            if (dev, ctype) != want:
+                log(f"  ※ {want[0]}/{want[1]} 로 시작하지 못해 {dev}/{ctype} 로 실행합니다.")
+            _models.clear()
+            _models[key] = model
+            _model_used = (dev, ctype)
+            return model
+        except Exception as e:
+            last = e
+            msg = str(e).strip().splitlines()[-1][:200] if str(e).strip() else repr(e)
+            log(f"  ※ 음성 인식 {dev}/{ctype} 실패: {msg}")
+    raise RuntimeError(f"음성 인식 모델을 불러오지 못했습니다: {last}")
+
+
+def transcribe(ffmpeg, video, start, dur, tmp, S):
+    """잘라낸 구간의 음성 -> [(시작, 끝, 글자), ...] (구간 기준 시간)"""
+    try:
+        import faster_whisper  # noqa: F401
+    except ImportError:
+        log("  ※ 음성 인식 라이브러리가 없어 자막 없이 만듭니다. '실행.bat'을 실행하면 자동으로 설치됩니다.")
+        return []
+    wav = tmp / "audio.wav"
+    r = subprocess.run(
+        [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+         "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+         "-vn", "-ac", "1", "-ar", "16000", str(wav)],
+        capture_output=True, creationflags=NOWIN,
+    )
+    if r.returncode != 0 or not wav.exists():
+        log("  소리가 없는 영상이라 자막을 건너뜁니다.")
+        return []
+    # wav를 직접 읽어 넘김 (faster-whisper 내부의 av 디코더는 버전 호환 문제가 있어 쓰지 않음)
+    import wave
+    import numpy as np
+    with wave.open(str(wav), "rb") as w:
+        audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+    if audio.size == 0:
+        return []
+    try:
+        model = get_model(S["모델"], S)
+        dev, ctype = _model_used
+        where = f"GPU {ctype}" if dev == "cuda" else f"CPU {ctype}"
+        log(f"  음성 인식 중... ({where})")
+        t0 = time.time()
+        segments, _ = model.transcribe(
+            audio, language=S["언어"] or None, word_timestamps=True,
+            vad_filter=True, beam_size=5,
+        )
+        words = []
+        for seg in segments:
+            if seg.words:
+                words += [(w.start, w.end, w.word) for w in seg.words]
+            elif seg.text.strip():
+                words.append((seg.start, seg.end, seg.text))
+        log(f"  음성 인식 완료 ({time.time() - t0:.0f}초, {where})")
+        return words
+    except Exception as e:
+        log(f"  ※ 음성 인식 실패 — 자막 없이 만듭니다: {e}")
+        return []
+
+
+def make_chunks(words, S):
+    """단어들을 화면에 보여줄 짧은 자막 조각으로 묶기"""
+    max_chars = max(4, S["최대글자"])
+    chunks, cur = [], []
+
+    def text(ws):
+        return "".join(w[2] for w in ws).strip()
+
+    def flush():
+        if cur:
+            t = text(cur)
+            if S["부호제거"]:
+                t = t.rstrip(".,。")
+            if t:
+                chunks.append([cur[0][0], cur[-1][1], t, list(cur)])   # 마지막 = 단어별 시간 (반응형용)
+            cur.clear()
+
+    for w in words:
+        if cur and (w[0] - cur[-1][1] > 0.6
+                    or len(text(cur + [w])) > max_chars
+                    or w[1] - cur[0][0] > 3.5):
+            flush()
+        cur.append(w)
+        if w[2].strip()[-1:] in (".", "?", "!", ","):
+            flush()
+    flush()
+
+    for i, c in enumerate(chunks):
+        if i + 1 < len(chunks) and chunks[i + 1][0] - c[1] < 0.4:
+            c[1] = chunks[i + 1][0]          # 짧은 틈은 이어서 보여줌
+        if c[1] - c[0] < 0.4:
+            c[1] = c[0] + 0.4
+    return chunks
+
+
+def ass_time(t):
+    cs = int(round(max(t, 0) * 100))
+    h, cs = divmod(cs, 360000)
+    m, cs = divmod(cs, 6000)
+    s, cs = divmod(cs, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def srt_time(t):
+    ms = int(round(max(t, 0) * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def ass_color(hexrgb, fallback):
+    h = (hexrgb or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", h):
+        h = fallback
+    return f"&H00{h[4:6]}{h[2:4]}{h[0:2]}".upper()
+
+
+def ass_escape(t):
+    return t.replace("\\", "").replace("{", "(").replace("}", ")")
+
+
+# 새 자막 줄이 살짝 작게 시작해서 0.12초 만에 원래 크기로 커지는 효과
+POP_IN = "\\fscx82\\fscy82\\t(0,120,\\fscx100\\fscy100)"
+
+
+def highlight_color(S):
+    c = (S.get("강조색") or "").strip().lstrip("#")
+    if re.fullmatch(r"[0-9A-Fa-f]{6}", c):
+        return c
+    return "FFE400" if S["자막스타일"] == "테두리" else "E8251F"
+
+
+def reactive_events(a, b, words, pos, S, animate=True):
+    """반응형: 단어마다 이벤트를 만들어 지금 말하는 단어만 강조색으로"""
+    base = ass_color(S["글자색"], "000000") + "&"
+    hi = ass_color(highlight_color(S), "E8251F") + "&"
+    toks = [w[2] for w in words]
+    if S["부호제거"] and toks:
+        toks[-1] = toks[-1].rstrip(".,。")
+    # 앞 공백 정리 (첫 단어 앞 공백 제거)
+    toks[0] = toks[0].lstrip()
+    out = []
+    for k in range(len(words)):
+        s = a if k == 0 else words[k][0]
+        e = b if k == len(words) - 1 else words[k + 1][0]
+        if e - s < 0.01:
+            continue
+        parts = []
+        for j, tok in enumerate(toks):
+            lead = tok[:len(tok) - len(tok.lstrip())]
+            body = ass_escape(tok.lstrip())
+            parts.append(lead + (f"{{\\1c{hi}}}{body}{{\\1c{base}}}" if j == k else body))
+        pop = POP_IN if (animate and k == 0) else ""
+        out.append(f"Dialogue: 1,{ass_time(s)},{ass_time(e)},Default,,0,0,0,,"
+                   f"{{{pos}{pop}}}{''.join(parts)}")
+    return out
+
+
+def write_overlay(chunks, title, dur, tmp, S, srt_out, L, animate=True):
+    """제목 + 말자막을 하나의 ASS 파일로 작성. L = compute_layout 결과"""
+    sub_font = font_name_for("글꼴파일", "글꼴이름", S)
+    title_font = font_name_for("제목글꼴파일", "제목글꼴이름", S)
+    if S["자막스타일"] == "바":
+        # 바는 따로 그리고 글자는 테두리 없이
+        sub_style = (
+            f"Style: Default,{sub_font},{S['글자크기']},"
+            f"{ass_color(S['글자색'], '000000')},&H000000FF,&H00000000,&H00000000,"
+            f"-1,0,0,0,100,100,0,0,1,0,0,5,30,30,0,1"
+        )
+    elif S["자막스타일"] == "박스":
+        # BorderStyle 3 = 글자 뒤에 박스. 박스 색은 OutlineColour, 여백은 Outline 값
+        sub_style = (
+            f"Style: Default,{sub_font},{S['글자크기']},"
+            f"{ass_color(S['글자색'], '000000')},&H000000FF,"
+            f"{ass_color(S['박스색'], 'FFFFFF')},&H00000000,"
+            f"-1,0,0,0,100,100,0,0,3,{S['테두리두께']},0,5,60,60,0,1"
+        )
+    else:
+        sub_style = (
+            f"Style: Default,{sub_font},{S['글자크기']},"
+            f"{ass_color(S['글자색'], 'FFFFFF')},&H000000FF,"
+            f"{ass_color(S['테두리색'], '000000')},&H80000000,"
+            f"-1,0,0,0,100,100,0,0,1,{S['테두리두께']},2,5,60,60,0,1"
+        )
+    title_style = (
+        f"Style: Title,{title_font},{title_font_size(S, title or '가')},"
+        f"{ass_color(S['제목색'], '2BFF2B')},&H000000FF,"
+        f"{ass_color(S['제목테두리색'], '000000')},&H80000000,"
+        f"0,0,0,0,100,100,0,0,1,{S['제목테두리두께']},0,5,20,20,0,1"
+    )
+    lines = [
+        "[Script Info]", "ScriptType: v4.00+",
+        f"PlayResX: {가로}", f"PlayResY: {세로}",
+        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        sub_style, title_style, "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    if title:
+        t = ass_escape(title).replace("|", "\\N")
+        lines.append(
+            f"Dialogue: 1,{ass_time(0)},{ass_time(dur + 1)},Title,,0,0,0,,"
+            f"{{\\an5\\pos({가로 // 2},{round(title_place_y(S, L, title))})}}{t}"
+        )
+    if chunks and S["자막스타일"] == "바":
+        h = L["bar_h"]
+        y0 = round(L["sub_y"] - h / 2)
+        lines.append(
+            f"Dialogue: 0,{ass_time(0)},{ass_time(dur + 1)},Default,,0,0,0,,"
+            f"{{\\an7\\pos(0,{y0})\\p1\\bord0\\shad0\\1c{ass_color(S['박스색'], 'FFFFFF')}&}}"
+            f"m 0 0 l {가로} 0 l {가로} {h} l 0 {h}{{\\p0}}"
+        )
+    srt = []
+    pos = f"\\an5\\pos({가로 // 2},{L['sub_y']})"
+    for i, c in enumerate(chunks, 1):
+        a, b, t = c[0], c[1], c[2]
+        words = c[3] if len(c) > 3 else None
+        if S["반응형"] and words:
+            lines += reactive_events(a, b, words, pos, S, animate)
+        else:
+            pop = POP_IN if (S["반응형"] and animate) else ""
+            lines.append(
+                f"Dialogue: 1,{ass_time(a)},{ass_time(b)},Default,,0,0,0,,"
+                f"{{{pos}{pop}}}{ass_escape(t)}"
+            )
+        srt += [str(i), f"{srt_time(a)} --> {srt_time(b)}", t, ""]
+    (tmp / "sub.ass").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if srt and srt_out:
+        srt_out.parent.mkdir(parents=True, exist_ok=True)
+        srt_out.write_text("\n".join(srt), encoding="utf-8-sig")
+
+    # 글꼴 파일을 작업 폴더에 복사해 ffmpeg가 확실히 찾도록 함
+    fonts = tmp / "fonts"
+    fonts.mkdir(exist_ok=True)
+    for i, key in enumerate(("글꼴파일", "제목글꼴파일")):
+        f = resolve(S[key])
+        if f and f.exists():
+            shutil.copy(f, fonts / f"font{i}{f.suffix.lower()}")
+        elif f:
+            log(f"  글꼴 파일을 찾을 수 없어 시스템 글꼴로 대신합니다: {f}")
+
+
+# ---------------------------------------------------------------- 영상 합성
+def image_inputs(images):
+    """ffmpeg 입력 인자와 (상단 번호, 하단 번호). 0번은 원본 영상"""
+    args, idx, n = [], [None, None], 1
+    for i, p in enumerate(images):
+        if p:
+            args += ["-loop", "1", "-framerate", "30", "-i", str(p)]
+            idx[i] = n
+            n += 1
+    return args, idx
+
+
+def build_filter(idx, has_sub, S, L=None):
+    """화면 쌓기: 바탕(배경색/흐림) → 상단 이미지 → 하단 이미지 → 영상 → 제목·자막
+    L = compute_layout 결과 — 상·하단 이미지는 빈 자리 안에 맞춘 크기·위치 그대로 올림
+    확대·이동이 있으면 원본을 먼저 crop=w:h:x:y 로 골라낸 뒤 화면 크기로 키움(crop → scale)"""
+    if L is None:
+        L = compute_layout(S, (1920, 1080), None, None)
+    top, bot = idx
+    off = S["세로이동"]
+    t, b = S["위자르기"] / 100, S["아래자르기"] / 100
+    sw, sh, sx, sy = L.get("src") or (0, 0, 0, 0)
+    z = max(1.0, float(L.get("zoom", S.get("원본확대", 100) or 100) or 100) / 100.0)
+    px = float(L.get("pan_x", S.get("가로이동", 0) or 0))
+    py = float(L.get("pan_y", S.get("원본세로이동", 0) or 0))
+    g = "[0:v]setpts=PTS-STARTPTS"
+    if sw and sh and (t or b or z > 1.005 or abs(px) >= 0.5 or abs(py) >= 0.5):
+        # 원본에서 보여 줄 창만큼만 잘라냄 — 위·아래 자르기까지 이 한 번에 반영됨
+        # (iw·ih 기준 식이라 실제 원본 크기를 몰라도 그대로 맞음 — source_window 와 같은 값)
+        keep = f"{1 - t - b:.4f}"
+        zz = f"{z:.4f}"
+        fx = f"{(1 + max(-100.0, min(100.0, px)) / 100) / 2:.4f}"
+        fy = f"{(1 + max(-100.0, min(100.0, py)) / 100) / 2:.4f}"
+        g += (f",crop=trunc(iw/{zz}/2)*2:trunc(ih*{keep}/{zz}/2)*2:"
+              f"trunc((iw-ow)*{fx}):trunc(ih*{t:.4f}+(ih*{keep}-oh)*{fy})[v0];")
+    else:
+        g += "[v0];"
+    if S["화면모드"] == "crop":
+        g += (f"[v0]scale={가로}:{세로}:force_original_aspect_ratio=increase,"
+              f"crop={가로}:{세로},setsar=1[comp]")
+    else:
+        if S["화면모드"] == "blur":
+            g += (f"[v0]split=2[src][bsrc];"
+                 f"[bsrc]scale={가로}:{세로}:force_original_aspect_ratio=increase,"
+                 f"crop={가로}:{세로},boxblur=25:5,eq=brightness=-0.08,setsar=1[base0];")
+        else:
+            color = S["배경색"] if re.fullmatch(r"[0-9A-Fa-f]{6}", S["배경색"] or "") else "000000"
+            # 바탕을 원본 프레임에서 만들어(전부 칠함) 영상과 시간이 정확히 맞게 함
+            g += (f"[v0]split=2[src][bsrc];"
+                  f"[bsrc]scale={가로}:{세로},setsar=1,format=yuv420p,"
+                  f"drawbox=x=0:y=0:w=iw:h=ih:color=0x{color}@1:t=fill[base0];")
+        cur = "base0"
+        # 상·하단 이미지 — compute_layout 이 자리 안에 맞춰 둔 크기·위치로 그대로 올림
+        for stream, box, name, out in ((top, L.get("top_box"), "top", "base1"),
+                                       (bot, L.get("bot_box"), "bot", "base2")):
+            if stream is None or not box:
+                continue
+            w, h, x, y = box
+            g += (f"[{stream}:v]scale={w}:{h}:flags=lanczos,setsar=1,format=rgba[{name}];"
+                  f"[{cur}][{name}]overlay={x}:{y}[{out}];")
+            cur = out
+        g += (f"[src]scale={L['video_w']}:{L['video_h']},setsar=1[fg];"
+              f"[{cur}][fg]overlay=(W-w)/2:(H-h)/2+({off}):shortest=1,format=yuv420p[comp]")
+    g += ";[comp]ass=sub.ass:fontsdir=fonts[v]" if has_sub else ";[comp]null[v]"
+    return g
+
+
+def encoder_args(name, S):
+    if name == "h264_nvenc":
+        # GPU 인코더: libx264 의 CRF 대신 -cq (품질 고정에 가깝게)
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq",
+                "-rc", "vbr", "-cq", str(S["crf"]), "-b:v", "0",
+                "-spatial_aq", "1", "-temporal_aq", "1"]
+    return ["-c:v", "libx264", "-preset", "medium", "-crf", str(S["crf"])]
+
+
+def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None):
+    global _nvenc_broken
+    img_args, idx = image_inputs(images)
+    head = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        *([] if LOG_HOOK else ["-stats"]),
+        "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+        *img_args,
+        "-filter_complex", build_filter(idx, has_sub, S, L),
+        "-map", "[v]", "-map", "0:a:0?", "-t", f"{dur:.3f}",
+    ]
+    tail = ["-pix_fmt", "yuv420p", "-r", "30",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            "-movflags", "+faststart", str(out)]
+    enc = video_encoder(ffmpeg, S)
+    tries = [enc] if enc == "libx264" else [enc, "libx264"]
+    detail = ""
+    for i, name in enumerate(tries):
+        log(f"  영상 만드는 중... ({'GPU h264_nvenc' if name == 'h264_nvenc' else 'CPU libx264'})")
+        r = subprocess.run(head + encoder_args(name, S) + tail, cwd=str(tmp),
+                           creationflags=NOWIN, stderr=subprocess.PIPE)
+        if r.returncode == 0:
+            return name
+        detail = (r.stderr or b"").decode("utf-8", "replace").strip()[-500:]
+        if i + 1 < len(tries):
+            log("  ※ GPU 인코딩에 실패해 CPU(libx264)로 다시 만듭니다.")
+            if name == "h264_nvenc":
+                _nvenc_broken = True
+    raise RuntimeError("ffmpeg 오류" + (f": {detail}" if detail else ""))
+
+
+def layout_for(ffprobe, video, images, S, vsize=None):
+    sizes = []
+    for p in (images or (None, None)):
+        sizes.append((probe_size(ffprobe, p) if ffprobe else pil_size(p)) if p else None)
+    while len(sizes) < 2:
+        sizes.append(None)
+    return compute_layout(S, vsize or (probe_size(ffprobe, video) if ffprobe else None),
+                          sizes[0], sizes[1])
+
+
+# ---------------------------------------------------------------- 미리보기
+PV_SAMPLE_TEXT = "말자막은 이 자리에 이렇게 나옵니다"
+
+
+def sample_chunks(text=None):
+    """미리보기용 예시 자막 (두 번째 단어가 강조된 순간)"""
+    text = text or PV_SAMPLE_TEXT
+    ws = [(i * 0.6, (i + 1) * 0.6, (" " if i else "") + w) for i, w in enumerate(text.split())]
+    if len(ws) > 1:
+        ws[0] = (0.0, 0.0, ws[0][2])
+        ws[1] = (0.0, 0.6, ws[1][2])
+    return [[0, 5, text, ws]]
+
+
+def _pil_font(path, size, korean=False):
+    """Pillow 글꼴 — 지정 파일 > 프로그램 글꼴 폴더 > 시스템 글꼴"""
+    try:
+        from PIL import ImageFont
+    except Exception:
+        return None
+    cands = []
+    if path:
+        cands.append(resolve(path))
+    cands += [글꼴폴더 / "BMJUA_ttf.ttf", 글꼴폴더 / "malgun.ttf"]
+    if korean:
+        cands += [Path(r"C:\Windows\Fonts\malgun.ttf"), Path(r"C:\Windows\Fonts\malgunbd.ttf"),
+                  Path("/usr/share/fonts/truetype/nanum/NanumGothic.ttf"),
+                  Path("/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf")]
+    cands += [Path(r"C:\Windows\Fonts\arialbd.ttf"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")]
+    seen = set()
+    for c in cands:
+        if not c or str(c) in seen:
+            continue
+        seen.add(str(c))
+        try:
+            if Path(c).exists():
+                return ImageFont.truetype(str(c), size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default()
+    except Exception:
+        return None
+
+
+def _rgb(hexrgb, fallback=(0, 0, 0)):
+    h = (hexrgb or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", h):
+        return fallback
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _pil_text_size(draw, text, font, stroke=0):
+    try:
+        l, t, r, b = draw.textbbox((0, 0), text, font=font, stroke_width=stroke)
+        return r - l, b - t
+    except Exception:
+        try:
+            return font.getlength(text), getattr(font, "size", 24)
+        except Exception:
+            return len(text) * 12, 24
+
+
+def dummy_frame_png(path, size=DUMMY_SIZE, label="샘플 화면"):
+    """원본 영상을 고르지 않아도 배치를 볼 수 있게 만드는 가짜 프레임 (1920x1080)"""
+    from PIL import Image, ImageDraw
+    w, h = size
+    im = Image.new("RGB", (w, h), (24, 26, 31))
+    d = ImageDraw.Draw(im)
+    for y in range(h):
+        k = y / max(1, h - 1)
+        d.line([(0, y), (w, y)], fill=(int(20 + 26 * k), int(22 + 28 * k), int(27 + 34 * k)))
+    step = max(1, w // 16)
+    for x in range(0, w + 1, step):
+        d.line([(x, 0), (x, h)], fill=(42, 46, 54))
+    for y in range(0, h + 1, step):
+        d.line([(0, y), (w, y)], fill=(42, 46, 54))
+    cx, cy, r = w // 2, h // 2 - int(h * 0.05), int(h * 0.12)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(122, 130, 142), width=max(4, r // 20))
+    tx = r * 0.34
+    d.polygon([(cx - tx, cy - r * 0.5), (cx - tx, cy + r * 0.5), (cx + r * 0.55, cy)],
+              fill=(148, 156, 168))
+    font = _pil_font(None, int(h * 0.075), korean=True)
+    text = f"{label}  (원본 영상 없음)"
+    try:
+        tw, th = _pil_text_size(d, text, font)
+        d.text((cx - tw / 2, cy + r + int(h * 0.08) - th / 2), text, font=font, fill=(206, 212, 220))
+    except Exception:
+        pass
+    font2 = _pil_font(None, int(h * 0.035), korean=False)
+    try:
+        tw, th = _pil_text_size(d, f"{w} x {h}", font2)
+        d.text((cx - tw / 2, cy - r - int(h * 0.1) - th), f"{w} x {h}", font=font2, fill=(130, 138, 150))
+    except Exception:
+        pass
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    im.save(path)
+    return path
+
+
+def _preview_ffmpeg(ffmpeg, src, start, images, title, S, out_png, L, tmp, size, is_image=False):
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg 없음")
+    sample = sample_chunks() if S["자막"] else []
+    has_overlay = bool(sample or title)
+    if has_overlay:
+        write_overlay(sample, title, 5, tmp, S, None, L, animate=False)
+    img_args, idx = image_inputs(images)
+    g = build_filter(idx, has_overlay, S, L)
+    g = g[:-3] + f",scale={size[0]}:{size[1]}:flags=lanczos,setsar=1[v]"
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    if is_image:
+        cmd += ["-i", str(src)]
+    else:
+        cmd += ["-ss", f"{start:.3f}", "-t", "1", "-i", str(src)]
+    cmd += [*img_args, "-filter_complex", g, "-map", "[v]", "-frames:v", "1", str(out_png)]
+    r = subprocess.run(cmd, cwd=str(tmp), creationflags=NOWIN, capture_output=True)
+    if r.returncode != 0 or not Path(out_png).exists():
+        raise RuntimeError("미리보기 실패: " + (r.stderr or b"").decode("utf-8", "replace")[-300:])
+    return out_png
+
+
+def _preview_pillow(out_png, frame_path, images, title, S, L, size, sample=None):
+    """ffmpeg 없이(또는 실패 시) Pillow 로 같은 배치를 그립니다 — 영상이 없을 때 쓰는 길"""
+    from PIL import Image, ImageDraw, ImageFilter
+    W, H = 가로, 세로
+    frame = Image.open(frame_path).convert("RGB")
+    vw, vh = frame.size
+    sw, sh, sx, sy = source_window(S, vw, vh)        # ffmpeg 의 crop=w:h:x:y 와 같은 값
+    crop = frame.crop((sx, sy, sx + sw, sy + sh))    # 확대·이동·자르기를 반영한 창
+
+    if S["화면모드"] == "blur":
+        scale = max(W / crop.width, H / crop.height)
+        base = crop.resize((max(W, int(crop.width * scale)), max(H, int(crop.height * scale))),
+                           Image.LANCZOS)
+        base = base.crop(((base.width - W) // 2, (base.height - H) // 2,
+                          (base.width - W) // 2 + W, (base.height - H) // 2 + H))
+        base = base.filter(ImageFilter.GaussianBlur(25))
+        base = Image.eval(base, lambda v: int(v * 0.9))
+    elif S["화면모드"] == "crop":
+        scale = max(W / crop.width, H / crop.height)
+        base = crop.resize((max(W, int(crop.width * scale)), max(H, int(crop.height * scale))),
+                           Image.LANCZOS)
+        base = base.crop(((base.width - W) // 2, (base.height - H) // 2,
+                          (base.width - W) // 2 + W, (base.height - H) // 2 + H))
+    else:
+        base = Image.new("RGB", (W, H), _rgb(S["배경색"], (0, 0, 0)))
+
+    canvas = base.copy()
+    if S["화면모드"] != "crop":
+        # 상·하단 이미지 — compute_layout(ffmpeg 과 같은 계산)이 준 자리 그대로
+        for path, key in ((images[0] if images else None, "top_box"),
+                          (images[1] if len(images) > 1 else None, "bot_box")):
+            box = L.get(key) if isinstance(L, dict) else None
+            if not path or not box or not Path(path).exists():
+                continue
+            try:
+                im = Image.open(path).convert("RGBA")
+                w, h, x, y = box
+                if im.size != (w, h):
+                    im = im.resize((w, h), Image.LANCZOS)
+                canvas.paste(im, (x, y), im)
+            except Exception:
+                continue
+        # 영상 — compute_layout 이 준 크기·위치 그대로 (ffmpeg overlay 와 똑같이)
+        dw, dh = int(L.get("video_w") or 0), int(L.get("video_h") or 0)
+        if dw < 2 or dh < 2:
+            k = min(W / crop.width, H / crop.height)
+            dh, dw = max(1, int(crop.height * k)), max(1, int(crop.width * k))
+        fg = crop.resize((dw, dh), Image.LANCZOS)
+        vy = int(L.get("video_y", (H - dh) / 2 + S["세로이동"]))
+        canvas.paste(fg, ((W - dw) // 2, vy))
+    canvas = canvas.convert("RGB")
+    d = ImageDraw.Draw(canvas)
+
+    # 제목
+    if title:
+        fsize = title_font_size(S, title)
+        font = _pil_font(S.get("제목글꼴파일"), fsize, korean=True)
+        lines = ass_escape(title).split("|")
+        stroke = int(round(S["제목테두리두께"]))
+        lh = int(fsize * 1.18)
+        y0 = title_place_y(S, L, title) - lh * len(lines) / 2 + lh / 2
+        for i, line in enumerate(lines):
+            try:
+                d.text((W // 2, int(y0 + i * lh)), line, font=font,
+                       fill=_rgb(S["제목색"], (43, 255, 43)), anchor="mm",
+                       stroke_width=stroke, stroke_fill=_rgb(S["제목테두리색"], (0, 0, 0)))
+            except Exception:
+                pass
+
+    # 말자막 예시
+    if S["자막"]:
+        sample = sample or sample_chunks()
+        text = sample[0][2]
+        words = text.split()
+        fsize = int(S["글자크기"])
+        font = _pil_font(S.get("글꼴파일"), fsize, korean=True)
+        hi_word = 1 if (S["반응형"] and len(words) > 1) else -1
+        stroke = max(0, int(round(S["테두리두께"]))) if S["자막스타일"] == "테두리" else 0
+        widths = [_pil_text_size(d, w, font)[0] for w in words]
+        space = _pil_text_size(d, " ", font)[0]
+        total = sum(widths) + space * (len(words) - 1)
+        tw, th = _pil_text_size(d, text, font)
+        y = L["sub_y"]
+        if S["자막스타일"] == "바":
+            bh = int(S["바높이"])
+            d.rectangle([0, int(y - bh / 2), W, int(y + bh / 2)], fill=_rgb(S["박스색"], (255, 255, 255)))
+        elif S["자막스타일"] == "박스":
+            pad = int(round(S["테두리두께"]))
+            d.rectangle([(W - tw) / 2 - pad, y - th / 2 - pad, (W + tw) / 2 + pad, y + th / 2 + pad],
+                        fill=_rgb(S["박스색"], (255, 255, 255)))
+        x = (W - total) / 2
+        for i, w in enumerate(words):
+            fill = _rgb(highlight_color(S), (232, 37, 31)) if i == hi_word else _rgb(S["글자색"], (0, 0, 0))
+            try:
+                d.text((x, y), w, font=font, fill=fill, anchor="lm",
+                       stroke_width=stroke, stroke_fill=_rgb(S["테두리색"], (0, 0, 0)))
+            except Exception:
+                pass
+            x += widths[i] + space
+    out = canvas.resize(tuple(size), Image.LANCZOS)
+    Path(out_png).parent.mkdir(parents=True, exist_ok=True)
+    out.save(out_png)
+    return out_png
+
+
+def render_preview(ffmpeg, video, start, images, title, S, out_png, ffprobe=None,
+                   size=(540, 960), subtitle_sample=None):
+    """한 장 미리보기를 PNG 로 저장.
+    - 원본 영상이 있으면 그 첫 장면 위에 제목·예시 자막을 입혀서 (ffmpeg)
+    - 영상을 고르지 않았으면 샘플 화면을 만들어 같은 방식으로 (ffmpeg, 안 되면 Pillow)"""
+    out_png = Path(out_png)
+    video = Path(video) if video else None
+    images = tuple(images or (None, None))
+    if len(images) < 2:
+        images = images + (None,) * (2 - len(images))
+    vsize = None
+    if video:
+        vsize = probe_size(ffprobe, video) if ffprobe else None
+        if not vsize:
+            vsize = DUMMY_SIZE
+    L = compute_layout(S, vsize or DUMMY_SIZE,
+                       (probe_size(ffprobe, images[0]) if (ffprobe and images[0]) else pil_size(images[0])),
+                       (probe_size(ffprobe, images[1]) if (ffprobe and images[1]) else pil_size(images[1])))
+    with tempfile.TemporaryDirectory(prefix="shorts_pv_") as t:
+        tmp = Path(t)
+        if video:
+            return _preview_ffmpeg(ffmpeg, video, start, images, title, S, out_png, L, tmp,
+                                   size, is_image=False)
+        dummy = tmp / "dummy.png"
+        dummy_frame_png(dummy)
+        if ffmpeg:
+            try:
+                return _preview_ffmpeg(ffmpeg, dummy, 0.0, images, title, S, out_png, L, tmp,
+                                       size, is_image=True)
+            except Exception as e:
+                log(f"  ※ ffmpeg 미리보기가 안 되어 그림으로 대신합니다: {e}")
+        return _preview_pillow(out_png, dummy, images, title, S, L, size, subtitle_sample)
+
+
+# ---------------------------------------------------------------- 처리 흐름
+def is_stable(path, wait=2.0):
+    try:
+        s1 = path.stat().st_size
+        time.sleep(wait)
+        s2 = path.stat().st_size
+        with open(path, "rb"):
+            pass
+        return s1 == s2 and s1 > 0
+    except OSError:
+        return False
+
+
+def unique_move(src, dst_dir):
+    dst = dst_dir / src.name
+    i = 1
+    while dst.exists():
+        dst = dst_dir / f"{src.stem}_{i}{src.suffix}"
+        i += 1
+    shutil.move(str(src), str(dst))
+
+
+def process(ffmpeg, ffprobe, video, timefile):
+    S = load_settings()
+    jobs = parse_time_file(timefile, S["기본길이"])
+    render_jobs(ffmpeg, ffprobe, video, jobs, S, find_images(S), upload_cb=upload_callback(S))
+    unique_move(video, 처리완료)
+    unique_move(timefile, 처리완료)
+
+
+자막기록 = BASE / "자막기록"
+
+
+def cache_key(video, start, dur):
+    import hashlib
+    return hashlib.md5(f"{Path(video).resolve()}|{start:.2f}|{dur:.2f}".encode("utf-8")).hexdigest()
+
+
+def load_cache(key):
+    p = 자막기록 / f"{key}.json"
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    except Exception:
+        return None
+
+
+def save_cache(key, chunks):
+    try:
+        자막기록.mkdir(exist_ok=True)
+        (자막기록 / f"{key}.json").write_text(json.dumps(chunks, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        log(f"  (자막 기록 저장 실패: {e})")
+
+
+def retime_words(a, b, text):
+    """고친 자막 줄: 글자 길이에 비례해 단어 시간을 다시 나눔 (반응형 강조용)"""
+    toks = text.split()
+    if not toks or b <= a:
+        return []
+    weights = [len(t) + 1 for t in toks]
+    total, acc, out, t0 = sum(weights), 0, [], a
+    for i, (tok, w) in enumerate(zip(toks, weights)):
+        acc += w
+        t1 = a + (b - a) * acc / total
+        out.append([t0, t1, (" " if i else "") + tok])
+        t0 = t1
+    return out
+
+
+def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_stop=None, edit_cb=None,
+                upload_cb=None):
+    """영상 하나에서 여러 구간을 쇼츠로 제작. images = (상단, 하단). 만든 파일 목록을 돌려줌
+    edit_cb(번호, 전체수, 제목, 시작, 길이, 자막목록, 기록에서불러옴) -> 고친 목록 / 'retry' / None(취소)
+    upload_cb(파일, 제목) -> {ok, url, error, ...}  (있으면 제작 직후 유튜브에 올림)"""
+    out_dir = Path(out_dir) if out_dir else 완성
+    out_dir.mkdir(parents=True, exist_ok=True)
+    total = video_duration(ffprobe, video)
+    made = []
+    top, bot = images
+    L = layout_for(ffprobe, video, images, S)
+    log(f"  상단: {top.name if top else '없음'} / 하단: {bot.name if bot else '없음'}"
+        f" / 자막: {'켜짐 (' + S['모델'] + ')' if S['자막'] else '꺼짐'}"
+        + (f" / 원본 자르기 위 {S['위자르기']:g}% 아래 {S['아래자르기']:g}%"
+           if S["위자르기"] or S["아래자르기"] else "")
+        + (f" / 확대 {float(S.get('원본확대', 100) or 100):g}%"
+           f" (좌우 {float(S.get('가로이동', 0) or 0):+g}% · 위아래 {float(S.get('원본세로이동', 0) or 0):+g}%)"
+           if (float(S.get("원본확대", 100) or 100) > 100.5
+               or abs(float(S.get("가로이동", 0) or 0)) >= 0.5
+               or abs(float(S.get("원본세로이동", 0) or 0)) >= 0.5) else ""))
+    for where, p, box, room in (("상단", top, L["top_box"], L["top_h"]),
+                                ("하단", bot, L["bot_box"], L["bot_h"])):
+        if not p:
+            continue
+        if box:
+            w, h, x, y = box
+            log(f"  {where} 이미지 자동 맞춤: {p.name} → {w}x{h}px, 가로 {x}px·위에서 {y}px"
+                f" (빈 자리 1080x{room}px)")
+        elif S["화면모드"] == "crop":
+            log(f"  {where} 이미지: {p.name} — '꽉 채우기' 모드에서는 들어가지 않습니다.")
+        else:
+            log(f"  {where} 이미지: {p.name} — 영상이 화면을 다 써서 넣을 자리가 없습니다.")
+    log("  가속: " + gpu_status(ffmpeg, S)["summary"])
+
+    for idx, (start, dur, label) in enumerate(jobs, 1):
+        if should_stop and should_stop():
+            log("  중지했습니다.")
+            break
+        if total is not None:
+            if start >= total:
+                raise ValueError(f"시작 시간({start:.0f}초)이 영상 길이({total:.0f}초)보다 깁니다.")
+            dur = min(dur, total - start)
+        safe_label = re.sub(r'[\\/:*?"<>|]', "_", label.replace("|", " "))[:40]
+        name = video.stem + (f"_쇼츠{idx}" if len(jobs) > 1 else "") + (f"_{safe_label}" if safe_label else "")
+        out = out_dir / f"{name}.mp4"
+        title = label if S["제목"] else ""
+        log(f"  ▶ {idx}/{len(jobs)}: {fmt_time(start)} ~ {fmt_time(start + dur)} ({dur:.0f}초) → {out.name}"
+            + (f"  (제목: {title.replace('|', ' ')})" if title else ""))
+
+        with tempfile.TemporaryDirectory(prefix="shorts_") as t:
+            tmp = Path(t)
+            chunks = []
+            if S["자막"]:
+                key = cache_key(video, start, dur)
+                cached = load_cache(key) if edit_cb else None
+                while True:
+                    if cached is not None:
+                        chunks, from_cache, cached = cached, True, None
+                        log(f"  이전에 수정한 자막을 불러왔습니다 ({len(chunks)}줄)")
+                    else:
+                        chunks, from_cache = make_chunks(transcribe(ffmpeg, video, start, dur, tmp, S), S), False
+                        log(f"  자막 {len(chunks)}줄 생성" if chunks else "  인식된 말이 없습니다.")
+                    if not edit_cb:
+                        break
+                    log("  자막 확인·수정 창에서 확인해 주세요...")
+                    res = edit_cb(idx, len(jobs), label, start, dur, chunks, from_cache)
+                    if res == "retry":
+                        log("  다시 인식합니다...")
+                        continue
+                    if res is None:
+                        log("  제작을 취소했습니다.")
+                        return made
+                    chunks = res
+                    save_cache(key, chunks)
+                    log(f"  자막 확정: {len(chunks)}줄")
+                    break
+            has_overlay = bool(chunks or title)
+            if has_overlay:
+                # .srt 를 영상 옆(같은 이름)에 두면 재생기가 자동으로 불러와 자막이 2개로 보이므로 하위 폴더에 저장
+                srt_out = (out.parent / "자막파일" / f"{out.stem}.srt") if S["srt저장"] else None
+                write_overlay(chunks, title, dur, tmp, S, srt_out, L)
+            make_short(ffmpeg, video, start, dur, out, images, has_overlay, tmp, S, L)
+        made.append(out)
+        log(f"  ✔ 저장: {out}")
+        if upload_cb:
+            log("  ▶ 유튜브 업로드 중...")
+            try:
+                res = upload_cb(out, title)
+            except Exception as e:          # 업로드 실패해도 만든 파일은 그대로 둔다
+                res = {"ok": False, "error": str(e), "path": str(out), "url": ""}
+            res = res if isinstance(res, dict) else {"ok": bool(res)}
+            if res.get("ok"):
+                log(f"  ✔ 유튜브 업로드 완료: {res.get('url') or res.get('video_id')}")
+            else:
+                log(f"  ✖ 유튜브 업로드 실패: {res.get('error') or '알 수 없는 오류'}")
+                log("  (만든 쇼츠 파일은 '완성' 폴더에 그대로 있습니다)")
+    return made
+
+
+def ensure_dirs():
+    for d in (입력, 완성, 처리완료, 배경폴더, 프리셋폴더):
+        d.mkdir(exist_ok=True)
+
+
+def main():
+    ensure_dirs()
+    load_settings()  # 설정.ini 가 없으면 만들어 둠
+    ensure_default_presets()
+
+    ffmpeg, ffprobe = find_tool("ffmpeg"), find_tool("ffprobe")
+    if not ffmpeg or not ffprobe:
+        log("ffmpeg를 찾을 수 없습니다. '실행.bat'을 먼저 실행하세요.")
+        input("엔터를 누르면 종료합니다...")
+        return
+
+    log(f"쇼츠 자동 제작기 시작 — '{입력}' 폴더를 지켜보는 중 (종료: Ctrl+C)")
+    log("가속: " + gpu_status(ffmpeg, load_settings())["summary"])
+    watch_loop(ffmpeg, ffprobe)
+
+
+def watch_loop(ffmpeg, ffprobe, should_stop=lambda: False):
+    """'입력' 폴더 감시: 영상 + 같은 이름 .txt 가 생기면 제작"""
+    ensure_dirs()
+    failed, waiting = {}, set()
+
+    while not should_stop():
+        for video in sorted(입력.iterdir()):
+            if not video.is_file() or video.suffix.lower() not in VIDEO_EXT:
+                continue
+            timefile = video.with_suffix(".txt")
+            if not timefile.exists():
+                if video not in waiting:
+                    log(f"'{video.name}' 발견 — '{timefile.name}' 시간 파일을 기다립니다.")
+                    waiting.add(video)
+                continue
+            key = (video.stat().st_mtime, timefile.stat().st_mtime)
+            if failed.get(video) == key or not is_stable(video):
+                continue
+            waiting.discard(video)
+            log(f"제작 시작: {video.name}")
+            try:
+                process(ffmpeg, ffprobe, video, timefile)
+                log(f"완료: {video.name}  → '완성' 폴더 확인")
+            except Exception as e:
+                failed[video] = key
+                log(f"실패: {video.name} — {e}")
+                log("  시간 파일을 고쳐서 저장하면 다시 시도합니다.")
+        for _ in range(10):
+            if should_stop():
+                return
+            time.sleep(0.5)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        log("종료합니다.")

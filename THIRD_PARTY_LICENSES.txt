@@ -1,0 +1,74 @@
+쇼츠 메이커 v2 — 오픈소스 소프트웨어 고지 (THIRD_PARTY_LICENSES.txt)
+=====================================================================
+최종 갱신: 2026-11-28
+
+이 프로그램은 아래 오픈소스 소프트웨어를 사용합니다. 각 소프트웨어의 저작권은
+해당 저작자에게 있고, 이 프로그램은 각 라이선스가 정한 조건에 따라 사용합니다.
+라이선스 전문은 같은 폴더의 '오픈소스_라이선스' 폴더에 들어 있습니다.
+
+--------------------------------------------------------------
+1. 프로그램(.exe) 안에 함께 들어가는 것
+--------------------------------------------------------------
+  · Python 3.12 — Python Software Foundation License
+      https://docs.python.org/3/license.html
+  · Tcl / Tk 8.6 (화면 그리기) — Tcl/Tk 라이선스(BSD 계열)
+      https://www.tcl.tk/software/tcltk/license.html
+  · PyInstaller (실행파일 포장) — GPL 2.0 + 특별 예외 조항
+      이 예외 조항 때문에 PyInstaller 로 묶은 프로그램을 비공개·상용으로 배포할 수 있습니다.
+      https://pyinstaller.org/en/stable/license.html
+  · faster-whisper — MIT
+      https://github.com/SYSTRAN/faster-whisper
+  · CTranslate2 — MIT
+      https://github.com/OpenNMT/CTranslate2
+  · PyAV(av) — BSD 3-Clause (오픈소스_라이선스/PyAV-BSD-3-Clause.txt)
+      https://github.com/PyAV-Org/PyAV
+  · tokenizers — Apache 2.0 (오픈소스_라이선스/Apache-2.0.txt)
+      https://github.com/huggingface/tokenizers
+  · huggingface_hub — Apache 2.0
+      https://github.com/huggingface/huggingface_hub
+  · onnxruntime — MIT
+      https://github.com/microsoft/onnxruntime
+  · NumPy — BSD 3-Clause
+      https://numpy.org/
+  · google-api-python-client — Apache 2.0
+      https://github.com/googleapis/google-api-python-client
+  · google-auth / google-auth-oauthlib / google-auth-httplib2 — Apache 2.0
+      https://github.com/googleapis/google-auth-library-python
+  · httplib2 — MIT
+  · requests / urllib3 / certifi / charset-normalizer / idna — Apache 2.0 · MIT · MPL 2.0
+  · protobuf — BSD 3-Clause
+  · tqdm — MPL 2.0 및 MIT (오픈소스_라이선스/tqdm-LICENCE.txt)
+  · flatbuffers / coloredlogs / humanfriendly / packaging 등 위 라이브러리가 함께 쓰는
+    구성요소 — 각 프로젝트의 라이선스(MIT · Apache 2.0 · BSD)를 그대로 따릅니다.
+
+  ※ 이 프로그램은 위 라이브러리들의 소스 코드를 고치지 않았습니다.
+  ※ Apache 2.0 라이브러리에 대해: 라이선스 사본은 오픈소스_라이선스/Apache-2.0.txt 에 있고,
+    각 프로젝트의 NOTICE 는 위 주소의 저장소에서 확인할 수 있습니다.
+
+--------------------------------------------------------------
+2. 프로그램을 처음 켤 때 구매자 PC 로 직접 내려받는 것
+   (이 패키지에 파일을 넣어 배포하지 않습니다 — 각 배포처에서 직접 받습니다)
+--------------------------------------------------------------
+  · ffmpeg / ffprobe — https://www.gyan.dev/ffmpeg/builds/
+      GPL 로 배포되는 빌드입니다. 이 프로그램은 그 실행 파일을 '받아 쓰기'만 하고
+      함께 재배포하지 않으므로, 배포에 따르는 소스 제공 의무가 발생하지 않습니다.
+      (프로그램 폴더의 ffmpeg\ 안에 내려받습니다)
+  · 음성 인식 모델 (Whisper small / medium / large-v3 / large-v3-turbo)
+      — OpenAI Whisper 모델 가중치, MIT
+      https://huggingface.co/Systran (faster-whisper 배포본)
+  · NVIDIA CUDA 라이브러리(cuBLAS·cuDNN) — 선택 사항, NVIDIA 최종 사용자 라이선스
+      https://docs.nvidia.com/cuda/eula/
+
+--------------------------------------------------------------
+3. 글꼴
+--------------------------------------------------------------
+  '글꼴' 폴더의 11종은 SIL Open Font License 1.1 이며, 글꼴별 저작권 표시는
+  글꼴/LICENSE_글꼴.txt, 라이선스 전문은 글꼴/OFL-1.1.txt 에 있습니다.
+
+--------------------------------------------------------------
+4. 이 프로그램 자체
+--------------------------------------------------------------
+  쇼츠 메이커 v2 의 코드·화면·사용법·프리셋은 제작자(장주영)의 저작물입니다.
+  이용 조건은 '이용권_계약서.txt' 를 보세요.
+
+문의: 프로그램을 받으신 곳의 판매자에게 연락해 주세요.

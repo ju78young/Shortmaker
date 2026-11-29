@@ -1,0 +1,23 @@
+{
+  "app": "shorts-maker",
+  "mode": "free_sponsor",
+  "provider": "offline",
+  "product_id": "",
+  "purchase_url": "",
+  "support_email": "",
+  "offline_secret": "",
+  "allow_machine_binding": true,
+  "revalidate_days": 7,
+  "grace_days": 14,
+  "http_timeout": 8,
+  "lemon_squeezy_activate": false,
+  "test_keys": [],
+  "sponsor": {
+    "enabled": true,
+    "title": "제작자 후원하기",
+    "text": "이 프로그램이 도움이 되셨다면 커피 한 잔으로 응원해 주세요. 더 좋은 기능으로 보답하겠습니다.",
+    "kakao_pay_url": "https://qr.kakaopay.com/281006011000015568749138",
+    "qr_image": "후원_QR.png",
+    "buymeacoffee_url": "https://buymeacoffee.com/ju78young"
+  }
+}

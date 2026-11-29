@@ -1,0 +1,2469 @@
+# -*- coding: utf-8 -*-
+"""쇼츠 메이커 v2 — 창 프로그램 (더블클릭으로 실행)
+
+v2 화면
+  - 위: 프리셋 고르기 · 저장/삭제, GPU 가속 상태 배지
+  - 왼쪽: 파일 / 구간·제목 / 배경 / 제목 모양 / 말자막 모양 / 옵션·성능 카드
+  - 오른쪽: 실시간 미리보기(설정을 바꾸면 0.4초 뒤 저절로 다시 그림) + 진행 기록
+"""
+
+import json
+import os
+import queue
+import sys
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
+from tkinter.scrolledtext import ScrolledText
+
+HERE = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent)
+# 창 프로그램(pythonw)은 콘솔이 없어 출력할 곳이 없음 → 오류기록.txt 로 보냄
+# (음성 인식 모델 다운로드 진행 표시 등이 출력할 곳이 없어 멈추는 것도 막음)
+if sys.stdout is None or sys.stderr is None:
+    _sink = open(HERE / "오류기록.txt", "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stdout or _sink
+    sys.stderr = sys.stderr or _sink
+
+sys.path.insert(0, str(HERE))
+import shorts_maker as sm  # noqa: E402
+import license_manager as lic  # noqa: E402   정품 인증
+import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
+
+STATE_FILE = sm.BASE / "창설정.json"
+# 글씨 크기 — 카드 제목 13pt, 항목 라벨 12pt(주요 라벨 굵게), 입력칸 12pt
+FONT_NAME = "맑은 고딕"
+F_BODY = (FONT_NAME, 13)              # 항목 라벨·체크박스·라디오
+F_BOLD = (FONT_NAME, 13, "bold")      # 주요 라벨(시작·끝·제목, 공개 등)
+F_HEAD = (FONT_NAME, 14, "bold")      # 카드 제목(섹션 헤더)
+F_SMALL = (FONT_NAME, 11)             # 설명·힌트 글
+F_INPUT = (FONT_NAME, 13)             # 입력칸(Entry·Combobox·Spinbox)
+F_BIG = (FONT_NAME, 13)               # 시작·끝·제목 입력칸, 제작 목록
+F_GO = (FONT_NAME, 16, "bold")        # 제작 시작 버튼
+F_APP = (FONT_NAME, 19, "bold")       # 창 제목
+
+BG = "#eef1f6"
+CARD = "#ffffff"
+LINE = "#d8dee8"
+TEXT = "#1e232b"
+MUTED = "#65717f"
+HEAD = "#0d3c6b"
+ACCENT = "#1565c0"
+GO = "#17803d"
+GO_HOVER = "#0f6a30"
+PREVIEW_BG = "#12161c"
+PV_W, PV_H = 330, 586
+PV_MIN_H = 220            # 미리보기 최소 높이(px) — 이보다 작아지지 않음
+LEFT_MIN, RIGHT_MIN = 470, 400   # 좌우 칸 최소 폭 — 경계선을 끌어도 이보다 작아지지 않음
+SASH_W = 11               # 좌우 경계선(손잡이) 두께
+
+# 유튜브 자동 업로드 카드 (켜면 초록 테두리·바탕으로 바뀜)
+UB_BG_OFF = "#f4f6fa"
+UB_LINE_OFF = "#c7d0dd"
+UB_BG_ON = "#e9f7ee"
+UB_LINE_ON = "#1f7a3d"
+PRIVACY_LABELS = {"private": "비공개 (private)", "unlisted": "일부공개 (unlisted)", "public": "공개 (public)"}
+
+VIDEO_TYPES = [("동영상", " ".join("*" + e for e in sorted(sm.VIDEO_EXT))), ("모든 파일", "*.*")]
+IMAGE_TYPES = [("이미지", " ".join("*" + e for e in sm.IMAGE_EXT)), ("모든 파일", "*.*")]
+
+STYLE_LABELS = {"박스": "박스 (글자 길이에 맞춤)", "바": "바 (화면 폭 전체)", "테두리": "테두리만 (박스 없음)"}
+MODE_LABELS = {"black": "검정 배경", "blur": "blur 배경", "crop": "꽉 채우기"}
+ACCEL_CHOICES = {"자동": "자동", "GPU": "gpu", "CPU": "cpu"}
+ACCEL_BACK = {"gpu": "GPU", "cpu": "CPU", "자동": "자동"}
+ENCODER_AUTO, ENCODER_CPU = "자동 (GPU 우선)", "CPU (libx264)"
+NO_PRESET = "(직접 설정)"
+
+HELP = ("한 줄에 쇼츠 1개 ─ 시작-끝 제목   (시간과 제목 사이는 한 칸 띄우기)\n"
+        "30:20-30:50 소치동 개올림픽 · 3분10초~3분40초 반도체 · 1:05:00-1:06:00 시:분:초\n"
+        "12:00 → 12분부터 60초 · 제목에 | 를 넣으면 두 줄 · # 으로 시작하는 줄은 무시")
+
+# 프리셋 값을 GUI 칸에 직접 넣는 키 / 나머지는 '덮어쓰기'로 설정에만 반영
+GUI_PRESET_KEYS = {
+    "화면모드", "배경색", "세로이동", "위자르기", "아래자르기",
+    "원본확대", "가로이동", "원본세로이동",
+    "제목", "제목크기", "제목가로비율", "제목색", "제목Y",
+    "자막", "자막스타일", "글자크기", "글자색", "박스색", "강조색",
+    "바높이", "간격", "테두리두께", "반응형", "모델", "가속", "영상인코더",
+}
+
+
+def privacy_label(value):
+    """'unlisted' / '일부공개' / '일부공개 (unlisted)' → 콤보박스에 보여 줄 이름"""
+    v = str(value or "").strip()
+    if v in PRIVACY_LABELS:
+        return PRIVACY_LABELS[v]
+    if v in PRIVACY_LABELS.values():
+        return v
+    low = v.lower()
+    if "unlist" in low or "일부" in v:
+        return PRIVACY_LABELS["unlisted"]
+    if "public" in low or v == "공개":
+        return PRIVACY_LABELS["public"]
+    return PRIVACY_LABELS["private"]
+
+
+def privacy_key(value):
+    """콤보박스 이름 → 유튜브에 보내는 값(private / unlisted / public)"""
+    v = str(value or "").strip()
+    for key, label in PRIVACY_LABELS.items():
+        if v == label:
+            return key
+    if v in PRIVACY_LABELS:
+        return v
+    low = v.lower()
+    if "unlist" in low or "일부" in v:
+        return "unlisted"
+    if "public" in low or v == "공개":
+        return "public"
+    return "private"
+
+
+def dpi_aware():
+    """Windows 고해상도 화면에서 글자가 뿌옇게 번지는 것 방지"""
+    try:
+        import ctypes
+    except Exception:
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+class SubtitleEditor(tk.Toplevel):
+    """음성 인식 결과를 확인·수정하는 창. on_done(결과): 고친 목록 / [] / 'retry' / None"""
+
+    def __init__(self, master, info, chunks, from_cache, on_done):
+        super().__init__(master)
+        idx, n, label, start, dur = info
+        self.on_done, self.dur, self.finished = on_done, dur, False
+        self.title(f"자막 확인·수정  ({idx}/{n})  {label.replace('|', ' ')}")
+        self.geometry("940x680+80+40")
+        self.minsize(720, 420)
+        self.configure(bg=BG)
+        self.transient(master)
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+
+        head = tk.Frame(self, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        head.pack(fill="x", padx=12, pady=(10, 6))
+        tk.Label(head, text=f"구간 {sm.fmt_time(start)} ~ {sm.fmt_time(start + dur)}  ({dur:.0f}초)",
+                 bg=CARD, fg=HEAD, font=(FONT_NAME, 12, "bold")).pack(anchor="w", padx=10, pady=(8, 0))
+        tk.Label(head, fg=MUTED, bg=CARD, justify="left", font=F_BODY, text=(
+            "• 잘못 인식된 글자를 고치고 [✔ 이 자막으로 제작]을 누르세요.\n"
+            "• 글자 칸을 비우면 그 줄은 빠집니다.  • 시간은 이 구간 시작부터의 초 단위입니다.")).pack(
+            anchor="w", padx=10, pady=(2, 8))
+        if from_cache:
+            tk.Label(head, fg=ACCENT, bg=CARD, font=F_SMALL,
+                     text="※ 전에 고쳐 둔 자막을 불러왔습니다. 새로 인식하려면 [다시 인식]을 누르세요.").pack(
+                anchor="w", padx=10, pady=(0, 8))
+
+        cols = tk.Frame(self, bg=BG)
+        cols.pack(fill="x", padx=14)
+        for text, w in (("#", 4), ("시작(초)", 9), ("끝(초)", 9), ("자막", 0)):
+            tk.Label(cols, text=text, width=w or None, bg=BG, fg=MUTED, font=F_BOLD).pack(side="left", padx=3)
+
+        body = tk.Frame(self, bg=BG)
+        body.pack(fill="both", expand=True, padx=12, pady=4)
+        self.canvas = tk.Canvas(body, highlightthickness=0, bg=BG)
+        sb = ttk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
+        self.inner = tk.Frame(self.canvas, bg=BG)
+        self.inner.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.win, width=e.width))
+        self.canvas.configure(yscrollcommand=sb.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(int(-e.delta / 120), "units"))
+
+        self.rows = []
+        for c in chunks:
+            self.add_row(c[0], c[1], c[2], c)
+        if not chunks:
+            tk.Label(self.inner, text="인식된 말이 없습니다. [＋ 줄 추가]로 직접 넣을 수 있어요.",
+                     bg=BG, fg=MUTED, font=F_BODY).pack(pady=20)
+
+        foot = tk.Frame(self, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        foot.pack(fill="x", padx=12, pady=10)
+        ttk.Button(foot, text="＋ 줄 추가", command=self.add_empty).pack(side="left", padx=8, pady=8)
+        ttk.Button(foot, text="✔ 이 자막으로 제작", style="Go.TButton", command=self.ok).pack(side="right", padx=8, pady=8)
+        ttk.Button(foot, text="자막 없이 제작", command=lambda: self.finish([])).pack(side="right", padx=4)
+        ttk.Button(foot, text="다시 인식", command=lambda: self.finish("retry")).pack(side="right", padx=4)
+        ttk.Button(foot, text="취소 (제작 중지)", command=self.cancel).pack(side="right", padx=4)
+        self.lift()
+        self.focus_force()
+        self.grab_set()
+
+    def add_row(self, a, b, text, orig=None):
+        r = tk.Frame(self.inner, bg=BG)
+        r.pack(fill="x", pady=1)
+        row = {"frame": r, "a": tk.StringVar(value=f"{a:.2f}"), "b": tk.StringVar(value=f"{b:.2f}"),
+               "t": tk.StringVar(value=text), "orig": orig}
+        tk.Label(r, text=str(len(self.rows) + 1), width=4, bg=BG, fg=MUTED, font=F_BODY).pack(side="left", padx=2)
+        ttk.Entry(r, textvariable=row["a"], width=9, font=F_BODY).pack(side="left", padx=2)
+        ttk.Entry(r, textvariable=row["b"], width=9, font=F_BODY).pack(side="left", padx=2)
+        e = ttk.Entry(r, textvariable=row["t"], font=(FONT_NAME, 12))
+        e.pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Button(r, text="✕", width=3, command=lambda: row["t"].set("")).pack(side="left", padx=2)
+        self.rows.append(row)
+        return e
+
+    def add_empty(self):
+        last = 0.0
+        for row in self.rows:
+            try:
+                last = max(last, float(row["b"].get()))
+            except ValueError:
+                pass
+        a = min(last, max(0.0, self.dur - 0.5))
+        e = self.add_row(a, min(self.dur, a + 2.0), "")
+        self.update_idletasks()
+        self.canvas.yview_moveto(1.0)
+        e.focus_set()
+
+    def ok(self):
+        out = []
+        for i, row in enumerate(self.rows, 1):
+            t = row["t"].get().strip()
+            if not t:
+                continue
+            try:
+                a, b = float(row["a"].get()), float(row["b"].get())
+            except ValueError:
+                messagebox.showwarning("자막 확인", f"{i}번 줄의 시간이 숫자가 아닙니다.", parent=self)
+                return
+            if not (0 <= a < b):
+                messagebox.showwarning("자막 확인", f"{i}번 줄: 끝 시간이 시작 시간보다 커야 합니다.", parent=self)
+                return
+            o = row["orig"]
+            same = (o is not None and t == o[2] and f"{a:.2f}" == f"{o[0]:.2f}" and f"{b:.2f}" == f"{o[1]:.2f}"
+                    and len(o) > 3 and o[3])
+            words = o[3] if same else sm.retime_words(a, b, t)
+            out.append([a, b, t, words])
+        out.sort(key=lambda c: c[0])
+        self.finish(out)
+
+    def cancel(self):
+        if messagebox.askyesno("자막 확인", "제작을 중지할까요?", parent=self):
+            self.finish(None)
+
+    def finish(self, result):
+        if self.finished:
+            return
+        self.finished = True
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        self.destroy()
+        self.on_done(result)
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.q = queue.Queue()
+        self.stop_flag = threading.Event()
+        self.watch_flag = threading.Event()
+        self.busy = False
+        self.ready = False
+        self.preview_img = None
+        self.pv_running = False
+        self.pv_pending = False
+        self._pv_job = None
+        self.overlay = {}          # 프리셋에서 온, 화면에 칸이 없는 설정값
+        sm.LOG_HOOK = lambda line: self.q.put(line)
+        self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
+
+        root.title("쇼츠 메이커 v2 · 제작자 Jang Juyoung")
+        try:
+            sw, sh = int(root.winfo_screenwidth()), int(root.winfo_screenheight())
+        except Exception:
+            sw, sh = 1920, 1080
+        if sw <= 0 or sh <= 0:
+            sw, sh = 1920, 1080
+        # 창 크기 — 화면에 맞춰 여유 있게 열되, 사용자가 마음대로 줄이고 늘릴 수 있게
+        win_w = min(max(1000, sw - 40), 1560)
+        win_h = min(max(680, sh - 90), 1040)
+        win_w, win_h = min(win_w, sw), min(win_h, sh)
+        root.geometry(f"{win_w}x{win_h}+{max(0, (sw - win_w) // 2)}+{max(0, (sh - win_h) // 3)}")
+        root.minsize(min(960, win_w), min(640, win_h))
+        root.resizable(True, True)
+        # 좌우 분할(설정 : 미리보기) 상태 — 지난번에 맞춰 둔 비율을 기억한다
+        self.split_ratio = 0.57
+        self._sash_placed = False
+        self._sash_ok = False
+        self._pv_size_job = None
+        self._pv_err_last = ""
+        self.setup_running = False
+        # 오른쪽 미리보기 크기 — 처음엔 여유 있게 잡고, 창이 뜨면 실제 칸 크기로 다시 계산
+        self.pv_h = max(320, min(PV_H + 120, win_h - 560))
+        self.pv_w = int(self.pv_h * 9 / 16)
+        root.configure(bg=BG)
+        root.option_add("*Font", F_BODY)
+        try:
+            root.tk.call("tk", "scaling", max(1.0, root.winfo_fpixels("1i") / 72.0))
+        except Exception:
+            pass
+        self._styles()
+
+        self.ffmpeg = sm.find_tool("ffmpeg")
+        self.ffprobe = sm.find_tool("ffprobe")
+        sm.ensure_dirs()
+        sm.ensure_default_presets()
+        S = sm.load_settings()
+        st = self.load_state()
+        try:
+            self.split_ratio = min(0.80, max(0.30, float(st.get("split", 0.57) or 0.57)))
+        except Exception:
+            self.split_ratio = 0.57
+
+        # ---------------------------------------------------------- 값(변수)
+        self.v_video = tk.StringVar(value=st.get("video", ""))
+        self.v_top = tk.StringVar(value=st.get("top", S["상단이미지"]))
+        self.v_bot = tk.StringVar(value=st.get("bottom", S["하단이미지"]))
+        self.v_out = tk.StringVar(value=st.get("out", str(sm.완성)))
+        self.v_dur = tk.StringVar(value="")
+        self.v_sub = tk.BooleanVar(value=st.get("sub", S["자막"]))
+        self.v_title = tk.BooleanVar(value=st.get("title", S["제목"]))
+        self.v_job_title = tk.StringVar(value=str(st.get("job_title", "")))
+        self.v_mode = tk.StringVar(value=st.get("mode", S["화면모드"]))
+        self.v_bgcolor = tk.StringVar(value=st.get("bg_color", S["배경색"] or "000000"))
+        self.v_vshift = tk.StringVar(value=str(st.get("vshift", S["세로이동"])))
+        self.v_zoom = tk.StringVar(value=str(st.get("zoom", f"{S['원본확대']:g}")))
+        self.v_hpan = tk.StringVar(value=str(st.get("hpan", f"{S['가로이동']:g}")))
+        self.v_vpan = tk.StringVar(value=str(st.get("vpan", f"{S['원본세로이동']:g}")))
+        self.v_crop_t = tk.StringVar(value=str(st.get("crop_top", f"{S['위자르기']:g}")))
+        self.v_crop_b = tk.StringVar(value=str(st.get("crop_bottom", f"{S['아래자르기']:g}")))
+        self.v_barh = tk.StringVar(value=str(st.get("bar_h", S["바높이"])))
+        self.v_model = tk.StringVar(value=st.get("model", S["모델"]))
+        self.v_edit = tk.BooleanVar(value=st.get("edit_subs", True))
+        self.v_srt = tk.BooleanVar(value=st.get("save_srt", S["srt저장"]))
+        self.v_watch = tk.BooleanVar(value=False)
+        self.v_open_done = tk.BooleanVar(value=bool(st.get("open_done", True)))
+        self.v_react = tk.BooleanVar(value=st.get("reactive", S["반응형"]))
+        self.v_autopv = tk.BooleanVar(value=st.get("auto_preview", True))
+        self.v_summary = tk.StringVar(value="")
+        self.v_gpu_note = tk.StringVar(value="")
+        self.v_status = tk.StringVar(value="대기 중")
+        self.v_preset = tk.StringVar(value=st.get("preset", NO_PRESET))
+        self.v_accel = tk.StringVar(value=st.get("accel", ACCEL_BACK.get(S["가속"], "자동")))
+        self.v_encoder = tk.StringVar(value=st.get("encoder", ENCODER_CPU if S["영상인코더"] == "cpu" else ENCODER_AUTO))
+
+        # 유튜브 자동 업로드 (창설정.json > 설정.ini 순서로 기억한 값)
+        yt = sm.youtube_options(S)
+        self.v_yt = tk.BooleanVar(value=bool(st.get("yt_auto", yt["자동"])))
+        self.v_privacy = tk.StringVar(value=privacy_label(st.get("yt_privacy", yt["공개"])))
+        self.v_hashtag = tk.BooleanVar(value=bool(st.get("yt_shorts_tag", yt["쇼츠태그"])))
+        self.v_tags = tk.StringVar(value=str(st.get("yt_tags", yt["태그"])))
+        self.v_yt_state = tk.StringVar(value="")
+        self.v_yt_badge = tk.StringVar(value="○ 확인 중…")
+        self.yt_desc = str(st.get("yt_desc", yt["설명"]))
+        self.yt_state = {}
+        self.yt_links = {}
+        self.yt_paths = {}
+        self.finished = []
+
+        # 글꼴 목록 ('글꼴' 폴더 + 맑은 고딕 + 전에 고른 글꼴)
+        t_cur = st.get("title_font_file") or str(sm.resolve(S["제목글꼴파일"]) or "")
+        s_cur = st.get("sub_font_file") or str(sm.resolve(S["글꼴파일"]) or "")
+        self.fonts = self.scan_fonts([t_cur, s_cur])
+
+        def font_key(path):
+            return next((k for k, v in self.fonts.items() if v == path), next(iter(self.fonts), ""))
+        self.v_tfont = tk.StringVar(value=font_key(t_cur))
+        self.v_sfont = tk.StringVar(value=font_key(s_cur))
+        box = st.get("box", S["자막스타일"])
+        box = box if box in STYLE_LABELS else "박스"
+        self.v_sstyle = tk.StringVar(value=STYLE_LABELS[box])
+        self.v_ssize = tk.StringVar(value=str(st.get("sub_size", S["글자크기"])))
+        self.v_scolor = tk.StringVar(value=st.get("sub_color", "FFFFFF" if box == "테두리" else (S["글자색"] or "000000")))
+        self.v_sbar = tk.StringVar(value=st.get("sub_bar_color", S["박스색"] or "FFFFFF"))
+        self.v_shi = tk.StringVar(value=st.get("sub_highlight", sm.highlight_color(dict(S, 자막스타일=box))))
+        self.v_sgap = tk.StringVar(value=str(st.get("sub_gap", S["간격"])))
+        self.v_spad = tk.StringVar(value=str(st.get("sub_pad", f"{S['테두리두께']:g}")))
+        self.v_tsize = tk.StringVar(value=str(st.get("title_size", "자동" if S["제목크기"] is None else f"{S['제목크기']:g}")))
+        self.v_tratio = tk.StringVar(value=str(st.get("title_ratio", f"{S['제목가로비율']:g}")))
+        self.v_ty = tk.StringVar(value=str(st.get("title_y", "자동" if S["제목Y"] is None else f"{S['제목Y']:g}")))
+        self.v_tcolor = tk.StringVar(value=st.get("title_color", (S["제목색"] or "2BFF2B").upper()))
+
+        # ---------------------------------------------------------- 화면
+        self.build()
+        self.sync_style_controls()
+        self.cmd.insert("1.0", st.get("commands", ""))
+        self.overlay = st.get("overlay", {}) if isinstance(st.get("overlay"), dict) else {}
+        self.refresh_presets(select=self.v_preset.get())
+        if not STATE_FILE.exists():
+            self.load_preset_by_name("기본_블랙박스", quiet=True)
+        if self.v_video.get():
+            self.show_duration()
+        self.on_upload_toggle(quiet=True)      # 체크 상태에 맞춰 카드 색·문구를 맞춤
+
+        # 설정이 바뀌면 미리보기 다시 (디바운스)
+        self.preview_vars = [
+            self.v_video, self.v_top, self.v_bot, self.v_mode, self.v_bgcolor, self.v_vshift,
+            self.v_zoom, self.v_hpan, self.v_vpan,
+            self.v_crop_t, self.v_crop_b, self.v_title, self.v_job_title,
+            self.v_tfont, self.v_tsize, self.v_tratio, self.v_ty,
+            self.v_tcolor, self.v_sub, self.v_sstyle, self.v_sfont, self.v_ssize, self.v_scolor,
+            self.v_sbar, self.v_barh, self.v_sgap, self.v_spad, self.v_react, self.v_shi, self.v_autopv,
+        ]
+        for v in self.preview_vars:
+            v.trace_add("write", lambda *_a: self.schedule_preview())
+        self.cmd.bind("<<Modified>>", self._on_cmd_modified)
+        self.cmd.edit_modified(False)
+
+        self.ready = True
+        self.root.after(80, self.pump)
+        # 처음엔 실제 칸 크기로 미리보기 자리를 먼저 잡고, 그 크기로 한 번 그린다
+        self.root.after(200, lambda: self._layout_preview(force=True, redraw=False))
+        self.root.after(320, lambda: self._place_sash(redraw=False))   # 창이 확실히 뜬 뒤 자리 확정
+        self.root.after(360, lambda: self.schedule_preview(force=True))
+        self.root.after(200, self.refresh_gpu)
+        self.root.after(260, self.refresh_youtube)
+        self.root.after(300, self.refresh_finished)
+        self.root.after(400, self.check_setup)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ------------------------------------------------------------ 스타일
+    def _styles(self):
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(".", background=BG, foreground=TEXT, font=F_BODY)
+        style.configure("TFrame", background=CARD)
+        style.configure("TLabel", background=CARD, foreground=TEXT, font=F_BODY)
+        style.configure("TButton", font=F_BODY, padding=(14, 7), background="#f4f7fb",
+                        bordercolor=LINE, focusthickness=0)
+        style.map("TButton", background=[("active", "#e3eaf4"), ("disabled", "#f0f2f5")],
+                  foreground=[("disabled", "#9aa3ad")])
+        style.configure("Go.TButton", font=F_GO, padding=(28, 13), background=GO,
+                        foreground="#ffffff", bordercolor=GO, focusthickness=0)
+        style.map("Go.TButton", background=[("active", GO_HOVER), ("disabled", "#a9c6b3")],
+                  foreground=[("disabled", "#f2f6f3")])
+        style.configure("Pub.TButton", font=(FONT_NAME, 13, "bold"), padding=(18, 9),
+                        background="#1565c0", foreground="#ffffff", bordercolor="#1565c0", focusthickness=0)
+        style.map("Pub.TButton", background=[("active", "#0d47a1"), ("disabled", "#a8bcd4")],
+                  foreground=[("disabled", "#eef2f7")])
+        style.configure("TEntry", fieldbackground="#ffffff", padding=(8, 7), bordercolor=LINE)
+        # 고해상도에서 선택 화살표가 너무 작아 누르기 어렵다는 지적 → 화살표를 크게
+        style.configure("TSpinbox", fieldbackground="#ffffff", padding=(8, 6), bordercolor=LINE,
+                        arrowsize=20)
+        style.configure("TCombobox", fieldbackground="#ffffff", padding=(8, 6), bordercolor=LINE,
+                        arrowsize=20, foreground=TEXT)
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", "#ffffff"), ("disabled", "#f0f2f5")],
+                  foreground=[("disabled", "#9aa3ad")])
+        # 드롭다운 목록도 글씨를 여유 있게
+        try:
+            self.root.option_add("*TCombobox*Listbox.font", F_INPUT)
+            self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        except Exception:
+            pass
+        style.configure("TCheckbutton", background=CARD, foreground=TEXT, font=F_BODY, focuscolor=CARD)
+        style.map("TCheckbutton", background=[("active", CARD)])
+        style.configure("TRadiobutton", background=CARD, foreground=TEXT, font=F_BODY, focuscolor=CARD)
+        style.map("TRadiobutton", background=[("active", CARD)])
+        style.configure("TProgressbar", background=ACCENT, troughcolor="#dfe5ee", bordercolor=LINE,
+                        lightcolor=ACCENT, darkcolor=ACCENT)
+        style.configure("Treeview", font=(FONT_NAME, 12), rowheight=30, background="#ffffff",
+                        fieldbackground="#ffffff", foreground=TEXT)
+        style.configure("Treeview.Heading", font=(FONT_NAME, 12, "bold"), padding=(6, 6))
+
+    def card(self, parent, title, hint=None):
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        outer.pack(fill="x", padx=2, pady=(0, 9))
+        head = tk.Frame(outer, bg=CARD)
+        head.pack(fill="x", padx=14, pady=(10, 0))
+        tk.Label(head, text="■ " + title, bg=CARD, fg=HEAD, font=F_HEAD).pack(side="left")
+        if hint:
+            tk.Label(head, text=hint, bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(10, 0))
+        body = tk.Frame(outer, bg=CARD)
+        body.pack(fill="x", padx=14, pady=(8, 13))
+        body.grid_columnconfigure(1, weight=1)
+        return body
+
+    def hint(self, body, r, text, row_span=1):
+        """카드 아래쪽 설명글 — 창 폭에 맞춰 저절로 줄바꿈"""
+        lb = tk.Label(body, text=text, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left")
+        lb.grid(row=r, column=0, columnspan=8, rowspan=row_span, sticky="ew", pady=(0, 2))
+        self._wrap_left.append(lb)
+        return lb
+
+    @staticmethod
+    def label(body, r, text, width=None):
+        """왼쪽에 이름, 오른쪽에 입력칸인 행의 이름칸"""
+        tk.Label(body, text=text, bg=CARD, fg=TEXT, font=F_BOLD, anchor="w", justify="left").grid(
+            row=r, column=0, sticky="w", padx=(0, 12), pady=5)
+
+    def orow(self, body, r, ncols, key=None):
+        """카드 안에서 n칸을 똑같은 폭으로 나누는 줄 (2열·3열·4열 균등 배치)"""
+        row = tk.Frame(body, bg=CARD)
+        row.grid(row=r, column=0, columnspan=8, sticky="ew")
+        for i in range(ncols):
+            row.grid_columnconfigure(i, weight=1, uniform=key or f"row{r}")
+        return row
+
+    @staticmethod
+    def cell(row, r, c, text, pad=(0, 12)):
+        """칸 하나 — 이름을 위에 두고 그 아래에 입력칸을 꽉 채워 넣음"""
+        box = tk.Frame(row, bg=CARD)
+        box.grid(row=r, column=c, sticky="ew", padx=pad, pady=(0, 10))
+        tk.Label(box, text=text, bg=CARD, fg=TEXT, font=F_BOLD, anchor="w").pack(fill="x")
+        ctl = tk.Frame(box, bg=CARD)
+        ctl.pack(fill="x", pady=(4, 0))
+        return ctl
+
+    def path_row(self, body, r, text, var, browse, clear=False):
+        self.label(body, r, text)
+        f = tk.Frame(body, bg=CARD)
+        f.grid(row=r, column=1, columnspan=2, sticky="ew", pady=5)
+        ttk.Entry(f, textvariable=var, font=F_INPUT).pack(side="left", fill="x", expand=True)
+        ttk.Button(f, text="찾기", width=6, command=browse).pack(side="left", padx=(8, 0))
+        if clear:
+            ttk.Button(f, text="✕", width=3, command=lambda: var.set("")).pack(side="left", padx=(5, 0))
+
+    # ------------------------------------------------------------ 화면 구성
+    def build(self):
+        self._wrap_left, self._wrap_right = [], []
+        self._topbar()
+        self._bottombar()
+        self._upload_bar()          # 제작 시작 버튼 바로 위 — 눈에 잘 보이는 자동 업로드 카드
+
+        # ---------------- 본문 — 좌우 경계선을 마우스로 끌어 크기를 바꾸는 분할 창
+        body = tk.Frame(self.root, bg=BG)
+        body.pack(fill="both", expand=True, padx=8, pady=(7, 4))
+        self.pw = tk.PanedWindow(
+            body, orient=tk.HORIZONTAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
+            sashcursor="sb_h_double_arrow", showhandle=True, handlesize=14,
+            opaqueresize=True, bd=0, relief="flat", bg=LINE, sashpad=0)
+        self.pw.pack(fill="both", expand=True)
+        self.pw.bind("<Configure>", self._on_pw_configure)
+        self.pw.bind("<ButtonRelease-1>", self._on_sash_release)
+
+        # ---------------- 왼쪽 (스크롤) — 카드가 폭을 꽉 채움
+        holder = tk.Frame(self.pw, bg=BG)
+        self.lcanvas = tk.Canvas(holder, bg=BG, highlightthickness=0, bd=0)
+        vsb = tk.Scrollbar(holder, orient="vertical", command=self.lcanvas.yview, width=14,
+                           bg="#c5cfdd", troughcolor=BG, activebackground="#9fb0c6",
+                           relief="flat", bd=0, highlightthickness=0, elementborderwidth=0)
+        self.lsb = vsb
+        self.lcanvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y", padx=(0, 1))
+        self.lcanvas.pack(side="left", fill="both", expand=True)
+        self.left = tk.Frame(self.lcanvas, bg=BG)
+        self.lwin = self.lcanvas.create_window((0, 0), window=self.left, anchor="nw")
+        self.left.bind("<Configure>", lambda _e: self.lcanvas.configure(scrollregion=self.lcanvas.bbox("all")))
+        self.lcanvas.bind("<Configure>", self._on_left_configure)
+        self.pw.add(holder, minsize=LEFT_MIN, stretch="always", sticky="nsew")
+
+        self._card_files()
+        self._card_jobs()
+        self._card_background()
+        self._card_title()
+        self._card_subtitle()
+        self._card_options()
+        tk.Frame(self.left, bg=BG, height=8).pack(fill="x")      # 맨 아래 카드가 경계선에 붙지 않게
+
+        # ---------------- 오른쪽 (스크롤) — 작은 화면에서도 잘리지 않게
+        rholder = tk.Frame(self.pw, bg=BG)
+        self.rcanvas = tk.Canvas(rholder, bg=BG, highlightthickness=0, bd=0)
+        rsb = tk.Scrollbar(rholder, orient="vertical", command=self.rcanvas.yview, width=14,
+                           bg="#c5cfdd", troughcolor=BG, activebackground="#9fb0c6",
+                           relief="flat", bd=0, highlightthickness=0, elementborderwidth=0)
+        self.rsb = rsb
+        self.rcanvas.configure(yscrollcommand=rsb.set)
+        rsb.pack(side="right", fill="y", padx=(0, 1))
+        self.rcanvas.pack(side="left", fill="both", expand=True)
+        self.right = tk.Frame(self.rcanvas, bg=BG)
+        self.rwin = self.rcanvas.create_window((0, 0), window=self.right, anchor="nw")
+        self.right.bind("<Configure>", lambda _e: self.rcanvas.configure(scrollregion=self.rcanvas.bbox("all")))
+        self.rcanvas.bind("<Configure>", self._on_right_configure)
+        self.pw.add(rholder, minsize=RIGHT_MIN, stretch="always", sticky="nsew")
+
+        self._card_preview(self.right)
+        self._card_jobs_list(self.right)
+        self._card_upload_results(self.right)
+        self._card_log(self.right)
+
+        # 카드 위에서도 휘 돌리면 스크롤되게 (입력칸·콤보 위에서는 그대로)
+        self._bind_wheel(self.left, self.lcanvas)
+        self._bind_wheel(self.right, self.rcanvas)
+
+    def _on_left_configure(self, e):
+        """왼쪽 칸 폭이 바뀌면 카드 폭과 긴 설명글의 줄바꿈 폭을 맞춤"""
+        try:
+            self.lcanvas.itemconfigure(self.lwin, width=e.width)
+        except Exception:
+            pass
+        wrap = max(300, e.width - 46)
+        for lb in self._wrap_left:
+            try:
+                lb.configure(wraplength=wrap)
+            except Exception:
+                pass
+
+    def _on_right_configure(self, e):
+        try:
+            self.rcanvas.itemconfigure(self.rwin, width=e.width)
+        except Exception:
+            pass
+        wrap = max(240, e.width - 36)
+        for lb in self._wrap_right:
+            try:
+                lb.configure(wraplength=wrap)
+            except Exception:
+                pass
+        # 칸 크기가 바뀌면 9:16 미리보기도 새 크기에 맞춰 다시 그린다(끄는 동안은 미룸)
+        self._layout_preview()
+
+    # ------------------------------------------------------------ 좌우 분할 · 미리보기 크기
+    def _on_pw_configure(self, e):
+        """처음 창이 뜨거나 창 폭이 바뀔 때 — 기억한 비율(기본 57:43)로 경계선을 잡음"""
+        if getattr(e, "width", 0) < 200:
+            return
+        if not self._sash_placed or not self._sash_ok:
+            self._sash_placed = True
+            self._pw_w = e.width
+            self.root.after_idle(self._place_sash)
+            return
+        if abs(e.width - getattr(self, "_pw_w", e.width)) > 12:
+            self._pw_w = e.width
+            self.root.after_idle(self._place_sash)
+
+    def _place_sash(self, redraw=True):
+        """왼쪽 : 오른쪽 = 기억한 비율. 양쪽 최소 폭 안에서만 움직인다."""
+        ok = False
+        try:
+            total = self.pw.winfo_width()
+            if isinstance(total, int) and total > 200:
+                x = int(total * self.split_ratio)
+                x = max(LEFT_MIN, min(x, total - RIGHT_MIN - SASH_W))
+                self.pw.sash_place(0, x, 0)
+                ok = True
+        except Exception:
+            ok = False
+        self._sash_ok = ok
+        self._layout_preview(force=True, redraw=redraw)
+
+    def _on_sash_release(self, _e=None):
+        """경계선을 놓았을 때 그 비율을 기억(다음 실행 때 그대로)"""
+        try:
+            pos = self.pw.sash_coord(0)
+            x = pos[0] if isinstance(pos, (tuple, list)) else pos
+            total = self.pw.winfo_width()
+            if isinstance(x, int) and isinstance(total, int) and total > 200:
+                self.split_ratio = min(0.80, max(0.30, x / total))
+                self._pw_w = total
+                self._sash_ok = True
+        except Exception:
+            pass
+        self._layout_preview(force=True)
+
+    def _preview_area(self):
+        """오른쪽 칸에서 미리보기가 차지할 수 있는 폭·높이(px) — 카드 머리·요약·버튼 자리는 빼 둠"""
+        try:
+            w, h = self.rcanvas.winfo_width(), self.rcanvas.winfo_height()
+        except Exception:
+            w = h = 0
+        if not isinstance(w, int) or w <= 1:
+            w = max(420, self.pv_w + 60)
+        if not isinstance(h, int) or h <= 1:
+            h = max(560, self.pv_h + 230)
+        return max(140, w - 54), max(150, h - 152)
+
+    def _fit_preview_size(self):
+        """9:16 을 지키면서 그 칸에 가장 크게 들어가는 크기"""
+        avail_w, avail_h = self._preview_area()
+        h = min(avail_h, int(round(avail_w * 16 / 9)))
+        h = max(PV_MIN_H, min(h, 2000))
+        return max(1, int(round(h * 9 / 16))), h
+
+    def _layout_preview(self, force=False, redraw=True):
+        """칸 크기가 바뀌면 미리보기 자리를 새 크기로 (그림은 조금 뒤에 한 번만)"""
+        if not hasattr(self, "pv_hold"):
+            return
+        w, h = self._fit_preview_size()
+        changed = abs(w - self.pv_w) > 2 or abs(h - self.pv_h) > 2
+        if not changed and not force:
+            return
+        if changed:
+            self.pv_w, self.pv_h = w, h
+        try:
+            self.pv_hold.configure(width=self.pv_w + 2, height=self.pv_h + 2)
+        except Exception:
+            pass
+        if redraw:
+            self._queue_preview_redraw(60 if force else 380)
+
+    def _queue_preview_redraw(self, delay=380):
+        """끄는 동안에는 미루고, 손을 멈춘 뒤 한 번만 다시 그린다"""
+        if not self.ready:
+            return
+        if self._pv_size_job:
+            try:
+                self.root.after_cancel(self._pv_size_job)
+            except Exception:
+                pass
+        self._pv_size_job = self.root.after(delay, self._redraw_after_resize)
+
+    def _redraw_after_resize(self):
+        self._pv_size_job = None
+        if not self.ready:
+            return
+        self.start_preview()
+
+    def _bind_wheel(self, widget, canvas, skip=None):
+        """카드 안 어디에 포인터를 두고 휘를 돌려도 그 칸이 스크롤되게"""
+        if skip is None:
+            skip = (ttk.Combobox, ttk.Entry, ttk.Spinbox, ttk.Treeview, tk.Text,
+                    tk.Scrollbar, ttk.Scrollbar, ScrolledText)
+        try:
+            if not isinstance(widget, skip):
+                widget.bind("<MouseWheel>", lambda e, c=canvas: self._scroll_canvas(c, e))
+                widget.bind("<Button-4>", lambda e, c=canvas: self._scroll_canvas(c, e, 1))
+                widget.bind("<Button-5>", lambda e, c=canvas: self._scroll_canvas(c, e, -1))
+            for child in widget.winfo_children():
+                self._bind_wheel(child, canvas, skip)
+        except Exception:
+            pass
+
+    def _scroll_canvas(self, canvas, event, step=None):
+        try:
+            first, last = canvas.yview()
+            if first <= 0.0 and last >= 1.0:      # 스크롤할 것이 없으면 그낭 둠
+                return "break"
+            if step is None:
+                delta = getattr(event, "delta", 0) or -120
+                step = -1 if delta > 0 else 1
+            canvas.yview_scroll(step, "units")
+        except Exception:
+            pass
+        return "break"
+
+    def _topbar(self):
+        bar = tk.Frame(self.root, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        bar.pack(fill="x", side="top")
+        self.tb = bar
+        bar.bind("<Configure>", self._on_topbar_configure)
+
+        left = tk.Frame(bar, bg=CARD)
+        left.pack(side="left", padx=(14, 6), pady=9)
+        self.tb_left = left
+        tk.Label(left, text="🎬 쇼츠 메이커", bg=CARD, fg=HEAD, font=F_APP).pack(side="left")
+        tk.Label(left, text="v2", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
+            side="left", padx=(6, 10), pady=(9, 0))
+        self.l_credit = tk.Label(left, text="제작자 Jang Juyoung", bg=CARD, fg="#5b6b7c",
+                                 font=(FONT_NAME, 10, "bold"))
+        self.l_credit.pack(side="left", padx=(0, 22), pady=(7, 0))
+        # 정품 인증 배지 — 누르면 인증 정보 창
+        self.l_license = tk.Label(left, text="정품 인증 확인 중…", bg="#eef1f6", fg=MUTED,
+                                  font=(FONT_NAME, 10, "bold"), padx=8, pady=3, cursor="hand2")
+        self.l_license.pack(side="left", padx=(0, 22), pady=(6, 0))
+        self.l_license.bind("<Button-1>", lambda _e: self.on_badge())
+        self.l_preset = tk.Label(left, text="프리셋", bg=CARD, fg=TEXT, font=F_BOLD)
+        self.l_preset.pack(side="left")
+        self.cb_preset = ttk.Combobox(left, textvariable=self.v_preset, width=14, state="readonly", font=F_BODY)
+        self.cb_preset.pack(side="left", padx=(8, 6))
+        self.cb_preset.bind("<<ComboboxSelected>>", lambda _e: self.on_preset_pick())
+        ttk.Button(left, text="현재 설정 저장", command=self.save_current_preset).pack(side="left", padx=2)
+        ttk.Button(left, text="삭제", width=6, command=self.delete_current_preset).pack(side="left", padx=2)
+
+        # 오른쪽 — 1줄: GPU 배지(+받기 버튼), 2줄: 장치·음성·인코딩 상태 (좁아도 찌그러지지 않게 두 줄)
+        right = tk.Frame(bar, bg=CARD)
+        right.pack(side="right", padx=(6, 12), pady=7)
+        self.tb_right = right
+        row1 = tk.Frame(right, bg=CARD)
+        row1.pack(side="top", fill="x")
+        self.tb_row1 = row1
+        self.l_badge = tk.Label(row1, text="GPU 확인 중…", bg="#eef1f6", fg=MUTED,
+                                font=(FONT_NAME, 11, "bold"), padx=12, pady=5)
+        self.l_badge.pack(side="right", anchor="e")
+        # 무료 배포(후원) 모드에서만 보이는 [☕ 제작자 후원하기]
+        try:
+            if lic.is_free_mode(self.lic_cfg) and lic.sponsor_info(self.lic_cfg).get("enabled"):
+                self.b_sponsor = ttk.Button(row1, text="☕ 제작자 후원하기", command=self.show_sponsor)
+                self.b_sponsor.pack(side="right", padx=(0, 10))
+        except Exception:
+            pass
+        self.b_gpulibs = ttk.Button(row1, text="GPU 라이브러리 받기", command=self.install_gpu_libs)
+        row2 = tk.Frame(right, bg=CARD)
+        row2.pack(side="top", fill="x", pady=(3, 0))
+        self.l_gpu_note = tk.Label(row2, textvariable=self.v_gpu_note, bg=CARD, fg=MUTED, font=F_SMALL,
+                                   anchor="e", justify="right", wraplength=330)
+        self.l_gpu_note.pack(side="right")
+
+    def _on_topbar_configure(self, e):
+        """창이 좁아지면 제작자·인증 배지와 상세 상태를 잠시 감춰 자리를 비켜 준다"""
+        w = getattr(e, "width", 0)
+        compact = w < 1180          # 제작자·인증 배지 감춤
+        tight = w < 1040            # 상세 상태·후원 버튼도 감춤
+        if getattr(self, "_tb_compact", None) != compact:
+            self._tb_compact = compact
+            for wdg in (getattr(self, "l_credit", None), getattr(self, "l_license", None)):
+                if wdg is None:
+                    continue
+                try:
+                    if compact:
+                        wdg.pack_forget()
+                    else:
+                        wdg.pack(side="left", padx=(0, 18), pady=(7, 0), before=self.l_preset)
+                except Exception:
+                    pass
+        if getattr(self, "_tb_tight", None) != tight:
+            self._tb_tight = tight
+            for wdg, side, pad in ((getattr(self, "l_gpu_note", None), "right", 0),
+                                   (getattr(self, "b_sponsor", None), "right", (0, 10))):
+                if wdg is None:
+                    continue
+                try:
+                    if tight:
+                        wdg.pack_forget()
+                    else:
+                        wdg.pack(side=side, padx=pad)
+                except Exception:
+                    pass
+
+    def _card_files(self):
+        body = self.card(self.left, "파일")
+        self.path_row(body, 0, "원본 영상", self.v_video, self.pick_video)
+        tk.Label(body, textvariable=self.v_dur, bg=CARD, fg=ACCENT, font=F_BOLD, anchor="w").grid(
+            row=1, column=1, sticky="w")
+        self.path_row(body, 2, "상단 이미지", self.v_top, lambda: self.pick_image(self.v_top, "상단"), clear=True)
+        self.path_row(body, 3, "하단 이미지", self.v_bot, lambda: self.pick_image(self.v_bot, "하단"), clear=True)
+        self.hint(body, 4, "크기·비율은 상관없습니다 — 영상 위·아래 빈 자리에 비율을 지켜 자동으로 맞춰 들어갑니다. (투명 PNG 그대로)")
+        self.path_row(body, 5, "저장 폴더", self.v_out, self.pick_out)
+
+    def _card_jobs(self):
+        body = self.card(self.left, "구간", "한 줄 = 쇼츠 1개 (오른쪽 목록에 쌓임)")
+        add = tk.Frame(body, bg=CARD)
+        add.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        tk.Label(add, text="시작", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        self.e_start = ttk.Entry(add, width=10, font=F_BIG)
+        self.e_start.pack(side="left", padx=(5, 12))
+        tk.Label(add, text="끝", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        self.e_end = ttk.Entry(add, width=10, font=F_BIG)
+        self.e_end.pack(side="left", padx=(5, 12))
+        ttk.Button(add, text="＋ 추가", command=self.add_item).pack(side="left")
+        for e in (self.e_start, self.e_end):
+            e.bind("<Return>", lambda _e: self.add_item())
+
+        self.hint(body, 1, "예) 3:10-3:40 · 1:05:00-1:06:00 · 3분10초~3분40초    끝을 비우면 60초\n"
+                           "제목은 아래 '제목 모양' 칸에 적으면 [+ 추가] 때 함께 들어갑니다.\n"
+                           "추가한 구간은 오른쪽 '제작 목록'에 쌓입니다. (거기서 직접 고쳐도 됩니다)")
+
+    def _card_background(self):
+        body = self.card(self.left, "배경")
+        row0 = self.orow(body, 0, 2, key="bg0")
+        c = self.cell(row0, 0, 0, "화면 모드")
+        for key in ("black", "blur", "crop"):
+            tk.Radiobutton(c, text=MODE_LABELS[key], variable=self.v_mode, value=key,
+                           bg=CARD, fg=TEXT, font=F_BODY, activebackground=CARD,
+                           selectcolor=CARD, highlightthickness=0, bd=0).pack(side="left", padx=(0, 14))
+        c = self.cell(row0, 0, 1, "배경색 (black 모드)", pad=(0, 0))
+        self.btn_bg = self.color_button(c, self.v_bgcolor, "배경색", "000000")
+
+        row1 = self.orow(body, 1, 3, key="bg1")
+        c = self.cell(row1, 0, 0, "원본 확대 (%)")
+        ttk.Spinbox(c, from_=100, to=300, increment=10, width=6, textvariable=self.v_zoom,
+                    font=F_INPUT).pack(side="left")
+        tk.Label(c, text="100 = 원본", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
+        c = self.cell(row1, 0, 1, "가로 이동 (%)")
+        ttk.Spinbox(c, from_=-100, to=100, increment=5, width=6, textvariable=self.v_hpan,
+                    font=F_INPUT).pack(side="left")
+        tk.Label(c, text="- 왼쪽 · + 오른쪽", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
+        c = self.cell(row1, 0, 2, "원본 세로 이동 (%)", pad=(0, 0))
+        ttk.Spinbox(c, from_=-100, to=100, increment=5, width=6, textvariable=self.v_vpan,
+                    font=F_INPUT).pack(side="left")
+        tk.Label(c, text="- 위 · + 아래", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
+
+        row2 = self.orow(body, 2, 3, key="bg2")
+        c = self.cell(row2, 0, 0, "위 자르기 (%)")
+        ttk.Spinbox(c, from_=0, to=45, increment=1, width=5, textvariable=self.v_crop_t,
+                    font=F_INPUT).pack(side="left")
+        c = self.cell(row2, 0, 1, "아래 자르기 (%)")
+        ttk.Spinbox(c, from_=0, to=45, increment=1, width=5, textvariable=self.v_crop_b,
+                    font=F_INPUT).pack(side="left")
+        c = self.cell(row2, 0, 2, "영상 위치 (px)", pad=(0, 0))
+        ttk.Spinbox(c, from_=-900, to=900, increment=10, width=7, textvariable=self.v_vshift,
+                    font=F_INPUT).pack(side="left")
+        tk.Label(c, text="0 = 가운데", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
+        self.hint(body, 3, "확대·이동은 상·하단 로고 자리를 그대로 두고 영상 안쪽만 당깁니다 — 16:9 원본의 가운데나 끝부분을 골라 확대할 때 쓰세요 · 자르기는 원본에 박힌 뉴스 자막 띠 등을 덜어냅니다")
+
+    def _card_title(self):
+        body = self.card(self.left, "제목 모양", "제목을 적으면 미리보기·유튜브 제목에 바로 반영")
+        # 제목 글자 + 제목 넣기 칸을 한 줄에 (구간 카드에서 [+ 추가] 하면 이 제목이 함께 들어감)
+        top = tk.Frame(body, bg=CARD)
+        top.grid(row=0, column=0, columnspan=8, sticky="ew", pady=(0, 8))
+        ttk.Checkbutton(top, text="제목 넣기", variable=self.v_title).pack(side="left")
+        tk.Label(top, text="제목", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left", padx=(14, 6))
+        self.e_title = ttk.Entry(top, textvariable=self.v_job_title, font=F_BIG)
+        self.e_title.pack(side="left", fill="x", expand=True)
+        self.e_title.bind("<Return>", lambda _e: self.add_item())
+
+        row1 = self.orow(body, 1, 1, key="t1")
+        c = self.cell(row1, 0, 0, "글꼴", pad=(0, 0))
+        self.cb_tfont = ttk.Combobox(c, textvariable=self.v_tfont, values=list(self.fonts),
+                                     state="readonly", font=F_BODY)
+        self.cb_tfont.pack(side="left", fill="x", expand=True)
+        ttk.Button(c, text="다른 글꼴…", command=lambda: self.pick_font(self.v_tfont, "제목")).pack(side="left", padx=(8, 0))
+        ttk.Button(c, text="↻", width=3, command=self.refresh_fonts).pack(side="left", padx=(6, 0))
+        ttk.Button(c, text="무료 글꼴 더 받기", command=self.open_font_store).pack(side="left", padx=(6, 0))
+
+        row2 = self.orow(body, 2, 4, key="t2")
+        c = self.cell(row2, 0, 0, "크기")
+        ttk.Combobox(c, textvariable=self.v_tsize, width=6, font=F_BODY,
+                     values=["자동", "80", "100", "120", "140", "160", "180", "200"]).pack(
+            side="left", fill="x", expand=True)
+        c = self.cell(row2, 0, 1, "가로 비율 (%)")
+        ttk.Spinbox(c, from_=40, to=100, increment=1, width=5, textvariable=self.v_tratio,
+                    font=F_INPUT).pack(side="left", fill="x", expand=True)
+        c = self.cell(row2, 0, 2, "글자색")
+        self.btn_tcolor = self.color_button(c, self.v_tcolor, "제목 글자색", "2BFF2B")
+        c = self.cell(row2, 0, 3, "위치 (px)", pad=(0, 0))
+        ttk.Combobox(c, textvariable=self.v_ty, width=7, font=F_BODY,
+                     values=["자동", "240", "300", "400", "500", "600"]).pack(
+            side="left", fill="x", expand=True)
+        self.hint(body, 3, "제목에 | 를 넣으면 두 줄 · 가로 비율 = 크기 '자동'일 때 화면 가로의 이만큼 · "
+                           "위치 '자동' = 상단 이미지와 영상 사이 가운데")
+
+    def _card_subtitle(self):
+        body = self.card(self.left, "말자막 모양")
+        top = tk.Frame(body, bg=CARD)
+        top.grid(row=0, column=0, columnspan=8, sticky="w", pady=(0, 8))
+        ttk.Checkbutton(top, text="말자막 넣기", variable=self.v_sub).pack(side="left", padx=(0, 18))
+        ttk.Checkbutton(top, text="반응형 (말하는 단어 강조 + 톡 나타나기)", variable=self.v_react).pack(side="left")
+
+        row1 = self.orow(body, 1, 2, key="s1")
+        c = self.cell(row1, 0, 0, "모양")
+        cb = ttk.Combobox(c, textvariable=self.v_sstyle, values=list(STYLE_LABELS.values()),
+                          width=18, state="readonly", font=F_BODY)
+        cb.pack(side="left", fill="x", expand=True)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.on_sub_style())
+        c = self.cell(row1, 0, 1, "글꼴", pad=(0, 0))
+        self.cb_sfont = ttk.Combobox(c, textvariable=self.v_sfont, values=list(self.fonts),
+                                     width=14, state="readonly", font=F_BODY)
+        self.cb_sfont.pack(side="left", fill="x", expand=True)
+        ttk.Button(c, text="다른 글꼴…", command=lambda: self.pick_font(self.v_sfont, "자막")).pack(side="left", padx=(8, 0))
+
+        row2 = self.orow(body, 2, 4, key="s2")
+        c = self.cell(row2, 0, 0, "크기 (px)")
+        ttk.Combobox(c, textvariable=self.v_ssize, width=5, font=F_BODY,
+                     values=["40", "48", "52", "56", "64", "72", "80"]).pack(
+            side="left", fill="x", expand=True)
+        c = self.cell(row2, 0, 1, "글자색")
+        self.btn_scolor = self.color_button(c, self.v_scolor, "자막 글자색", "000000")
+        c = self.cell(row2, 0, 2, "바·박스색")
+        self.btn_sbar = self.color_button(c, self.v_sbar, "자막 바·박스 색", "FFFFFF")
+        c = self.cell(row2, 0, 3, "강조색", pad=(0, 0))
+        self.btn_shi = self.color_button(c, self.v_shi, "말하는 단어 강조색", "E8251F")
+
+        row3 = self.orow(body, 3, 3, key="s3")
+        c = self.cell(row3, 0, 0, "영상과 간격 (px)")
+        ttk.Spinbox(c, from_=0, to=300, increment=10, width=5, textvariable=self.v_sgap,
+                    font=F_INPUT).pack(side="left", fill="x", expand=True)
+        c = self.cell(row3, 0, 1, "바 높이 (px)")
+        self.sb_barh = ttk.Spinbox(c, from_=40, to=400, increment=5, width=5, textvariable=self.v_barh,
+                                   font=F_INPUT)
+        self.sb_barh.pack(side="left", fill="x", expand=True)
+        c = self.cell(row3, 0, 2, "박스 여백 (px)", pad=(0, 0))
+        self.sb_pad = ttk.Spinbox(c, from_=0, to=60, increment=2, width=4, textvariable=self.v_spad,
+                                  font=F_INPUT)
+        self.sb_pad.pack(side="left", fill="x", expand=True)
+
+    def _card_options(self):
+        body = self.card(self.left, "옵션 · 성능")
+        row0 = self.orow(body, 0, 3, key="o0")
+        c = self.cell(row0, 0, 0, "인식 모델")
+        ttk.Combobox(c, textvariable=self.v_model, width=16, font=F_BODY,
+                     values=["small", "medium", "large-v3-turbo", "large-v3"]).pack(
+            side="left", fill="x", expand=True)
+        c = self.cell(row0, 0, 1, "가속")
+        cb = ttk.Combobox(c, textvariable=self.v_accel, width=12, state="readonly", font=F_BODY,
+                          values=["자동", "GPU", "CPU"])
+        cb.pack(side="left", fill="x", expand=True)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_gpu())
+        c = self.cell(row0, 0, 2, "영상 인코딩", pad=(0, 0))
+        cb2 = ttk.Combobox(c, textvariable=self.v_encoder, width=16, state="readonly", font=F_BODY,
+                           values=[ENCODER_AUTO, ENCODER_CPU])
+        cb2.pack(side="left", fill="x", expand=True)
+        cb2.bind("<<ComboboxSelected>>", lambda _e: self.refresh_gpu())
+
+        row1 = self.orow(body, 1, 3, key="o1")
+        ttk.Checkbutton(row1, text="제작 전 자막 확인·수정", variable=self.v_edit).grid(
+            row=0, column=0, sticky="w", padx=(0, 12))
+        ttk.Checkbutton(row1, text=".srt 저장", variable=self.v_srt).grid(
+            row=0, column=1, sticky="w", padx=(0, 12))
+        ttk.Checkbutton(row1, text="'입력' 폴더 자동 감시", variable=self.v_watch,
+                        command=self.toggle_watch).grid(row=0, column=2, sticky="w")
+
+        row2 = tk.Frame(body, bg=CARD)
+        row2.grid(row=2, column=0, columnspan=8, sticky="ew")
+        ttk.Button(row2, text="구성요소 설치", command=lambda: self.check_setup(ask=False)).pack(side="left")
+        self.chk_open = tk.Checkbutton(row2, text="완료되면 완성 폴더 열기", variable=self.v_open_done,
+                                       bg=CARD, activebackground=CARD, fg=TEXT, font=F_BODY,
+                                       highlightthickness=0, bd=0, selectcolor="#ffffff")
+        self.chk_open.pack(side="left", padx=(16, 0))
+        self.hint(body, 3, "가속 '자동' = NVIDIA GPU가 잡히면 GPU, 아니면 CPU. 실패하면 CPU로 알아서 넘어갑니다.")
+
+    def _card_preview(self, parent):
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        outer.pack(fill="x", padx=1, pady=(0, 9))
+        head = tk.Frame(outer, bg=CARD)
+        head.pack(fill="x", padx=14, pady=(10, 4))
+        tk.Label(head, text="■ 미리보기", bg=CARD, fg=HEAD, font=F_HEAD).pack(side="left")
+        self.pv_hint = tk.Label(head, text="← 경계선을 끌면 크기 조절", bg=CARD, fg=MUTED, font=F_SMALL)
+        self.pv_hint.pack(side="left", padx=(10, 0))
+        self._wrap_right.append(self.pv_hint)
+
+        hold = tk.Frame(outer, bg=PREVIEW_BG, width=self.pv_w + 2, height=self.pv_h + 2)
+        hold.pack(pady=(2, 6))
+        hold.pack_propagate(False)
+        self.pv_hold = hold
+        self.pv_label = tk.Label(hold, bg=PREVIEW_BG, fg="#8b96a3", font=F_BODY,
+                                 text="미리보기를 준비하는 중…", compound="center")
+        self.pv_label.pack(fill="both", expand=True)
+
+        sum_lb = tk.Label(outer, textvariable=self.v_summary, bg=CARD, fg=TEXT, font=(FONT_NAME, 11),
+                          anchor="w", justify="left", wraplength=380)
+        sum_lb.pack(fill="x", padx=14)
+        self._wrap_right.append(sum_lb)
+
+        foot = tk.Frame(outer, bg=CARD)
+        foot.pack(fill="x", padx=14, pady=(8, 12))
+        ttk.Checkbutton(foot, text="자동 미리보기", variable=self.v_autopv).pack(side="left")
+        ttk.Button(foot, text="지금 그리기", command=lambda: self.schedule_preview(force=True)).pack(
+            side="left", padx=(10, 0))
+        ttk.Button(foot, text="크게 보기", command=self.preview_big).pack(side="right")
+        ttk.Button(foot, text="◀ 크기 ▶", command=self.cycle_preview_zoom).pack(side="right", padx=(0, 6))
+
+    def cycle_preview_zoom(self):
+        """[◀ 크기 ▶] — 칸을 끌지 않아도 누를 때마다 오른쪽(미리보기) 칸을 넓히고 좁힌다"""
+        steps = [0.42, 0.52, 0.62, 0.72]
+        cur = self.split_ratio
+        self.split_ratio = next((s for s in steps if s > cur + 0.02), steps[0])
+        self._place_sash()
+
+    def _card_jobs_list(self, parent):
+        body = self.card(parent, "제작 목록", "한 줄 = 쇼츠 1개")
+        body.grid_columnconfigure(0, weight=1)
+        ttk.Button(body, text="목록 비우기", command=lambda: self.cmd.delete("1.0", "end")).grid(
+            row=0, column=0, sticky="e", pady=(0, 6))
+        self.cmd = tk.Text(body, height=4, font=F_BIG, undo=True, wrap="none", relief="solid", bd=1,
+                           bg="#fbfcfe", fg=TEXT, insertbackground=TEXT, highlightthickness=1,
+                           highlightbackground=LINE, padx=9, pady=6)
+        self.cmd.grid(row=1, column=0, sticky="ew")
+
+    def _card_log(self, parent):
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        outer.pack(fill="both", expand=True, padx=1, pady=(0, 9))
+        head = tk.Frame(outer, bg=CARD)
+        head.pack(fill="x", padx=14, pady=(10, 4))
+        tk.Label(head, text="■ 진행 기록", bg=CARD, fg=HEAD, font=F_HEAD).pack(side="left")
+        ttk.Button(head, text="지우기", command=self.clear_log).pack(side="right")
+        self.logbox = ScrolledText(outer, height=9, font=(FONT_NAME, 10), state="disabled", wrap="word",
+                                   background="#171b21", foreground="#dfe6ee", relief="flat", bd=0,
+                                   insertbackground="#dfe6ee", padx=9, pady=7)
+        self.logbox.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+    def _bottombar(self):
+        bar = tk.Frame(self.root, bg=BG)
+        bar.pack(fill="x", side="bottom", padx=10, pady=(0, 10))
+        self.b_go = ttk.Button(bar, text="▶  제작 시작", style="Go.TButton", command=self.start)
+        self.b_go.pack(side="left")
+        self.b_stop = ttk.Button(bar, text="■ 중지", command=self.stop, state="disabled")
+        self.b_stop.pack(side="left", padx=(10, 0))
+        tk.Label(bar, textvariable=self.v_status, bg=BG, fg=MUTED, font=F_BOLD).pack(side="left", padx=(14, 10))
+        self.pb = ttk.Progressbar(bar, mode="indeterminate", length=150)
+        self.pb.pack(side="left")
+        for text, cmd in (("📁 완성 폴더", self.open_output_folder),
+                          ("가이드", lambda: self.open_path(sm.배경폴더 / "가이드_1080x1920.png")),
+                          ("설정.ini", lambda: self.open_path(sm.설정파일)),
+                          ("사용법", lambda: self.open_path(sm.BASE / "사용법.txt")),
+                          ("프리셋", lambda: self.open_path(sm.프리셋폴더))):
+            ttk.Button(bar, text=text, command=cmd).pack(side="right", padx=3)
+
+    # ------------------------------------------------------------ 유튜브 자동 업로드
+    def _upload_bar(self):
+        """제작 시작 버튼 바로 위 — 큰 체크박스 + 공개 설정 + #Shorts + 설명·태그 + 연결 상태"""
+        self.ub_paint = []          # 켜고 끌 때 바탕색을 바꿀 위젯들
+        outer = tk.Frame(self.root, bg=UB_BG_OFF, highlightbackground=UB_LINE_OFF, highlightthickness=1)
+        outer.pack(fill="x", side="bottom", padx=10, pady=(0, 6))
+        self.ub_outer = outer
+
+        row0 = tk.Frame(outer, bg=UB_BG_OFF)
+        row0.pack(fill="x", padx=14, pady=(9, 0))
+        self.ub_paint += [outer, row0]
+
+        self.chk_upload = tk.Checkbutton(
+            row0, text="📺 제작 완료 후 유튜브 자동 업로드", variable=self.v_yt,
+            command=self.on_upload_toggle, bg=UB_BG_OFF, activebackground=UB_BG_OFF,
+            fg=TEXT, selectcolor="#ffffff", font=(FONT_NAME, 12, "bold"),
+            highlightthickness=0, bd=0, anchor="w")
+        self.chk_upload.pack(side="left")
+        self.ub_paint.append(self.chk_upload)
+
+        self.l_ub_state = tk.Label(row0, textvariable=self.v_yt_state, bg=UB_LINE_OFF, fg="#ffffff",
+                                   font=(FONT_NAME, 10, "bold"), padx=9, pady=3)
+        self.l_ub_state.pack(side="left", padx=(10, 18))
+
+        self.l_ub_privacy = tk.Label(row0, text="공개", bg=UB_BG_OFF, fg=TEXT, font=F_BOLD)
+        self.l_ub_privacy.pack(side="left")
+        self.ub_paint.append(self.l_ub_privacy)
+        self.cb_privacy = ttk.Combobox(row0, textvariable=self.v_privacy, width=14, state="readonly",
+                                       font=F_BODY, values=list(PRIVACY_LABELS.values()))
+        self.cb_privacy.pack(side="left", padx=(7, 14))
+        ttk.Checkbutton(row0, text="#Shorts 태그 자동 추가", variable=self.v_hashtag).pack(side="left")
+
+        # 오른쪽 — 연결 상태 배지와 버튼
+        ttk.Button(row0, text="인증키 발급 방법", command=self.youtube_help).pack(side="right", padx=(6, 0))
+        ttk.Button(row0, text="유튜브 연결", command=self.youtube_connect).pack(side="right", padx=(6, 0))
+        self.l_yt_badge = tk.Label(row0, textvariable=self.v_yt_badge, bg="#eef1f6", fg=MUTED,
+                                   font=(FONT_NAME, 10, "bold"), padx=10, pady=4)
+        self.l_yt_badge.pack(side="right", padx=(10, 4))
+
+        row1 = tk.Frame(outer, bg=UB_BG_OFF)
+        row1.pack(fill="x", padx=14, pady=(6, 0))
+        self.ub_paint.append(row1)
+        self.l_ub_desc = tk.Label(row1, text="유튜브 설명", bg=UB_BG_OFF, fg=TEXT, font=F_BOLD)
+        self.l_ub_desc.pack(side="left", anchor="n", pady=(5, 0))
+        self.ub_paint.append(self.l_ub_desc)
+        self.txt_desc = tk.Text(row1, height=2, font=F_INPUT, wrap="word", relief="solid", bd=1,
+                                bg="#ffffff", fg=TEXT, insertbackground=TEXT, highlightthickness=1,
+                                highlightbackground=LINE, padx=8, pady=5)
+        self.txt_desc.pack(side="left", fill="x", expand=True, padx=(8, 14))
+        if self.yt_desc:
+            self.txt_desc.insert("1.0", self.yt_desc)
+        self.l_ub_tags = tk.Label(row1, text="태그", bg=UB_BG_OFF, fg=TEXT, font=F_BOLD)
+        self.l_ub_tags.pack(side="left", anchor="n", pady=(5, 0))
+        self.ub_paint.append(self.l_ub_tags)
+        self.e_tags = ttk.Entry(row1, textvariable=self.v_tags, width=18, font=F_INPUT)
+        self.e_tags.pack(side="left", anchor="n", padx=(8, 8), pady=(1, 0))
+        ttk.Button(row1, text="설정.ini에 저장", command=self.save_yt_defaults).pack(side="left", anchor="n")
+        self.b_publish = ttk.Button(row1, text="📤 유튜브 발행", style="Pub.TButton",
+                                    command=self.youtube_publish)
+        self.b_publish.pack(side="left", anchor="n", padx=(10, 0))
+
+        self.l_ub_hint = tk.Label(
+            outer, bg=UB_BG_OFF, fg=MUTED, font=F_SMALL, anchor="w", justify="left",
+            text=("제목은 위 '제작 목록'의 제목(없으면 파일 이름)을 그대로 씁니다  ·  "
+                  "설명은 여러 줄 가능  ·  태그는 쉼표로 구분 (예: 쇼츠,부산,라디오)\n"
+                  "이미 만든 쇼츠만 올리려면 — 오른쪽 '완성된 쇼츠' 목록에서 줄을 고르고 [📤 유튜브 발행] "
+                  "(고르지 않으면 파일 선택창이 열립니다)"))
+        self.l_ub_hint.pack(fill="x", padx=16, pady=(4, 9))
+        self.ub_paint.append(self.l_ub_hint)
+
+    def on_upload_toggle(self, quiet=False):
+        """체크박스를 켜고 끌 때 카드 색·상태 문구를 바로 바꿈"""
+        on = bool(self.v_yt.get())
+        bg, line = (UB_BG_ON, UB_LINE_ON) if on else (UB_BG_OFF, UB_LINE_OFF)
+        for w in getattr(self, "ub_paint", []):
+            try:
+                w.configure(bg=bg)
+            except Exception:
+                pass
+        try:
+            self.ub_outer.configure(bg=bg, highlightbackground=line, highlightthickness=3 if on else 1)
+            self.chk_upload.configure(activebackground=bg, selectcolor="#ffffff")
+        except Exception:
+            pass
+        self.v_yt_state.set("ON · 바로 업로드" if on else "OFF · 파일만 저장")
+        try:
+            self.l_ub_state.configure(bg=line, fg="#ffffff" if on else "#65717f",
+                                      textvariable=self.v_yt_state)
+        except Exception:
+            pass
+        if quiet:
+            return
+        if on:
+            self.log("유튜브 자동 업로드 켬 — 제작이 끝나면 바로 올립니다.")
+            self.refresh_youtube()
+        else:
+            self.log("유튜브 자동 업로드 끔 — 완성 파일만 저장합니다.")
+        self.save_state()
+
+    def yt_options(self):
+        """지금 화면의 유튜브 칸 값 (제목은 여기가 아니라 제작 목록의 제목을 씀)"""
+        return sm.youtube_options(self.settings())
+
+    def refresh_youtube(self):
+        """유튜브 연결 상태를 배지에 표시 (인터넷 읽기라 따로 돌림)"""
+        def work():
+            try:
+                import youtube_uploader as yu
+                st = yu.state(sm.BASE)
+            except Exception as e:
+                st = {"ok": False, "state": "확인 실패", "label": "○ 확인 실패",
+                      "detail": f"유튜브 상태를 확인하지 못했습니다: {e}"}
+            self.q.put(("ytstate", st))
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_yt_state(self, st):
+        state = str(st.get("state") or "")
+        self.v_yt_badge.set(str(st.get("label") or "○ 확인 중"))
+        bg_fg = {"연결됨": ("#e6f4ea", "#146c34"), "로그인 필요": ("#fdf0e3", "#a35400"),
+                 "인증키 필요": ("#fdeaea", "#a02525"), "라이브러리 없음": ("#fdeaea", "#a02525")}
+        color = bg_fg.get(state, ("#eef1f6", MUTED))
+        try:
+            self.l_yt_badge.configure(bg=color[0], fg=color[1])
+        except Exception:
+            pass
+        before = str(self.yt_state.get("state") or "")
+        self.yt_state = st
+        if st.get("detail") and state != before:
+            self.log("유튜브: " + str(st["detail"]))
+
+    def youtube_help(self):
+        steps = (
+            "유튜브 자동 업로드 준비 (처음 한 번, 5분)\n\n"
+            "1) https://console.cloud.google.com 접속 → 새 프로젝트 만들기\n"
+            "2) [API 및 서비스] → [라이브러리] → 'YouTube Data API v3' → 사용 설정\n"
+            "3) [사용자 인증 정보] → [사용자 인증 정보 만들기] → [OAuth 클라이언트 ID]\n"
+            "     · 애플리케이션 유형: 데스크톱 앱 → 만들기 → JSON 다운로드\n"
+            "4) 받은 파일 이름을 '유튜브_인증키.json' 으로 바꿔 프로그램 폴더에 넣기\n"
+            f"     {sm.BASE}\n"
+            "5) [OAuth 동의 화면] → 테스트 사용자에 본인 구글 계정 추가\n"
+            "6) 창의 [유튜브 연결/확인] → 브라우저에서 로그인·허용 (한 번만)\n\n"
+            "※ 미검수 상태의 앱은 '비공개(private)'로만 올라갑니다.\n"
+            "   공개로 올리려면 구글 검수가 필요합니다 — 사용법.txt [유튜브 자동 업로드]에 자세히 적어 두었습니다.")
+        if messagebox.askyesno("인증키 발급 방법", steps + "\n\n사용법.txt 를 열어 볼까요?"):
+            self.open_path(sm.BASE / "사용법.txt")
+
+    def install_youtube_libs(self):
+        if not messagebox.askyesno("유튜브 업로드", "유튜브 업로드 라이브러리(약 30MB)를 지금 설치할까요?"):
+            return False
+        self.set_busy(True, "유튜브 라이브러리 설치 중…")
+        model = self.v_model.get().strip() or "large-v3-turbo"
+
+        def work():
+            import bootstrap
+            failed = bootstrap.run(["youtube"], model, lambda s: self.q.put(s))
+            self.q.put(("setup", failed))
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def youtube_connect(self):
+        if self.busy:
+            return
+        try:
+            import youtube_uploader as yu
+        except Exception as e:
+            messagebox.showerror("유튜브 연결", f"유튜브 모듈을 불러오지 못했습니다:\n{e}")
+            return
+        if not yu.is_installed():
+            self.install_youtube_libs()
+            return
+        st = yu.state(sm.BASE)
+        if not st.get("client"):
+            if messagebox.askyesno("유튜브 연결",
+                                   "먼저 인증키가 필요합니다.\n'유튜브_인증키.json' 을 프로그램 폴더에 넣은 뒤 다시 눌러 주세요.\n\n"
+                                   "인증키 발급 방법을 볼까요?"):
+                self.youtube_help()
+            return
+        if not messagebox.askyesno(
+                "유튜브 연결",
+                "브라우저가 열리면 구글 계정으로 로그인하고 [허용]을 눌러 주세요.\n"
+                "(쇼츠를 올릴 수 있는 권한만 요청합니다 — 한 번만 하면 됩니다)\n\n지금 연결할까요?"):
+            return
+        self.set_busy(True, "유튜브 연결 중… (브라우저에서 로그인)")
+
+        def work():
+            try:
+                st2 = yu.connect(sm.BASE, log=lambda m: self.q.put("  " + m))
+                self.q.put(("ytstate", st2))
+                self.q.put("유튜브 연결이 끝났습니다. 이제 자동 업로드를 쓸 수 있습니다.")
+            except Exception as e:
+                self.q.put(("ytstate", {"ok": False, "state": "로그인 필요", "label": "○ 로그인 필요",
+                                         "detail": str(e)}))
+                self.q.put(f"✖ 유튜브 연결 실패: {e}")
+            finally:
+                self.q.put(("ytbusy", False))
+        threading.Thread(target=work, daemon=True).start()
+
+    def save_yt_defaults(self):
+        """설명·태그·공개 설정을 설정.ini [유튜브]에 저장 (다음 실행에도 그대로)"""
+        try:
+            p = sm.save_youtube_settings(self.yt_options())
+        except Exception as e:
+            messagebox.showerror("유튜브 설정", f"설정.ini에 저장하지 못했습니다:\n{e}")
+            return
+        self.save_state()
+        self.log(f"유튜브 설명·태그·공개 설정을 설정.ini [유튜브]에 저장했습니다. ({p})")
+
+    def ensure_youtube_ready(self):
+        """자동 업로드를 켠 채 시작하기 전 — 올릴 수 없는 상태면 친절히 알리고 막음"""
+        try:
+            import youtube_uploader as yu
+            st = yu.state(sm.BASE)
+        except Exception as e:
+            st = {"ok": False, "state": "확인 실패", "detail": f"유튜브 상태를 확인하지 못했습니다: {e}"}
+        self.apply_yt_state(st)
+        if st.get("ok"):
+            return True
+        state = str(st.get("state") or "로그인 필요")
+        self.log(f"※ 유튜브 자동 업로드를 켰지만 지금은 올릴 수 없습니다 ({state})")
+        if messagebox.askyesno(
+                "유튜브 자동 업로드",
+                "유튜브 자동 업로드를 켜 두셨지만 아직 올릴 수 없는 상태입니다.\n\n"
+                f"지금 상태: {state}\n{st.get('detail') or ''}\n\n"
+                "자동 업로드를 끄고 '파일만 저장'으로 만들까요?\n"
+                "([아니오]를 누르면 제작을 시작하지 않습니다 — 먼저 [유튜브 연결/확인]을 눌러 주세요.)"):
+            self.v_yt.set(False)
+            self.on_upload_toggle(quiet=True)
+            return True
+        if state == "라이브러리 없음":
+            self.install_youtube_libs()
+        return False
+
+    def upload_bridge(self, path, title, opts):
+        """제작 스레드에서 쇼츠를 다 만든 직후 — 유튜브에 올림 (실패해도 파일은 그대로)"""
+        res = {"ok": False, "error": "", "path": str(path), "url": ""}
+        try:
+            import youtube_uploader as yu
+
+            def prog(pct, note=""):
+                self.q.put(note or f"  유튜브 업로드 {pct}%")
+            res = yu.upload_video(str(path), title, description=opts["설명"], tags=opts["태그"],
+                                  privacy=opts["공개"], category=opts["카테고리"],
+                                  add_shorts=opts["쇼츠태그"], base=sm.BASE, progress=prog,
+                                  log=lambda m: self.q.put(m))
+        except Exception as e:
+            res = {"ok": False, "error": str(e), "path": str(path), "url": ""}
+        self.q.put(("yt", res))
+        return res
+
+    def _card_upload_results(self, parent):
+        body = self.card(parent, "완성된 쇼츠 · 유튜브 발행",
+                         "줄을 고르고 [📤 유튜브 발행] · 두 번 누르면 영상이 열립니다")
+        body.grid_columnconfigure(0, weight=1)
+        self.tree_yt = ttk.Treeview(body, columns=("file", "state", "link"), show="headings",
+                                    height=3, selectmode="extended")
+        for key, text, width, stretch in (("file", "파일", 140, False), ("state", "상태", 110, True),
+                                          ("link", "유튜브 주소", 140, True)):
+            self.tree_yt.heading(key, text=text)
+            self.tree_yt.column(key, width=width, anchor="w", stretch=stretch)
+        self.tree_yt.grid(row=0, column=0, columnspan=3, sticky="ew")
+        self.tree_yt.bind("<Double-1>", self.open_yt_row)
+        self.b_publish2 = ttk.Button(body, text="📤 유튜브 발행", style="Pub.TButton",
+                                     command=self.youtube_publish)
+        self.b_publish2.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Button(body, text="새로고침", width=8,
+                   command=lambda: self.refresh_finished()).grid(row=1, column=2, sticky="e", pady=(8, 0))
+
+    def add_yt_result(self, res):
+        res = res if isinstance(res, dict) else {"ok": bool(res)}
+        path = str(res.get("path") or "")
+        name = Path(path).name if path else "(이름 없음)"
+        ok = bool(res.get("ok"))
+        url = str(res.get("url") or "")
+        status = "업로드 완료" if ok else ("업로드 실패: " + str(res.get("error") or "")[:70])
+        try:
+            iid = next((k for k, v in self.yt_paths.items() if v == path), None)
+            if iid:
+                self.tree_yt.item(iid, values=(name, status, url or "-"))
+            else:
+                iid = self.tree_yt.insert("", "end", values=(name, status, url or "-"))
+                self.yt_paths[iid] = path
+            self.yt_links[iid] = url
+        except Exception:
+            pass
+        if ok:
+            self.log(f"유튜브 주소: {url}" if url else "유튜브 발행 완료")
+
+    # ------------------------------------------------ 완성된 쇼츠 골라서 바로 발행
+    def finished_files_list(self, limit=40):
+        """저장 폴더(기본 '완성')의 .mp4 — 최근 것부터"""
+        folders = []
+        for folder in (self.v_out.get().strip(), str(sm.완성)):
+            if not folder:
+                continue
+            p = Path(folder)
+            if p.is_dir() and all(p.resolve() != q.resolve() for q in folders):
+                folders.append(p)
+        out = []
+        for folder in folders:
+            try:
+                out += [f for f in folder.glob("*.mp4") if f.is_file() and f not in out]
+            except Exception:
+                continue
+        out.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        return out[:limit]
+
+    def refresh_finished(self, keep_states=True):
+        """'완성된 쇼츠' 목록을 지금 저장 폴더와 맞춤 (이미 올린 상태는 지키기)"""
+        files = self.finished_files_list()
+        self.finished = files
+        if not keep_states:
+            try:
+                self.tree_yt.delete(*self.tree_yt.get_children())
+            except Exception:
+                pass
+            self.yt_paths.clear()
+            self.yt_links.clear()
+        known = set(v for v in self.yt_paths.values())
+        for p in files:
+            if str(p) in known:
+                continue
+            try:
+                iid = self.tree_yt.insert("", "end", values=(p.name, "완성 (업로드 전)", "-"))
+                self.yt_paths[iid] = str(p)
+            except Exception:
+                break
+        return files
+
+    def selected_finished(self):
+        """목록에서 고른 줄의 파일들 (없으면 빈 목록)"""
+        try:
+            chosen = self.tree_yt.selection()
+        except Exception:
+            chosen = None
+        paths = []
+        for iid in chosen or ():
+            p = Path(str(self.yt_paths.get(iid, "")))
+            if str(p) and p.is_file() and p not in paths:
+                paths.append(p)
+        return paths
+
+    def ask_publish_file(self):
+        start = Path(self.v_out.get().strip() or sm.완성)
+        if not start.is_dir():
+            start = sm.완성
+        p = filedialog.askopenfilename(title="유튜브에 올릴 완성 쇼츠 고르기", initialdir=start,
+                                       filetypes=[("쇼츠 영상", "*.mp4"), ("모든 파일", "*.*")])
+        return [Path(p)] if p else []
+
+    def publish_titles(self, files):
+        """제목 — '제작 목록'의 항목 제목을 우선, 없으면 빈 값(파일 이름 사용)"""
+        try:
+            titles = [j[2] for j in sm.parse_commands(self.cmd.get("1.0", "end"),
+                                                      sm.load_settings()["기본길이"])]
+        except Exception:
+            titles = []
+        if len(files) == 1 and titles:
+            return [titles[0] or self.job_title_text()]
+        if len(titles) == len(files):
+            return titles
+        if len(files) == 1:
+            return [self.job_title_text()]        # 목록에 없어도 '제목 모양'의 제목을 쓴다
+        return ["" for _ in files]
+
+    def youtube_publish(self):
+        """[📤 유튜브 발행] — 이미 만든 쇼츠를 선택(또는 파일 선택)해 지금 바로 올림"""
+        if self.busy:
+            return False
+        files = self.selected_finished() or self.ask_publish_file()
+        if not files:
+            self.log("유튜브 발행 — 올릴 파일을 고르지 않아 취소했습니다.")
+            return False
+        return self.start_publish(files)
+
+    def start_publish(self, files, titles=None, opts=None, ask=True):
+        if self.busy:
+            return False
+        files = [Path(f) for f in files]
+        if not files:
+            return False
+        try:
+            import youtube_uploader as yu
+            st = yu.state(sm.BASE)
+        except Exception as e:
+            st = {"ok": False, "state": "확인 실패", "detail": str(e)}
+        self.apply_yt_state(st)
+        if not st.get("ok"):
+            self.log(f"※ 지금은 유튜브에 올릴 수 없습니다 ({st.get('state')})")
+            if messagebox.askyesno("유튜브 발행",
+                                   "지금은 유튜브에 올릴 수 없습니다.\n\n"
+                                   f"상태: {st.get('state')}\n{st.get('detail') or ''}\n\n"
+                                   "지금 연결해 볼까요? ([아니오]를 누르면 발행하지 않습니다)"):
+                self.youtube_connect()
+            return False
+        opts = opts or self.yt_options()
+        titles = titles if titles is not None else self.publish_titles(files)
+        titles = list(titles) + [""] * (len(files) - len(titles))
+        if ask:
+            rows = []
+            for f, t in zip(files, titles):
+                rows.append(f"· {f.name}  →  제목: {t or '(파일 이름)'} {'#Shorts' if opts['쇼츠태그'] else ''}".rstrip())
+            desc = (opts["설명"] or "(없음)").splitlines()
+            msg = ("아래 쇼츠를 유튜브에 올립니다.\n\n" + "\n".join(rows)
+                   + f"\n\n공개: {PRIVACY_LABELS.get(opts['공개'], opts['공개'])}"
+                   + f"  ·  태그: {opts['태그'] or '(없음)'}"
+                   + f"\n설명: {desc[0][:60] if desc else '(없음)'}"
+                   + (" …(여러 줄)" if len(desc) > 1 else "")
+                   + "\n\n올릴까요?")
+            if not messagebox.askyesno("유튜브 발행", msg):
+                return False
+        try:
+            sm.save_youtube_settings(opts)
+        except Exception:
+            pass
+        self.set_busy(True, "유튜브 발행 중…")
+
+        def work():
+            try:
+                self._publish_worker(files, titles, opts)
+            except Exception as e:
+                self.q.put(f"✖ 유튜브 발행 실패: {e}")
+            finally:
+                self.q.put(("ytbusy", False))
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _publish_worker(self, files, titles, opts=None):
+        """고른 파일들을 차례로 올림 (테스트에서는 이 함수만 직접 부름)"""
+        opts = opts or self.yt_options()
+        results = []
+        for f, t in zip(files, titles or [""] * len(files)):
+            results.append(self.upload_bridge(f, t, opts))
+        done = sum(1 for r in results if isinstance(r, dict) and r.get("ok"))
+        self.q.put(f"━━ 유튜브 발행: {done}/{len(results)}개 완료")
+        self.q.put(("publish_done", results))
+        return results
+
+    def open_yt_row(self, _e=None):
+        try:
+            chosen = self.tree_yt.selection()
+        except Exception:
+            return
+        for iid in chosen or ():
+            url = self.yt_links.get(iid, "")
+            if url:
+                import webbrowser
+                webbrowser.open(url)
+                continue
+            p = Path(str(self.yt_paths.get(iid, "")))
+            if str(p) and p.is_file():
+                self.open_path(p)
+
+    def clear_yt_results(self):
+        try:
+            self.tree_yt.delete(*self.tree_yt.get_children())
+        except Exception:
+            pass
+        self.yt_links.clear()
+
+    def _on_wheel(self, event):
+        """(예전 호칭) 왼쪽 칸 스크롤"""
+        return self._scroll_canvas(self.lcanvas, event)
+
+    # ------------------------------------------------------------ 미리보기
+    def _on_cmd_modified(self, _e=None):
+        try:
+            self.cmd.edit_modified(False)
+        except Exception:
+            pass
+        self.schedule_preview()
+
+    def job_title_text(self):
+        """'제목 모양' 카드에 적은 제목 — 목록에 없어도 미리보기·유튜브 제목에 쓰인다"""
+        try:
+            t = self.v_job_title.get().strip()
+        except Exception:
+            t = ""
+        if not t:
+            try:
+                t = self.e_title.get().strip()
+            except Exception:
+                t = ""
+        return t
+
+    def preview_title(self, S):
+        if not S.get("제목"):
+            return ""
+        try:
+            jobs = sm.parse_commands(self.cmd.get("1.0", "end"), S["기본길이"])
+        except Exception:
+            jobs = []
+        if jobs and jobs[0][2]:
+            return jobs[0][2]
+        return self.job_title_text() or "제목 예시"
+
+    def preview_start(self, S):
+        try:
+            return sm.parse_commands(self.cmd.get("1.0", "end"), S["기본길이"])[0][0]
+        except Exception:
+            return 0.0
+
+    def update_summary(self, S=None):
+        """미리보기 아래 한 줄 요약 — 자동 미리보기를 꺼 두어도 항상 지금 설정을 보여 줌"""
+        try:
+            S = S or self.settings()
+            self.v_summary.set(sm.preview_summary(S, self.preview_title(S)))
+        except Exception:
+            pass
+
+    def schedule_preview(self, force=False):
+        if not self.ready:
+            return
+        self.update_summary()
+        if not force and not self.v_autopv.get():
+            return
+        if self._pv_job:
+            try:
+                self.root.after_cancel(self._pv_job)
+            except Exception:
+                pass
+        self._pv_job = self.root.after(40 if force else 420, self.start_preview)
+
+    def start_preview(self, big=False):
+        self._pv_job = None
+        if self.pv_running:
+            self.pv_pending = True
+            return
+        S = self.settings()
+        self.update_summary(S)
+        title = self.preview_title(S)
+        video = Path(self.v_video.get().strip()) if self.v_video.get().strip() else None
+        if video and not video.is_file():
+            video = None
+        if not big and video is None and not self.pil_available():
+            # Pillow 설치 전 — 오류 화면 대신 안내만 보여 주고, 설치가 끝나면 저절로 다시 그린다
+            self.pv_waiting()
+            return
+        images = self.current_images(quiet=True)
+        start = self.preview_start(S)
+        size = (540, 960) if big else (self.pv_w, self.pv_h)
+        out = sm.BASE / ("미리보기_크게.png" if big else "미리보기.png")
+        self.pv_running = True
+        ffmpeg, ffprobe = self.ffmpeg, self.ffprobe
+
+        def work():
+            try:
+                sm.render_preview(ffmpeg, video, start, images, title, S, out, ffprobe, size=size)
+                self.q.put(("pv_img", (str(out), big)))
+            except Exception as e:
+                self.q.put(("pv_err", (str(e), big)))
+            finally:
+                self.q.put(("pv_done", None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_preview(self, path, big):
+        try:
+            img = tk.PhotoImage(file=path)
+        except Exception as e:
+            self.log(f"미리보기를 표시하지 못했습니다: {e}")
+            return
+        if big:
+            win = tk.Toplevel(self.root)
+            win.title("미리보기 크게 보기")
+            win.configure(bg=PREVIEW_BG)
+            win._img = img
+            tk.Label(win, image=img, bg=PREVIEW_BG).pack(padx=6, pady=6)
+            tk.Label(win, text=sm.preview_summary(self.settings(), self.preview_title(self.settings())),
+                     bg=PREVIEW_BG, fg="#c9d2dc", font=F_SMALL).pack(pady=(0, 6))
+        else:
+            self.preview_img = img
+            # 그려진 그림 크기에 맞춰 자리도 정확히 맞춘다(비율 유지·빈 곳 없음)
+            try:
+                self.pv_w, self.pv_h = img.width(), img.height()
+                self.pv_hold.configure(width=self.pv_w + 2, height=self.pv_h + 2)
+            except Exception:
+                pass
+            self.pv_label.configure(image=img, text="")
+
+    def preview_big(self):
+        if self.busy:
+            return
+        self.start_preview(big=True)
+
+    def pv_failed(self, msg, big):
+        if not big:
+            if self.setup_running:
+                self.pv_label.configure(image="", text="구성요소를 설치하는 중입니다…\n"
+                                                         "설치가 끝나면 미리보기가 저절로 나타납니다.")
+            elif not self.pil_available():
+                self.pv_label.configure(image="", text="미리보기에 필요한 구성요소가 아직 없습니다.\n"
+                                                         "[옵션·성능] 카드의 [구성요소 설치]를 눌러 주세요.")
+            else:
+                self.pv_label.configure(image="", text="미리보기를 만들지 못했습니다.\n진행 기록을 확인하세요.")
+        if str(msg) != self._pv_err_last:          # 같은 오류가 쌓이지 않게 한 번만
+            self._pv_err_last = str(msg)
+            self.log(f"미리보기 실패: {msg}")
+
+    @staticmethod
+    def pil_available():
+        """Pillow 가 깔려 있는지 — 구성요소 설치 전이면 미리보기는 안내 문구만 보여 준다"""
+        try:
+            import PIL  # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    def pv_waiting(self):
+        """아직 만들 수 없을 때 보여 줄 안내(오류문 대신)"""
+        try:
+            self.pv_label.configure(image="", text="구성요소를 설치하는 중입니다…\n"
+                                                     "설치가 끝나면 미리보기가 저절로 나타납니다.")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ GPU
+    def refresh_gpu(self):
+        try:
+            S = self.settings()
+        except Exception:
+            S = sm.load_settings()
+        ffmpeg = self.ffmpeg
+
+        def work():
+            try:
+                st = sm.gpu_status(ffmpeg, S)
+            except Exception as e:
+                st = {"head": "GPU 확인 실패", "summary": str(e), "note": "", "accelerated": False}
+            self.q.put(("gpu", st))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_gpu(self, st):
+        acc = bool(st.get("accelerated"))
+        head = str(st.get("head", "GPU"))
+        self.l_badge.configure(text="● " + head,
+                               bg="#e6f4ea" if acc else "#fdf0e3",
+                               fg="#146c34" if acc else "#a35400")
+        # 배지에 이미 'CPU 모드/GPU 가속'이 있으니 아랫줄은 장치·음성·인코딩만 짧게
+        summ = str(st.get("summary", ""))
+        detail = summ[len(head):].lstrip(" ·") if summ.startswith(head) else summ
+        self.v_gpu_note.set(detail)
+        if st.get("note"):
+            self.log("가속: " + str(st.get("summary", "")))
+            self.log("  " + str(st["note"]))
+        try:
+            import bootstrap
+            if bootstrap.optional_items():
+                self.b_gpulibs.pack(side="left", padx=(0, 8), before=self.l_badge)
+            else:
+                self.b_gpulibs.pack_forget()
+        except Exception:
+            pass
+
+    def install_gpu_libs(self):
+        if not messagebox.askyesno(
+                "GPU 라이브러리",
+                "NVIDIA GPU로 음성 인식을 돌리려면 cuBLAS·cuDNN(약 0.8GB)을 내려받아야 합니다.\n"
+                "몇 분 걸릴 수 있습니다. 지금 받을까요?"):
+            return
+        self.setup_running = True        # 설치 중에는 미리보기 오류문 대신 안내를 보여 준다
+        self.set_busy(True, "GPU 라이브러리 설치 중…")
+        model = self.v_model.get().strip() or "large-v3-turbo"
+
+        def work():
+            import bootstrap
+            failed = bootstrap.run(["gpu"], model, lambda s: self.q.put(s))
+            self.q.put(("setup", failed))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------ 처음 실행 준비
+    def check_setup(self, ask=True):
+        import bootstrap
+        model = self.v_model.get().strip() or "large-v3-turbo"
+        items = bootstrap.missing(model)
+        if not items:
+            if not ask:
+                self.log("필요한 구성요소가 모두 준비되어 있습니다.")
+            return
+        msg = ("처음 사용하려면 아래 구성요소를 인터넷에서 받아 설치해야 합니다.\n\n"
+               + bootstrap.describe(items, model)
+               + "\n\n지금 설치할까요? (설치하는 동안 창을 닫지 마세요)")
+        if not messagebox.askyesno("쇼츠 메이커 — 처음 실행 준비", msg):
+            self.log("※ 구성요소가 없으면 일부 기능이 동작하지 않습니다. [구성요소 설치] 버튼으로 나중에 설치할 수 있어요.")
+            return
+        self.setup_running = True        # 설치하는 동안 미리보기는 안내 문구만
+        self.pv_waiting()
+        self.set_busy(True, "구성요소 설치 중…")
+
+        def work():
+            failed = bootstrap.run(items, model, lambda s: self.q.put(s))
+            self.q.put(("setup", failed))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def setup_done(self, failed):
+        self.ffmpeg = sm.find_tool("ffmpeg")
+        self.ffprobe = sm.find_tool("ffprobe")
+        self.setup_running = False       # 설치가 끝났으니 이제 진짜 미리보기를 그린다
+        self._pv_err_last = ""
+        self.set_busy(False)
+        if self.v_video.get():
+            self.show_duration()
+        self.refresh_gpu()
+        self._layout_preview(force=True, redraw=False)
+        self.schedule_preview(force=True)
+        if failed:
+            messagebox.showwarning("쇼츠 메이커", "일부 구성요소 설치에 실패했습니다. 진행 기록을 확인하고 "
+                                   "[구성요소 설치] 버튼으로 다시 시도하세요.")
+        else:
+            self.log("━━ 구성요소 준비 완료.")
+            messagebox.showinfo("쇼츠 메이커", "설치를 마쳤습니다. 이제 쇼츠를 만들 수 있어요.")
+
+    # ------------------------------------------------------------ 파일 선택
+    def pick_video(self):
+        start = Path(self.v_video.get()).parent if self.v_video.get() else sm.입력
+        p = filedialog.askopenfilename(title="원본 영상 선택", initialdir=start, filetypes=VIDEO_TYPES)
+        if p:
+            if p != self.v_video.get() and (self.v_crop_t.get() not in ("0", "") or self.v_crop_b.get() not in ("0", "")):
+                self.v_crop_t.set("0")
+                self.v_crop_b.set("0")
+                self.log("새 영상이라 '원본 자르기'를 0% 로 되돌렸습니다. 필요하면 다시 맞춰 주세요.")
+            self.v_video.set(p)
+            self.show_duration()
+
+    def pick_image(self, var, where):
+        start = Path(var.get()).parent if var.get() else sm.배경폴더
+        p = filedialog.askopenfilename(title=f"{where} 이미지 선택 (아무 크기나 가능)", initialdir=start, filetypes=IMAGE_TYPES)
+        if p:
+            var.set(p)
+
+    def pick_out(self):
+        p = filedialog.askdirectory(title="저장 폴더 선택", initialdir=self.v_out.get() or sm.완성)
+        if p:
+            self.v_out.set(p)
+
+    # ------------------------------------------------------------ 글꼴·색
+    def on_badge(self):
+        """상단 배지 — 무료 모드면 후원 창, 정품 모드면 인증 정보 창"""
+        if lic.is_free_mode(self.lic_cfg):
+            self.show_sponsor()
+        else:
+            self.show_license()
+
+    def show_sponsor(self):
+        """[☕ 제작자 후원하기] — 카카오페이(토스) QR·송금 링크 + Buy Me a Coffee"""
+        try:
+            lic_ui.open_sponsor(self.root, self.lic_cfg)
+        except Exception as e:
+            messagebox.showinfo("후원", f"후원 안내 창을 열지 못했습니다: {e}")
+
+    def show_license(self):
+        """상단 '정품 인증됨' 배지 → 인증 정보 창"""
+        try:
+            dlg = lic_ui.LicenseInfoDialog(self.root, self.lic_cfg)
+            self.root.wait_window(dlg)
+            self.refresh_license_badge()
+        except Exception as e:
+            messagebox.showinfo("정품 인증", f"인증 정보를 열지 못했습니다: {e}")
+
+    def open_font_store(self):
+        """[무료 글꼴 더 받기] — 프로그램에 없는 인기 글꼴은 원작자 페이지에서"""
+        try:
+            lic_ui.open_font_store(self.root, on_refresh=self.refresh_fonts, fonts_dir=sm.글꼴폴더)
+        except Exception as e:
+            messagebox.showinfo("글꼴", f"글꼴 안내 창을 열지 못했습니다: {e}")
+
+    def refresh_license_badge(self):
+        """배지 글씨 갱신 — 정품 인증됨 / 미인증"""
+        try:
+            st = lic.check(self.lic_cfg)
+        except Exception:
+            st = {"ok": False, "message": "인증 상태를 확인하지 못했습니다."}
+        if lic.is_free_mode(self.lic_cfg):
+            self.l_license.configure(text="무료 배포판 · 후원으로 응원해 주세요", bg="#fff8e6", fg="#8a5a00")
+        elif st.get("ok"):
+            who = {"offline": "정품 인증됨", "test": "정품 인증됨 (테스트)",
+                   "gumroad": "정품 인증됨", "lemon_squeezy": "정품 인증됨"}
+            self.l_license.configure(text="✔ " + who.get(str(st.get("provider")), "정품 인증됨"),
+                                     bg="#e9f7ee", fg=GO)
+        else:
+            self.l_license.configure(text="미인증 — 여기를 눌러 인증", bg="#fdecec", fg="#b3261e")
+
+    @staticmethod
+    def scan_fonts(extras=()):
+        """{시 이름: 파일 경로} — '글꼴' 폴더의 글꼴 전부 + 맑은 고딕 + 전에 고른 글꼴"""
+        fonts = {}
+        folder = sm.글꼴폴더
+        files = sorted(p for p in folder.glob("*") if p.suffix.lower() in (".ttf", ".otf", ".ttc")) \
+            if folder.exists() else []
+        for extra in extras:
+            if extra and Path(extra).exists() and Path(extra) not in files:
+                files.append(Path(extra))
+        for p in files:
+            name = sm.font_family_name(p) or p.stem
+            if name in fonts:              # 같은 이름표의 다른 굵기 — 파일 이름을 붙여 따로 고를 수 있게
+                name = f"{name} · {p.stem}"
+            fonts[name] = str(p)
+        malgun = Path(r"C:\Windows\Fonts\malgunbd.ttf")
+        if malgun.exists():
+            fonts.setdefault("맑은 고딕 (굵게)", str(malgun))
+        if not fonts:
+            fonts["맑은 고딕"] = ""
+        return fonts
+
+    def pick_font(self, var, what):
+        p = filedialog.askopenfilename(
+            title=f"{what} 글꼴 파일 선택", initialdir=sm.글꼴폴더,
+            filetypes=[("글꼴", "*.ttf *.otf *.ttc"), ("모든 파일", "*.*")])
+        if not p:
+            return
+        name = sm.font_family_name(p) or Path(p).stem
+        if name in self.fonts and self.fonts[name] != p:
+            name = f"{name} · {Path(p).stem}"
+        self.fonts[name] = p
+        for cb in (self.cb_tfont, self.cb_sfont):
+            cb.configure(values=list(self.fonts))
+        var.set(name)
+        self.log(f"{what} 글꼴: {name}  ({p})")
+
+    def refresh_fonts(self):
+        """'글꼴' 폴더를 다시 읽어 목록에 채움 (프로그램을 끄지 않고 폰트를 넣었을 때)"""
+        cur = [self.fonts.get(self.v_tfont.get(), ""), self.fonts.get(self.v_sfont.get(), "")]
+        self.fonts = self.scan_fonts([p for p in cur if p])
+        for cb in (self.cb_tfont, self.cb_sfont):
+            cb.configure(values=list(self.fonts))
+        self.log(f"글꼴 목록을 다시 읽었습니다 — {len(self.fonts)}개")
+        return self.fonts
+
+    def color_button(self, parent, var, title, default):
+        """색 견본 버튼 + 16진수 표시. 누르면 색상표가 열림"""
+        holder = tk.Frame(parent, bg=CARD)
+        holder.pack(side="left")
+        btn = tk.Button(holder, width=3, relief="solid", bd=1, highlightthickness=0, cursor="hand2",
+                        font=F_SMALL, text="")
+        btn.pack(side="left")
+        lbl = tk.Label(holder, textvariable=var, bg=CARD, fg=MUTED, font=F_SMALL, width=7, anchor="w")
+        lbl.pack(side="left", padx=(4, 0))
+
+        def paint(*_a):
+            h = var.get().strip().lstrip("#")
+            if len(h) != 6:
+                var.set(default)
+                h = default
+            btn.configure(bg="#" + h, activebackground="#" + h)
+
+        def pick():
+            _, hexv = colorchooser.askcolor(color="#" + var.get().strip().lstrip("#"), title=title)
+            if hexv:
+                var.set(hexv.lstrip("#").upper())
+                paint()
+        btn.configure(command=pick)
+        var.trace_add("write", paint)
+        btn.paint = paint
+        paint()
+        holder.paint = paint
+        holder.button = btn
+        return holder
+
+    def sub_style_key(self):
+        return next((k for k, v in STYLE_LABELS.items() if v == self.v_sstyle.get()), "박스")
+
+    def on_sub_style(self):
+        """모양을 바꾸면 그 모양에 어울리는 기본 글자색으로, 관련 칸만 켜기"""
+        border = self.sub_style_key() == "테두리"
+        self.v_scolor.set("FFFFFF" if border else "000000")
+        self.v_shi.set("FFE400" if border else "E8251F")
+        self.sync_style_controls()
+        self.schedule_preview(force=True)
+
+    def sync_style_controls(self):
+        style = self.sub_style_key()
+        try:
+            self.sb_barh.configure(state="normal" if style == "바" else "disabled")
+            self.sb_pad.configure(state="normal" if style == "박스" else "disabled")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ 프리셋
+    def refresh_presets(self, select=None):
+        names = list(sm.list_presets())
+        self.cb_preset.configure(values=[NO_PRESET] + names)
+        want = select if select is not None else self.v_preset.get()
+        self.v_preset.set(want if want in names else NO_PRESET)
+
+    def load_preset_by_name(self, name, quiet=False):
+        try:
+            vals = sm.load_preset(name)
+        except Exception as e:
+            if not quiet:
+                messagebox.showwarning("프리셋", f"프리셋을 불러오지 못했습니다:\n{e}")
+            return False
+        self.apply_preset(vals)
+        self.v_preset.set(name)
+        if not quiet:
+            desc, _ = sm.preset_info(name)
+            self.log(f"프리셋 '{name}' 을(를) 불러왔습니다" + (f" — {desc}" if desc else ""))
+        return True
+
+    def on_preset_pick(self):
+        name = self.v_preset.get()
+        if not name or name == NO_PRESET:
+            return
+        if self.load_preset_by_name(name):
+            self.save_state()
+
+    def apply_preset(self, vals):
+        def num(key):
+            try:
+                return f"{float(vals[key]):g}"
+            except Exception:
+                return None
+        if "화면모드" in vals and vals["화면모드"] in MODE_LABELS:
+            self.v_mode.set(vals["화면모드"])
+        if "배경색" in vals:
+            self.v_bgcolor.set(str(vals["배경색"]).lstrip("#").upper())
+        if num("세로이동"):
+            self.v_vshift.set(num("세로이동"))
+        if num("위자르기"):
+            self.v_crop_t.set(num("위자르기"))
+        if num("아래자르기"):
+            self.v_crop_b.set(num("아래자르기"))
+        if "원본확대" in vals:
+            self.v_zoom.set(num("원본확대") or "100")
+        if "가로이동" in vals:
+            self.v_hpan.set(num("가로이동") or "0")
+        if "원본세로이동" in vals:
+            self.v_vpan.set(num("원본세로이동") or "0")
+        if "제목" in vals:
+            self.v_title.set(bool(vals["제목"]))
+        if "제목크기" in vals:
+            v = vals["제목크기"]
+            self.v_tsize.set("자동" if v in (None, "", "자동") else f"{float(v):g}")
+        if num("제목가로비율"):
+            self.v_tratio.set(num("제목가로비율"))
+        if "제목Y" in vals:
+            v = vals["제목Y"]
+            self.v_ty.set("자동" if v in (None, "", "자동") else f"{float(v):g}")
+        if "제목색" in vals:
+            self.v_tcolor.set(str(vals["제목색"]).lstrip("#").upper())
+        if "자막" in vals:
+            self.v_sub.set(bool(vals["자막"]))
+        if "자막스타일" in vals and vals["자막스타일"] in STYLE_LABELS:
+            self.v_sstyle.set(STYLE_LABELS[vals["자막스타일"]])
+        if num("글자크기"):
+            self.v_ssize.set(num("글자크기"))
+        if "글자색" in vals:
+            self.v_scolor.set(str(vals["글자색"]).lstrip("#").upper())
+        if "박스색" in vals:
+            self.v_sbar.set(str(vals["박스색"]).lstrip("#").upper())
+        if "강조색" in vals:
+            self.v_shi.set(str(vals["강조색"]).lstrip("#").upper())
+        if num("바높이"):
+            self.v_barh.set(num("바높이"))
+        if num("간격"):
+            self.v_sgap.set(num("간격"))
+        if num("테두리두께"):
+            self.v_spad.set(num("테두리두께"))
+        if "반응형" in vals:
+            self.v_react.set(bool(vals["반응형"]))
+        if "모델" in vals:
+            self.v_model.set(str(vals["모델"]))
+        if "가속" in vals:
+            self.v_accel.set({v: k for k, v in ACCEL_CHOICES.items()}.get(str(vals["가속"]).lower(), "자동"))
+        if "영상인코더" in vals:
+            self.v_encoder.set(ENCODER_CPU if str(vals["영상인코더"]).lower() == "cpu" else ENCODER_AUTO)
+        # 화면에 칸이 없는 값(제목 테두리·최대 크기·위치 등)은 설정에만 덮어쓰기
+        self.overlay = {k: v for k, v in vals.items() if k not in GUI_PRESET_KEYS}
+        for holder in (self.btn_bg, self.btn_tcolor, self.btn_scolor, self.btn_sbar, self.btn_shi):
+            try:
+                holder.paint()
+            except Exception:
+                pass
+        self.sync_style_controls()
+        self.schedule_preview(force=True)
+        self.refresh_gpu()
+
+    def save_current_preset(self):
+        cur = self.v_preset.get()
+        default = cur if cur and cur != NO_PRESET else "내 설정"
+        name = simpledialog.askstring("프리셋 저장", "프리셋 이름을 적어 주세요.\n(같은 이름이 있으면 덮어씁니다)",
+                                      initialvalue=default, parent=self.root)
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        S = self.settings()
+        try:
+            sm.save_preset(name, sm.settings_to_preset(S), 설명=sm.preview_summary(S, self.preview_title(S)))
+        except Exception as e:
+            messagebox.showerror("프리셋 저장", f"저장하지 못했습니다:\n{e}")
+            return
+        self.refresh_presets(select=name)
+        self.log(f"프리셋 '{name}' 을(를) 저장했습니다.  ({sm.프리셋폴더})")
+        self.save_state()
+
+    def delete_current_preset(self):
+        name = self.v_preset.get()
+        if not name or name == NO_PRESET:
+            messagebox.showinfo("프리셋", "지울 프리셋을 먼저 목록에서 고르세요.")
+            return
+        if not messagebox.askyesno("프리셋 삭제", f"프리셋 '{name}' 을(를) 지울까요?"):
+            return
+        if sm.delete_preset(name):
+            self.log(f"프리셋 '{name}' 을(를) 지웠습니다.")
+        self.refresh_presets(select=NO_PRESET)
+        self.save_state()
+
+    # ------------------------------------------------------------ 설정 모으기
+    def settings(self):
+        S = sm.load_settings()
+        if self.overlay:
+            S.update({k: v for k, v in self.overlay.items() if k not in GUI_PRESET_KEYS})
+        S["자막"] = self.v_sub.get()
+        S["제목"] = self.v_title.get()
+        S["모델"] = self.v_model.get().strip() or S["모델"]
+        S["srt저장"] = self.v_srt.get()
+        S["화면모드"] = self.v_mode.get() if self.v_mode.get() in MODE_LABELS else "black"
+        S["배경색"] = self.v_bgcolor.get()
+        S["가속"] = ACCEL_CHOICES.get(self.v_accel.get(), "자동")
+        S["영상인코더"] = "cpu" if self.v_encoder.get().startswith("CPU") else "자동"
+
+        def num(var, lo, hi, default=0.0):
+            try:
+                return max(lo, min(hi, float(var.get())))
+            except ValueError:
+                return default
+        S["세로이동"] = int(num(self.v_vshift, -900, 900))
+        S["바높이"] = int(num(self.v_barh, 40, 400, S["바높이"]))
+        S["자막스타일"] = self.sub_style_key()
+        S["글자색"] = self.v_scolor.get()
+        S["박스색"] = self.v_sbar.get()
+        S["글자크기"] = int(num(self.v_ssize, 20, 160, S["글자크기"]))
+        S["간격"] = int(num(self.v_sgap, 0, 600, S["간격"]))
+        S["반응형"] = self.v_react.get()
+        S["강조색"] = self.v_shi.get()
+        sfile = self.fonts.get(self.v_sfont.get())
+        if sfile:
+            S["글꼴파일"] = sfile
+            S["글꼴이름"] = sm.font_family_name(sfile) or ""
+        if S["자막스타일"] == "테두리":
+            S["테두리두께"] = max(2, round(S["글자크기"] * 0.08))
+        else:
+            S["테두리두께"] = num(self.v_spad, 0, 60, S["테두리두께"])   # 박스 여백
+        S["위자르기"] = num(self.v_crop_t, 0, 45)
+        S["아래자르기"] = num(self.v_crop_b, 0, 45)
+        S["원본확대"] = num(self.v_zoom, 100, 300, 100)
+        S["가로이동"] = num(self.v_hpan, -100, 100, 0)
+        S["원본세로이동"] = num(self.v_vpan, -100, 100, 0)
+        font_file = self.fonts.get(self.v_tfont.get())
+        if font_file:
+            S["제목글꼴파일"] = font_file
+            S["제목글꼴이름"] = sm.font_family_name(font_file) or ""
+        size = self.v_tsize.get().strip()
+        S["제목크기"] = None if size in ("", "자동") else num(self.v_tsize, 20, 400)
+        ty = self.v_ty.get().strip()
+        S["제목Y"] = None if ty in ("", "자동") else num(self.v_ty, 0, 1920, 0)
+        S["제목가로비율"] = num(self.v_tratio, 40, 100, S["제목가로비율"])
+        S["제목색"] = self.v_tcolor.get()
+        # 유튜브 업로드 칸 (설명·태그는 화면에 적은 값이 설정.ini 기본값보다 우선)
+        S["유튜브자동"] = bool(self.v_yt.get())
+        S["유튜브공개"] = privacy_key(self.v_privacy.get())
+        S["유튜브쇼츠태그"] = bool(self.v_hashtag.get())
+        S["유튜브설명"] = (self.txt_desc.get("1.0", "end").strip()
+                            if hasattr(self, "txt_desc") else S.get("유튜브설명", ""))
+        S["유튜브태그"] = self.v_tags.get().strip()
+        return S
+
+    def current_images(self, quiet=False):
+        out = []
+        for var, where in ((self.v_top, "상단"), (self.v_bot, "하단")):
+            raw = var.get().strip()
+            p = Path(raw) if raw else None
+            if p and not p.is_file():
+                if quiet:
+                    p = None
+                else:
+                    messagebox.showwarning("쇼츠 메이커", f"{where} 이미지를 찾을 수 없습니다:\n{p}")
+                    return None
+            out.append(p)
+        return tuple(out)
+
+    def collect(self):
+        if not self.ffmpeg:
+            messagebox.showerror("쇼츠 메이커", "ffmpeg가 없습니다. '실행.bat'을 먼저 실행하세요.")
+            return None
+        video = Path(self.v_video.get().strip() or ".")
+        if not video.is_file():
+            messagebox.showwarning("쇼츠 메이커", "원본 영상을 선택하세요.")
+            return None
+        if self.e_start.get().strip():   # 칸에 적고 [추가]를 안 눌렀으면 자동으로 추가
+            self.add_item()
+            if self.e_start.get().strip():
+                return None
+        S = self.settings()
+        try:
+            jobs = sm.parse_commands(self.cmd.get("1.0", "end"), S["기본길이"])
+        except ValueError as e:
+            messagebox.showwarning("명령어 확인", str(e))
+            return None
+        images = self.current_images()
+        if images is None:
+            return None
+        self.save_state()
+        return video, jobs, S, images
+
+    # ------------------------------------------------------------ 실행
+    def start(self):
+        if self.busy:
+            return
+        got = self.collect()
+        if not got:
+            return
+        video, jobs, S, images = got
+        yt = {k: v for k, v in sm.youtube_options(S).items()}
+        if yt["자동"] and not self.ensure_youtube_ready():
+            return
+        try:                                  # 창에서 적은 유튜브 값을 설정.ini 에도 기억시킴
+            sm.save_youtube_settings(yt)
+        except Exception as e:
+            self.log(f"※ 유튜브 설정을 설정.ini에 저장하지 못했습니다: {e}")
+        self.set_busy(True, "제작 중…" if not yt["자동"] else "제작 · 유튜브 업로드 중…")
+        self.stop_flag.clear()
+
+        def work():
+            try:
+                self.q.put(f"━━ 제작 시작: {video.name} ({len(jobs)}개)")
+                if yt["자동"]:
+                    self.q.put(f"  제작이 끝나면 유튜브에 올립니다 ({PRIVACY_LABELS.get(yt['공개'], yt['공개'])})")
+                made = sm.render_jobs(self.ffmpeg, self.ffprobe, video, jobs, S, images,
+                                      out_dir=self.v_out.get(), should_stop=self.stop_flag.is_set,
+                                      edit_cb=self.edit_bridge if (self.v_edit.get() and S["자막"]) else None,
+                                      upload_cb=(lambda p, t: self.upload_bridge(p, t, yt)) if yt["자동"] else None)
+                self.q.put(("done", made))
+            except Exception as e:
+                self.q.put(f"✖ 실패: {e}")
+                self.q.put(("done", []))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def stop(self):
+        self.stop_flag.set()
+        self.v_status.set("지금 만드는 것까지 끝내고 멈춥니다…")
+        self.log("지금 만드는 쇼츠까지 끝내고 멈춥니다...")
+
+    def edit_bridge(self, idx, n, label, start, dur, chunks, from_cache):
+        """제작 스레드에서 호출: 화면 쪽에 수정 창을 띄우고 결과가 나올 때까지 기다림"""
+        holder, ev = {}, threading.Event()
+        self.q.put(("edit", ((idx, n, label, start, dur), chunks, from_cache, holder, ev)))
+        ev.wait()
+        return holder.get("result")
+
+    def open_editor(self, payload):
+        info, chunks, from_cache, holder, ev = payload
+
+        def done(result):
+            holder["result"] = result
+            ev.set()
+        SubtitleEditor(self.root, info, chunks, from_cache, done)
+
+    def toggle_watch(self):
+        if self.v_watch.get():
+            if not self.ffmpeg:
+                self.v_watch.set(False)
+                messagebox.showerror("쇼츠 메이커", "ffmpeg가 없습니다.")
+                return
+            self.watch_flag.clear()
+            self.log(f"'입력' 폴더 자동 감시 시작: {sm.입력}")
+            threading.Thread(target=sm.watch_loop, args=(self.ffmpeg, self.ffprobe, self.watch_flag.is_set),
+                             daemon=True).start()
+        else:
+            self.watch_flag.set()
+            self.log("'입력' 폴더 자동 감시를 끕니다.")
+
+    def show_duration(self):
+        v = Path(self.v_video.get().strip() or ".")
+        if not (self.ffprobe and v.is_file()):
+            self.v_dur.set("")
+            return
+        d = sm.video_duration(self.ffprobe, v)
+        if d:
+            h, rem = divmod(int(d), 3600)
+            m, s = divmod(rem, 60)
+            self.v_dur.set(f"영상 길이 {h}:{m:02d}:{s:02d}" if h else f"영상 길이 {m}:{s:02d}")
+
+    def add_item(self):
+        a, b = self.e_start.get().strip(), self.e_end.get().strip()
+        title = self.job_title_text()
+        try:
+            start = sm.parse_time(a) if a else None
+            if start is None:
+                raise ValueError("시작 시간을 적어 주세요.")
+            end = sm.parse_time(b) if b else None
+            if end is not None and end <= start:
+                raise ValueError("끝 시간이 시작 시간보다 빨라요.")
+        except ValueError as e:
+            messagebox.showwarning("구간 확인", str(e))
+            self.e_start.focus_set()
+            return
+        line = sm.fmt_time(start) + (f"-{sm.fmt_time(end)}" if end is not None else "")
+        if title:
+            line += f" {title}"
+        text = self.cmd.get("1.0", "end").rstrip("\n")
+        if text:
+            self.cmd.delete("1.0", "end")
+            self.cmd.insert("1.0", text + "\n")
+        self.cmd.insert("end", line)
+        self.cmd.see("end")
+        for e in (self.e_start, self.e_end):       # 제목은 그대로 둔다(여러 구간에 같은 제목 쓰기 쉽게)
+            e.delete(0, "end")
+        self.e_start.focus_set()
+        self.save_state()
+        self.schedule_preview()
+
+    @staticmethod
+    def open_path(p):
+        p = Path(p)
+        if p.exists():
+            try:
+                os.startfile(str(p))
+            except Exception as e:
+                messagebox.showinfo("쇼츠 메이커", f"열지 못했습니다:\n{p}\n{e}")
+        else:
+            messagebox.showinfo("쇼츠 메이커", f"찾을 수 없습니다:\n{p}")
+
+    def open_output_folder(self, quiet=True):
+        """저장 폴더(기본 '완성') 열기 — 제작이 끝나면 저절로도 열림"""
+        folder = Path(self.v_out.get().strip() or sm.완성)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        if not folder.is_dir():
+            if not quiet:
+                messagebox.showinfo("쇼츠 메이커", f"저장 폴더를 찾을 수 없습니다:\n{folder}")
+            return False
+        self.open_path(folder)
+        return True
+
+    def set_busy(self, on, text=None):
+        self.busy = on
+        self.b_go.configure(state="disabled" if on else "normal")
+        self.b_stop.configure(state="normal" if on else "disabled")
+        if on:
+            self.pb.start(12)
+        else:
+            self.pb.stop()
+        if text:
+            self.v_status.set(text)
+        elif not on:
+            self.v_status.set("대기 중")
+
+    # ------------------------------------------------------------ 기록
+    def log(self, line):
+        self.logbox.configure(state="normal")
+        self.logbox.insert("end", line + "\n")
+        self.logbox.see("end")
+        self.logbox.configure(state="disabled")
+
+    def clear_log(self):
+        self.logbox.configure(state="normal")
+        self.logbox.delete("1.0", "end")
+        self.logbox.configure(state="disabled")
+
+    def pump(self):
+        try:
+            while True:
+                item = self.q.get_nowait()
+                if isinstance(item, tuple):
+                    kind, val = item
+                    if kind == "pv_img":
+                        self.apply_preview(*val)
+                    elif kind == "pv_err":
+                        self.pv_failed(*val)
+                    elif kind == "pv_done":
+                        self.pv_running = False
+                        if self.pv_pending:
+                            self.pv_pending = False
+                            self.schedule_preview(force=True)
+                    elif kind == "gpu":
+                        self.apply_gpu(val)
+                    elif kind == "ytstate":
+                        self.apply_yt_state(val)
+                    elif kind == "yt":
+                        self.add_yt_result(val)
+                    elif kind == "ytbusy":
+                        self.set_busy(False)
+                    elif kind == "setup":
+                        self.setup_done(val)
+                    elif kind == "edit":
+                        self.open_editor(val)
+                    elif kind == "publish_done":
+                        self.refresh_finished()
+                    elif kind == "done":
+                        self.set_busy(False)
+                        self.refresh_finished()
+                        if val:
+                            self.v_status.set(f"완료 · {len(val)}개 저장")
+                            self.log(f"━━ 완료: {len(val)}개 저장됨")
+                            if self.v_open_done.get():
+                                self.open_output_folder()
+                                self.log(f"완성 폴더를 열었습니다: {self.v_out.get() or sm.완성}")
+                        else:
+                            self.v_status.set("끝났습니다 (저장된 파일 없음)")
+                else:
+                    self.log(item)
+        except queue.Empty:
+            pass
+        self.root.after(100, self.pump)
+
+    # ------------------------------------------------------------ 상태 저장
+    def load_state(self):
+        try:
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def save_state(self):
+        st = {
+            "video": self.v_video.get(), "top": self.v_top.get(), "bottom": self.v_bot.get(),
+            "out": self.v_out.get(),
+            "sub": self.v_sub.get(), "box": self.sub_style_key(), "title": self.v_title.get(),
+            "sub_font_file": self.fonts.get(self.v_sfont.get(), ""), "sub_size": self.v_ssize.get(),
+            "sub_color": self.v_scolor.get(), "sub_bar_color": self.v_sbar.get(), "save_srt": self.v_srt.get(),
+            "edit_subs": self.v_edit.get(),
+            "sub_gap": self.v_sgap.get(), "sub_pad": self.v_spad.get(), "reactive": self.v_react.get(),
+            "sub_highlight": self.v_shi.get(),
+            "model": self.v_model.get(), "commands": self.cmd.get("1.0", "end").rstrip("\n"),
+            "job_title": self.job_title_text(),
+            "crop_top": self.v_crop_t.get(), "crop_bottom": self.v_crop_b.get(),
+            "zoom": self.v_zoom.get(), "hpan": self.v_hpan.get(), "vpan": self.v_vpan.get(),
+            "title_font_file": self.fonts.get(self.v_tfont.get(), ""),
+            "title_size": self.v_tsize.get(), "title_ratio": self.v_tratio.get(), "title_y": self.v_ty.get(),
+            "title_color": self.v_tcolor.get(),
+            "mode": self.v_mode.get(), "bg_color": self.v_bgcolor.get(), "vshift": self.v_vshift.get(),
+            "bar_h": self.v_barh.get(), "accel": self.v_accel.get(), "encoder": self.v_encoder.get(),
+            "auto_preview": self.v_autopv.get(), "preset": self.v_preset.get(),
+            "open_done": self.v_open_done.get(),
+            "yt_auto": self.v_yt.get(), "yt_privacy": privacy_key(self.v_privacy.get()),
+            "yt_shorts_tag": self.v_hashtag.get(), "yt_tags": self.v_tags.get(),
+            "yt_desc": (self.txt_desc.get("1.0", "end").strip()
+                        if hasattr(self, "txt_desc") else self.yt_desc),
+            "overlay": self.overlay,
+            "split": round(float(getattr(self, "split_ratio", 0.57)), 4),
+        }
+        try:
+            STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def on_close(self):
+        if self.busy and not messagebox.askyesno("쇼츠 메이커", "제작 중입니다. 그래도 닫을까요?"):
+            return
+        self.save_state()
+        self.watch_flag.set()
+        self.root.destroy()
+
+
+def main():
+    dpi_aware()
+    sm.ensure_dirs()
+    sm.ensure_default_presets()
+    cfg = lic.load_config()
+    root = tk.Tk()
+    # mode 가 licensed 일 때만 정품 인증 창을 띄운다.
+    #   free_sponsor(무료 배포) 모드에서는 바로 열리고 상단에 [☕ 제작자 후원하기] 버튼만 보인다.
+    if lic.requires_activation(cfg):
+        if not lic_ui.ensure_licensed(root, cfg):
+            return
+    app = App(root)
+    app.lic_cfg = cfg
+    app.refresh_license_badge()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

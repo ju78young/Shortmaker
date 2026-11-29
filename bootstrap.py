@@ -1,0 +1,247 @@
+# -*- coding: utf-8 -*-
+r"""
+처음 실행할 때 필요한 구성요소를 점검하고 자동으로 받아 설치합니다.
+  - ffmpeg / ffprobe   : 프로그램 폴더의 ffmpeg\ 에 내려받음 (약 100MB)
+  - 음성 인식 라이브러리 : pip 로 faster-whisper 설치 (약 300MB)
+  - 음성 인식 모델      : 고른 모델을 미리 내려받음 (small 약 0.5GB, large-v3-turbo 약 1.6GB)
+
+v2 — GPU 가속
+  - NVIDIA GPU 가 있는데 CUDA 라이브러리(cuBLAS·cuDNN)가 없으면 CPU 로 돌아갑니다.
+    그때는 nvidia-cublas-cu12 / nvidia-cudnn-cu12 를 pip 로 받아 GPU 음성 인식을 켤 수 있습니다.
+    (선택 사항이라 저절로 묻지 않고, 창의 [GPU 라이브러리] 버튼으로 직접 받습니다)
+
+유튜브 자동 업로드
+  - google-api-python-client · google-auth-oauthlib · google-auth-httplib2 를 함께 설치합니다(약 30MB).
+    이미 있는 PC 에서는 다시 받지 않습니다(실행.bat/창을 열면 빠진 것만 확인·설치).
+"""
+
+import importlib
+import os
+import shutil
+import site
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import shorts_maker as sm
+
+FROZEN = bool(getattr(sys, "frozen", False))   # .exe(실행파일) 판인지
+FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+FFMPEG_DIR = sm.BASE / "ffmpeg"
+NAMES = {"ffmpeg": "ffmpeg (영상 처리, 약 100MB)",
+         "whisper": "음성 인식 라이브러리 (약 300MB)",
+         "model": "음성 인식 모델",
+         "youtube": "유튜브 업로드 라이브러리 (약 30MB)",
+         "gpu": "GPU 음성 인식 라이브러리 (cuBLAS·cuDNN, 약 800MB)"}
+MODEL_SIZE = {"small": "약 0.5GB", "medium": "약 1.5GB", "large-v3-turbo": "약 1.6GB", "large-v3": "약 3GB"}
+GPU_PKGS = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]
+# 유튜브 자동 업로드에 쓰는 구글 라이브러리 (이미 있으면 다시 받지 않음)
+YOUTUBE_PKGS = ["google-api-python-client", "google-auth-oauthlib", "google-auth-httplib2"]
+
+
+def has_whisper():
+    importlib.invalidate_caches()
+    try:
+        import faster_whisper  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def model_cached(name):
+    if not has_whisper():
+        return False
+    try:
+        from faster_whisper.utils import download_model
+        download_model(name, local_files_only=True)
+        return True
+    except Exception:
+        return False
+
+
+def missing(model):
+    """반드시 있어야 하는 것"""
+    items = []
+    if not (sm.find_tool("ffmpeg") and sm.find_tool("ffprobe")):
+        items.append("ffmpeg")
+    if not has_whisper():
+        items.append("whisper")
+    if not model_cached(model):
+        items.append("model")
+    if not has_youtube():
+        items.append("youtube")
+    return items
+
+
+def has_youtube():
+    """유튜브 업로드에 쓰는 구글 라이브러리가 있는지 (없어도 쇼츠 제작은 됩니다)"""
+    try:
+        import youtube_uploader as yu
+        return yu.is_installed()
+    except Exception:
+        return False
+
+
+def cuda_libs_ok():
+    """pip 로 받은 NVIDIA CUDA 라이브러리(cuBLAS·cuDNN)가 있는지"""
+    if os.name != "nt":
+        return True
+    roots = []
+    try:
+        roots += site.getsitepackages()
+    except Exception:
+        pass
+    try:
+        roots.append(site.getusersitepackages())
+    except Exception:
+        pass
+    roots.append(str(Path(sys.prefix) / "Lib" / "site-packages"))
+    for root in roots:
+        nv = Path(root) / "nvidia"
+        if (nv / "cublas" / "bin").is_dir() and (nv / "cudnn" / "bin").is_dir():
+            return True
+    return False
+
+
+def optional_items():
+    """있으면 더 좋은 것 — NVIDIA GPU 는 있는데 CUDA 라이브러리가 없을 때만"""
+    items = []
+    if os.name == "nt" and not cuda_libs_ok():
+        try:
+            if sm.gpu_names():
+                items.append("gpu")
+        except Exception:
+            pass
+    return items
+
+
+def describe(items, model):
+    out = []
+    for i in items:
+        s = NAMES[i]
+        if i == "model":
+            s += f" — {model} ({MODEL_SIZE.get(model, '')})"
+        out.append("  • " + s)
+    return "\n".join(out)
+
+
+def gpu_note():
+    """GPU 상태를 사람이 읽는 한 줄로"""
+    try:
+        st = sm.gpu_status(sm.find_tool("ffmpeg"), sm.load_settings())
+    except Exception as e:
+        return f"GPU 상태를 확인하지 못했습니다: {e}"
+    return st["summary"] + "\n" + st["note"]
+
+
+# ---------------------------------------------------------------- 설치 단계
+def install_ffmpeg(log):
+    log(f"ffmpeg 내려받는 중... ({FFMPEG_URL})")
+    tmp = Path(tempfile.mkdtemp(prefix="ffmpeg_dl_"))
+    try:
+        zpath = tmp / "ffmpeg.zip"
+        last = [-1]
+
+        def hook(blocks, bs, total):
+            if total > 0:
+                pct = min(100, blocks * bs * 100 // total)
+                if pct // 10 != last[0]:
+                    last[0] = pct // 10
+                    log(f"  ffmpeg {pct}%  ({blocks * bs // 1048576}MB / {total // 1048576}MB)")
+        urllib.request.urlretrieve(FFMPEG_URL, zpath, hook)
+        FFMPEG_DIR.mkdir(exist_ok=True)
+        with zipfile.ZipFile(zpath) as z:
+            for info in z.infolist():
+                name = Path(info.filename).name.lower()
+                if name in ("ffmpeg.exe", "ffprobe.exe") and "/bin/" in info.filename.replace("\\", "/"):
+                    with z.open(info) as src, open(FFMPEG_DIR / name, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+        if not (FFMPEG_DIR / "ffmpeg.exe").exists():
+            raise RuntimeError("받은 파일 안에서 ffmpeg.exe 를 찾지 못했습니다.")
+        log("  ffmpeg 설치 완료")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def python_console_exe():
+    """pythonw.exe 로 실행 중이어도 pip 은 python.exe 로 돌림"""
+    exe = Path(sys.executable)
+    cand = exe.with_name("python.exe")
+    return str(cand if cand.exists() else exe)
+
+
+def _pip(args, log, collect=("Collecting", "Successfully", "ERROR", "Downloading")):
+    if FROZEN:
+        # 실행파일(.exe) 판에는 파이썬 패키지 설치기를 함께 넣지 않습니다.
+        # (설치가 필요한 구성요소는 빌드할 때 미리 넣어 둡니다 — build_exe.bat 참고)
+        raise RuntimeError("실행파일(.exe) 판에서는 추가 설치를 할 수 없습니다. "
+                           "설치 파일이 빠졌다면 판매자에게 최신 판을 요청하세요.")
+    cmd = [python_console_exe(), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", *args]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         creationflags=sm.NOWIN, text=True, encoding="utf-8", errors="replace")
+    for line in p.stdout:
+        line = line.strip()
+        if line.startswith(collect):
+            log("  " + line[:150])
+    return p.wait()
+
+
+def install_whisper(log):
+    log("음성 인식 라이브러리 설치 중... (몇 분 걸릴 수 있어요)")
+    if _pip(["faster-whisper", "numpy"], log) != 0 or not has_whisper():
+        raise RuntimeError("음성 인식 라이브러리 설치에 실패했습니다. 인터넷 연결을 확인하세요.")
+    log("  음성 인식 라이브러리 설치 완료")
+
+
+def install_gpu_libs(log):
+    """CUDA 라이브러리(cuBLAS·cuDNN)를 pip 로 받아 GPU 음성 인식을 켬"""
+    log("GPU 음성 인식 라이브러리 설치 중... (약 800MB, 몇 분 걸립니다)")
+    if _pip(GPU_PKGS, log) != 0:
+        raise RuntimeError("GPU 라이브러리 설치에 실패했습니다. NVIDIA 드라이버와 인터넷 연결을 확인하세요.")
+    sm.reset_gpu_cache()
+    sm.prepare_cuda_path()
+    log("  GPU 라이브러리 설치 완료")
+    try:
+        log("  확인: " + sm.gpu_status(sm.find_tool("ffmpeg"), sm.load_settings())["summary"])
+    except Exception:
+        pass
+
+
+def install_youtube(log):
+    """유튜브 업로드 라이브러리 설치 (이미 있으면 부르지 않음 — 빠뜨린 패키지만 채움)"""
+    log("유튜브 업로드 라이브러리 설치 중... (약 30MB)")
+    if _pip(YOUTUBE_PKGS, log) != 0 or not has_youtube():
+        raise RuntimeError("유튜브 업로드 라이브러리 설치에 실패했습니다. 인터넷 연결을 확인하세요.")
+    log("  유튜브 업로드 라이브러리 설치 완료")
+
+
+def install_model(name, log):
+    log(f"음성 인식 모델 '{name}' 내려받는 중... ({MODEL_SIZE.get(name, '')}, 인터넷 속도에 따라 수 분)")
+    from faster_whisper.utils import download_model
+    path = download_model(name)
+    log(f"  모델 준비 완료: {path}")
+
+
+def run(items, model, log):
+    """items 순서대로 설치. 실패한 항목 이름 목록을 돌려줌"""
+    failed = []
+    steps = [("ffmpeg", lambda: install_ffmpeg(log)),
+             ("whisper", lambda: install_whisper(log)),
+             ("youtube", lambda: install_youtube(log)),
+             ("gpu", lambda: install_gpu_libs(log)),
+             ("model", lambda: install_model(model, log))]
+    for key, fn in steps:
+        if key not in items:
+            continue
+        if key == "model" and not has_whisper():
+            failed.append(key)
+            continue
+        try:
+            fn()
+        except Exception as e:
+            log(f"✖ {NAMES[key]} 설치 실패: {e}")
+            failed.append(key)
+    return failed

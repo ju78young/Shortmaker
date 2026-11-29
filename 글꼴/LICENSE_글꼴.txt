@@ -1,0 +1,83 @@
+글꼴 저작권 표시 (쇼츠 메이커 v2 · 판매용 패키지)
+==================================================
+
+이 폴더의 모든 글꼴은 SIL Open Font License 1.1 로 배포되며, 그 전문은 같은 폴더의
+OFL-1.1.txt 에 있습니다. OFL 1.1 은 글꼴을 다른 소프트웨어와 함께 묶어(번들) 배포하는
+것을 허락합니다. 다만 글꼴 파일만 따로 떼어 파는 것은 허락하지 않습니다.
+
+아래는 글꼴마다의 저작권 표시입니다. (각 글꼴 파일 안의 저작권·라이선스 기록과 같습니다)
+
+1) BMJUA_ttf.ttf  —  BM JUA (배달의민족 주아)
+   Copyright (c) 2014 WOOWA BROTHERS Corporation(www.woowahan.com)
+   with Reserved Font Name "BM JUA".
+   This Font Software is licensed under the SIL Open Font License, Version 1.1.
+   배포처: https://www.woowahan.com/fonts
+   ※ 우아한형제들 라이선스 안내: "배달의민족 폰트는 … 자유롭게 수정하고 재배포하실 수
+     있습니다. 단, 글꼴 자체를 유료로 판매하는 것은 금지하며, 배달의민족 폰트는 본
+     저작권 안내와 라이선스 전문을 포함해서 다른 소프트웨어와 번들하거나 재배포 또는
+     판매가 가능합니다."
+   ※ 예약 글꼴 이름(Reserved Font Name) "BM JUA" — 파일을 고쳐 배포할 때는 이 이름을
+     쓸 수 없습니다. 이 프로그램은 글꼴 파일을 고치지 않고 그대로 넣었습니다.
+
+2) IBM플렉스산스KR_볼드.ttf  —  IBM Plex Sans KR Bold
+   Copyright 2018 IBM Corp. All rights reserved.
+   Licensed under the SIL Open Font License, Version 1.1.
+   배포처: https://github.com/IBM/plex
+
+3) SUIT_엑스트라볼드.ttf  —  SUIT ExtraBold
+   Copyright © 2022 Sun.
+   Licensed under the SIL Open Font License, Version 1.1.
+   배포처: https://github.com/sun-typeface/SUIT
+   (한글 글리프: Sandoll Communications · Source Han Sans)
+
+4) 개구_볼드.ttf  —  Gaegu Bold
+   Copyright 2018 The Gaegu Project Authors.
+   Licensed under the SIL Open Font License, Version 1.1.
+   배포처: https://fonts.google.com/specimen/Gaegu
+
+5) 검은고딕_BlackHanSans.ttf  —  Black Han Sans
+   Copyright 2015 The Black Han Sans Project Authors
+   (https://github.com/zesstype/Black-Han-Sans).
+   Licensed under the SIL Open Font License, Version 1.1.
+
+6) 구기_Gugi.ttf  —  Gugi
+   Copyright (c) 2017 by TAE System & Typefaces Co. All rights reserved.
+   Licensed under the SIL Open Font License, Version 1.1.
+   배포처: https://fonts.google.com/specimen/Gugi
+
+7) 나눔고딕_엑스트라볼드.ttf  —  NanumGothic ExtraBold
+   Copyright © 2011 NHN Corporation. All rights reserved.
+   Font designed by Sandoll Communications Inc.
+   Licensed under the SIL Open Font License, Version 1.1.
+   배포처: https://help.naver.com/service/30016/contents/18088 (네이버 한글한글아름답게)
+
+8) 도현_DoHyeon.ttf  —  Do Hyeon (도현)
+   Copyright 2018 The Do Hyeon Project Authors.
+   Licensed under the SIL Open Font License, Version 1.1.
+   배포처: https://fonts.google.com/specimen/Do+Hyeon
+   (원 디자인: ㈜우아한형제들 — OFL 1.1 배포본)
+
+9) 동글_볼드.ttf  —  Dongle Bold
+   Copyright 2021 The Dongle Project Authors (https://github.com/yangheeryu/Dongle).
+   Licensed under the SIL Open Font License, Version 1.1.
+
+10) 베이글팻원_BagelFatOne.ttf  —  Bagel Fat One
+    Copyright 2022 The Bagel Fat Project Authors
+    (https://github.com/JAMO-TYPEFACE/BagelFat).
+    Licensed under the SIL Open Font License, Version 1.1.
+
+11) 프리텐다드_엑스트라볼드.otf  —  Pretendard ExtraBold
+    Copyright © 2023 Kil Hyung-jin.
+    Licensed under the SIL Open Font License, Version 1.1.
+    배포처: https://github.com/orioncactus/pretendard
+    (바탕 글리프: Inter by Rasmus Andersson · 한글: Noto Sans CJK / Source Han Sans)
+
+----------------------------------------------------------
+이 프로그램에 넣지 않은 글꼴 (원작자 페이지에서 직접 받으세요)
+  · 지마켓 산스 (Gmarket Sans)  https://corp.gmarket.com/fonts/
+    원작자 라이선스는 재배포를 허락하지만, 이 패키지에 들어 있던 파일은 woff 를 ttf 로
+    변환한 것으로 저작권·라이선스 기록이 지워져 있어 그대로 배포하지 않았습니다.
+  · 마포꽃섬 (Mapo Flower Island)  https://www.mapo.go.kr/site/main/content/font
+    파일에 저작권·라이선스 표시가 없고 재배포 조건이 확인되지 않아 넣지 않았습니다.
+  받은 파일을 이 폴더에 넣으면 프로그램의 글꼴 목록에 바로 나옵니다.
+----------------------------------------------------------

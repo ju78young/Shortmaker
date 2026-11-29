@@ -1,0 +1,58 @@
+# ---- 파이썬 ----
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.venv/
+venv/
+
+# ---- 빌드 결과물 ----
+build/
+dist/
+*.spec
+!ShortsMaker.spec
+*.exe
+*.zip
+*.7z
+
+# ---- 인증 정보 (절대 올리지 않음) ----
+.env
+.env.*
+client_secret*.json
+client_secrets*.json
+credentials*.json
+token*.json
+유튜브_인증키.json
+유튜브_토큰.json
+youtube_token*.json
+*.key
+*.pem
+*.p12
+
+# ---- 실행 중 생기는 것 ----
+ffmpeg/
+*.log
+
+# ---- 입력·출력 미디어 (프로그램 폴더의 빈 폴더만 유지) ----
+입력/*
+!입력/.gitkeep
+완성/*
+!완성/.gitkeep
+처리완료/*
+!처리완료/.gitkeep
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.mp3
+*.wav
+*.m4a
+*.srt
+*.ass
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+desktop.ini
