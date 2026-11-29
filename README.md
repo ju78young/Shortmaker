@@ -38,6 +38,32 @@
 > pip install -r requirements.txt
 > ```
 
+## 설치형(.exe) — 파이썬 설치 없이 바로 쓰기
+
+파이썬이 없는 PC 에 나눠 줄 때는 **설치 파일**을 주는 것이 가장 간단합니다.
+
+1. [최신 릴리즈](https://github.com/ju78young/Shortmaker/releases/latest) 에서 **`Shortmaker-Setup-v1.0.1.exe`** 를 내려받습니다.
+2. 더블클릭 → [동의함] → [설치] (관리자 권한은 필요 없습니다).
+3. 바탕화면의 **[쇼츠 메이커]** 아이콘을 누르면 바로 열립니다.
+
+- 설치 위치: `%LOCALAPPDATA%\Shortmaker` (내 계정 전용 폴더)
+- 파이썬 3.12(창 프로그램용 tkinter 포함)를 함께 설치하므로 파이썬이 없어도 실행됩니다.
+- 바탕화면·시작 메뉴 바로가기와 제거 프로그램이 함께 설치됩니다.
+- 처음 실행할 때 ffmpeg(약 100MB)·음성 인식 라이브러리(약 300MB)·말자막 모델(0.5~1.6GB)을
+  프로그램이 [처음 실행 준비] 창으로 안내하며 받습니다. 한 번만 받으면 됩니다.
+- 제거해도 `입력`·`완성`·`처리완료` 폴더의 작업물과 `설정.ini` 는 지우지 않습니다.
+
+### 설치 파일을 직접 빌드하려면
+
+```
+python build_installer.py            # dist\Shortmaker-Setup-v1.0.1.exe (윈도우)
+python3 build_installer.py           # 리눅스·맥에서도 같게 (NSIS 3.11 필요)
+python3 build_installer.py --verify  # 만든 설치 파일 안을 다시 열어 확인
+```
+
+윈도우용 파이썬 3.12(tkinter·tcl/tk·pip 포함)를 내려받아 넣고, Pillow 를 미리 설치한 뒤
+NSIS 로 묶습니다. 음성 인식처럼 큰 구성요소는 넣지 않고 첫 실행 때 받습니다(크기·안정성).
+
 ## `.exe` 로 직접 만들기
 
 파이썬이 없는 PC에 나눠 줄 때는 실행 파일로 묶어서 줍니다.
@@ -66,6 +92,7 @@ license_ui.py       인증 창·후원 창·글꼴 안내 창
 build_exe.bat       PyInstaller 로 .exe 만들기
 ShortsMaker.spec    빌드 설정
 build_check.py      배포 폴더 점검
+build_installer.py  설치형(Setup.exe) 빌드 — 내장 파이썬 + NSIS
 아이콘.ico/.png     실행파일 아이콘
 후원_QR.png         카카오페이 송금 QR
 
