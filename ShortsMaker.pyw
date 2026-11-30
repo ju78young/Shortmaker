@@ -806,7 +806,7 @@ class App:
                 if not isinstance(h, int) or h <= 1:
                     h = max(560, self.pv_h + 260)
                 # 3단 — 진행 기록(LOG_MIN_H)과 미리보기 카드 머리·요약·버튼 자리를 빼고 남는 높이
-                return max(140, w - 54), max(150, h - LOG_MIN_H - 138)
+                return max(140, w - 54), max(150, h - LOG_MIN_H - 146)
             w, h = self.rcanvas.winfo_width(), self.rcanvas.winfo_height()
         except Exception:
             w = h = 0
@@ -814,7 +814,7 @@ class App:
             w = max(420, self.pv_w + 60)
         if not isinstance(h, int) or h <= 1:
             h = max(560, self.pv_h + 230)
-        return max(140, w - 54), max(150, h - 152)
+        return max(140, w - 54), max(150, h - 170)
 
     def _fit_preview_size(self):
         """9:16 을 지키면서 그 칸에 가장 크게 들어가는 크기"""
@@ -939,7 +939,8 @@ class App:
         # 레이아웃 2단 / 3단 — 3단은 32인치처럼 넓은 화면에서 미리보기·진행 기록을 오른쪽에 고정
         lay = tk.Frame(row2, bg=CARD)
         lay.pack(side="left")
-        tk.Label(lay, text="레이아웃", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left", padx=(0, 6))
+        self.l_lay = tk.Label(lay, text="레이아웃", bg=CARD, fg=TEXT, font=F_BOLD)
+        self.l_lay.pack(side="left", padx=(0, 6))
         self.rb_layout = {}
         for val, text in (("2", "2단"), ("3", "3단")):
             rb = tk.Radiobutton(lay, text=text, variable=self.v_layout, value=val,
@@ -955,8 +956,9 @@ class App:
     def _on_topbar_configure(self, e):
         """창이 좁아지면 제작자·인증 배지와 상세 상태를 잠시 감춰 자리를 비켜 준다"""
         w = getattr(e, "width", 0)
-        compact = w < 1180          # 제작자·인증 배지 감춤
-        tight = w < 1040            # 상세 상태·후원 버튼도 감춤
+        compact = w < 1400          # 제작자·인증 배지 감춤
+        tight = w < 1240            # 상세 상태·후원 버튼도 감춤
+        ultra = w < 1080            # '레이아웃' 글자도 감춤 (2단/3단 단추만 남김)
         if getattr(self, "_tb_compact", None) != compact:
             self._tb_compact = compact
             for wdg in (getattr(self, "l_credit", None), getattr(self, "l_license", None)):
@@ -982,6 +984,15 @@ class App:
                         wdg.pack(side=side, padx=pad)
                 except Exception:
                     pass
+        if getattr(self, "_tb_ultra", None) != ultra:
+            self._tb_ultra = ultra
+            try:
+                if ultra:
+                    self.l_lay.pack_forget()
+                else:
+                    self.l_lay.pack(side="left", padx=(0, 6), before=self.rb_layout["2"])
+            except Exception:
+                pass
 
     # ------------------------------------------------------------ 레이아웃 2단 / 3단
     def set_layout(self, mode):
@@ -1000,9 +1011,9 @@ class App:
             try:                       # 좁은 창이면 3단이 들어가게 한 번 넓혀 준다
                 sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
                 if self.root.winfo_width() < 1500:
-                    w = min(max(1500, sw - 40), 2400)
-                    h = min(max(880, sh - 60), 1400)
-                    self.root.geometry(f"{w}x{h}")
+                    w = min(max(1500, sw - 40), 2400, sw)
+                    h = min(max(880, sh - 60), 1400, sh)
+                    self.root.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
             except Exception:
                 pass
         else:
