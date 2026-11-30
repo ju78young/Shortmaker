@@ -25,6 +25,7 @@ v2에서 더해진 것
 """
 
 import configparser
+import importlib
 import json
 import math
 import re
@@ -35,6 +36,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 # .exe(PyInstaller)로 묶었을 때는 __file__ 이 임시 폴더를 가리키므로
 # 실행 파일이 있는 폴더를 프로그램 폴더로 씁니다.
@@ -799,6 +801,307 @@ def find_tool(name):
         if c.exists():
             return str(c)
     return None
+
+
+# ---------------------------------------------------------------- 유튜브 링크 → 파일
+YOUTUBE_DIRNAME = "유튜브"          # '입력/유튜브' 폴더에 받습니다
+YOUTUBE_MAX_HEIGHT = 1080         # 쇼츠로 쓰기 좋은 1080p 이하
+YOUTUBE_MAX_NAME = 70             # 파일 이름 뼈대 길이
+# 유튜브가 '로봇이 아님을 확인'하라고 할 때 — 브라우저 로그인 정보로 다시 시도한다
+BOT_CHECK_HINTS = ("sign in to confirm", "not a bot", "confirm you’re not a bot",
+                   "confirm you're not a bot", "cookies for the authentication")
+YT_HOSTS = ("youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be",
+            "youtube-nocookie.com", "www.youtube-nocookie.com")
+_BAD_FILE_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_WIN_RESERVED = ({"con", "prn", "aux", "nul"}
+                 | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)})
+
+
+def ytdlp_available():
+    """유튜브 다운로드 도구(yt-dlp 파이썬 패키지)가 깔려 있는지"""
+    importlib.invalidate_caches()
+    try:
+        import yt_dlp  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def ytdlp_version():
+    try:
+        import yt_dlp
+        return str(getattr(getattr(yt_dlp, "version", None), "__version__", "") or "")
+    except Exception:
+        return ""
+
+
+def normalize_youtube_url(url):
+    """'youtu.be/xxx' 처럼 http 를 빼고 붙여넣어도 받아들이게"""
+    u = str(url or "").strip()
+    if u and not re.match(r"^[a-z][a-z0-9+.-]*://", u, re.I):
+        u = "https://" + u
+    return u
+
+
+def youtube_url_ok(url):
+    """유튜브 주소인지 (일반 영상·쇼츠·live·youtu.be 모두)"""
+    u = normalize_youtube_url(url)
+    if not u or any(c.isspace() for c in u):
+        return False
+    try:
+        host = urlparse(u).netloc.lower().split(":")[0]
+    except Exception:
+        return False
+    if host.startswith("www.") and host not in YT_HOSTS:
+        host = host[4:]
+    return host in YT_HOSTS
+
+
+def youtube_video_id(url):
+    """주소에서 영상 id 만 (watch?v=ID · youtu.be/ID · /shorts/ID · /live/ID · /embed/ID)"""
+    u = normalize_youtube_url(url)
+    try:
+        parts = urlparse(u)
+    except Exception:
+        return ""
+    host = parts.netloc.lower().split(":")[0]
+    if host.startswith("www."):
+        host = host[4:]
+    if host == "youtu.be":
+        return parts.path.strip("/").split("/")[0]
+    q = parse_qs(parts.query)
+    if q.get("v"):
+        return str(q["v"][0])
+    bits = [b for b in parts.path.split("/") if b]
+    if len(bits) >= 2 and bits[0] in ("shorts", "live", "embed", "v"):
+        return bits[1]
+    return ""
+
+
+def safe_file_stem(name, maxlen=YOUTUBE_MAX_NAME):
+    """윈도우에서 못 쓰는 글자를 _ 로 바꾸고 길이를 줄인 파일 이름 뼈대"""
+    s = _BAD_FILE_CHARS.sub("_", str(name or ""))
+    s = re.sub(r"\s+", " ", s).strip(" .")
+    s = s[:maxlen].strip(" .")
+    if not s:
+        s = "youtube"
+    if s.lower().split(".")[0] in _WIN_RESERVED:
+        s = "_" + s
+    return s
+
+
+def download_dir(base=None):
+    """유튜브에서 받은 영상을 두는 폴더 (기본 '입력/유튜브')"""
+    root = Path(base) if base else 입력
+    d = root / YOUTUBE_DIRNAME
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+class _SilentLogger:
+    """yt-dlp 가 콘솔에 쓰지 않게 — 마지막 경고만 남겨 오류 안내에 쓴다"""
+
+    def __init__(self):
+        self.last = ""
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        self.last = str(msg)
+
+    def error(self, msg):
+        self.last = str(msg)
+
+
+def human_size(n):
+    """바이트 → '12.3MB'"""
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "?"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024.0
+    return "?"
+
+
+def youtube_download_opts(out_dir, ffmpeg=None, max_height=YOUTUBE_MAX_HEIGHT, progress_hook=None,
+                          cookies_from=None):
+    """yt-dlp 에 넘길 설정 — 테스트에서도 그대로 확인할 수 있게 따로 둔다"""
+    out = Path(out_dir)
+    opts = {
+        # mp4(H.264)+m4a 를 먼저, 없으면 mp4 한 파일, 그다음은 아무 형식
+        "format": (f"bv*[ext=mp4][height<={max_height}]+ba[ext=m4a]/"
+                   f"b[ext=mp4][height<={max_height}]/"
+                   f"bv*[height<={max_height}]+ba/b[height<={max_height}]/"
+                   f"bv*+ba/b"),
+        "outtmpl": str(out / f"%(title).{YOUTUBE_MAX_NAME}s [%(id)s].%(ext)s"),
+        "merge_output_format": "mp4",
+        "windowsfilenames": True,          # 윈도우에서 못 쓰는 글자 · 예약 이름을 알아서 피함
+        "noplaylist": True,                # 재생목록 주소여도 이 영상 하나만
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "concurrent_fragment_downloads": 4,
+        "retries": 3,
+        "socket_timeout": 30,
+        "progress_hooks": [progress_hook] if progress_hook else [],
+    }
+    if ffmpeg:
+        p = Path(ffmpeg)
+        opts["ffmpeg_location"] = str(p.parent if p.is_file() else p)
+    if cookies_from:
+        opts["cookiesfrombrowser"] = (str(cookies_from),)
+    return opts
+
+
+def _downloaded_path(ydl, info):
+    """yt-dlp 가 실제로 만든 파일 경로 (병합이 끝난 mp4)"""
+    info = info if isinstance(info, dict) else {}
+    cands = []
+    for item in info.get("requested_downloads") or []:
+        if isinstance(item, dict) and item.get("filepath"):
+            cands.append(str(item["filepath"]))
+    for key in ("filepath", "_filename"):
+        if info.get(key):
+            cands.append(str(info[key]))
+    if not cands:
+        try:
+            cands.append(str(ydl.prepare_filename(info)))
+        except Exception:
+            pass
+    found = [Path(c) for c in cands if Path(c).is_file()]
+    ordered = []
+    for p in found:                        # 병합이 끝난 mp4 를 먼저
+        if p.suffix.lower() == ".mp4":
+            ordered.insert(0, p)
+            continue
+        sib = p.with_suffix(".mp4")
+        if sib.is_file():
+            ordered.insert(0, sib)
+        ordered.append(p)
+    if ordered:
+        return str(ordered[0])
+    for c in cands:                        # 병합하며 확장자가 바뀐 경우
+        p = Path(c)
+        for ext in (".mp4", ".mkv", ".webm"):
+            q = p.with_suffix(ext)
+            if q.is_file():
+                return str(q)
+    return ""
+
+
+def download_youtube(url, out_dir=None, ffmpeg=None, max_height=YOUTUBE_MAX_HEIGHT,
+                     progress=None, ydl_factory=None, logger=None):
+    """유튜브 주소 → mp4(1080p 이하)로 내려받기.
+
+    돌려주는 값: {'ok': bool, 'path': 실제 파일, 'title': 영상 제목,
+                  'id': 영상 id, 'error': 실패 이유}
+    progress(dict) 로 진행을 알린다 —
+      {'status': 'downloading' | 'processing' | 'done' | 'error',
+       'percent': 0~100, 'done': 받은 바이트, 'total': 전체 바이트,
+       'speed': 초당 바이트, 'eta': 남은 초, 'msg': 안내, 'title': 제목}
+    ydl_factory 는 테스트에서 가짜 다운로더를 넣기 위한 자리(기본 yt_dlp.YoutubeDL).
+    """
+    def send(**kw):
+        if not progress:
+            return
+        try:
+            progress(kw)
+        except Exception:
+            pass
+
+    raw = str(url or "").strip()
+    if not youtube_url_ok(raw):
+        res = {"ok": False, "path": "", "title": "", "id": "",
+               "error": "유튜브 주소가 아닙니다. (예: https://youtu.be/abcd1234)"}
+        send(status="error", msg=res["error"])
+        return res
+    target = normalize_youtube_url(raw)
+    out = Path(out_dir) if out_dir else download_dir()
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        res = {"ok": False, "path": "", "title": "", "id": "",
+               "error": f"저장 폴더를 만들지 못했습니다: {e}"}
+        send(status="error", msg=res["error"])
+        return res
+    slog = logger or _SilentLogger()
+
+    def hook(d):
+        st = d.get("status")
+        if st == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            done = d.get("downloaded_bytes") or 0
+            pct = int(done * 100 / total) if total else 0
+            send(status="downloading", percent=max(0, min(99, pct)), done=done, total=total,
+                 speed=d.get("speed") or 0, eta=d.get("eta"))
+        elif st == "finished":
+            send(status="processing", percent=100,
+                 done=d.get("total_bytes") or 0, total=d.get("total_bytes") or 0,
+                 msg="받기 끝 — mp4 로 마무리하는 중")
+
+    if ydl_factory is None:
+        if not ytdlp_available():
+            res = {"ok": False, "path": "", "title": "", "id": "",
+                   "error": "유튜브 다운로드 도구(yt-dlp)가 없습니다. [구성요소 설치]로 먼저 받아 주세요."}
+            send(status="error", msg=res["error"])
+            return res
+        import yt_dlp
+        ydl_factory = yt_dlp.YoutubeDL
+
+    def attempt(cookies_from=None, label=""):
+        """한 번 받아 보기 — (성공 dict) 또는 (실패 dict)"""
+        opts = youtube_download_opts(out, ffmpeg, max_height, hook, cookies_from)
+        opts["logger"] = slog
+        ydl = None
+        try:
+            ydl = ydl_factory(opts)
+            info = ydl.extract_info(target, download=True) or {}
+            if info.get("_type") == "playlist":
+                entries = [e for e in (info.get("entries") or []) if e]
+                info = entries[0] if entries else {}
+            title = str(info.get("title") or "")
+            vid = str(info.get("id") or "") or youtube_video_id(target)
+            path = _downloaded_path(ydl, info)
+            if not path:
+                msg = slog.last or "받은 파일을 찾지 못했습니다."
+                return {"ok": False, "path": "", "title": title, "id": vid, "error": msg}
+            send(status="done", percent=100, msg=path, title=title)
+            return {"ok": True, "path": path, "title": title, "id": vid, "error": ""}
+        except Exception as e:
+            text = str(e).strip()
+            msg = text.splitlines()[-1] if text else (slog.last or "알 수 없는 오류")
+            msg = re.sub(r"^ERROR:\s*", "", msg).strip() or (slog.last or "알 수 없는 오류")
+            return {"ok": False, "path": "", "title": "", "id": youtube_video_id(target),
+                    "error": msg[:300], "label": label}
+        finally:
+            try:
+                if ydl is not None:
+                    ydl.close()
+            except Exception:
+                pass
+
+    first = attempt()
+    if first.get("ok"):
+        return first
+    # 유튜브가 '로봇이 아님을 확인'하라고 하면 — 이 PC 브라우저에 로그인된 유튜브 정보로 한 번 더
+    if any(h in str(first.get("error", "")).lower() for h in BOT_CHECK_HINTS):
+        for browser, name in (("chrome", "크롬"), ("edge", "엣지")):
+            send(status="processing", percent=0,
+                 msg=f"유튜브가 로봇 확인을 요구합니다 — {name}에 로그인된 유튜브 정보로 다시 시도합니다")
+            log(f"유튜브 로봇 확인 → {name} 브라우저 로그인 정보로 다시 시도")
+            again = attempt(browser, name)
+            if again.get("ok"):
+                return again
+            first = again
+    send(status="error", msg=str(first.get("error") or ""))
+    return first
 
 
 # ---------------------------------------------------------------- 시간 파일

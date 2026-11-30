@@ -10,6 +10,9 @@ numpy
 # 제목·자막·이미지 합성
 Pillow>=10.0
 
+# 유튜브 링크로 영상 받기 (파일 카드의 [⬇️ 유튜브 받기])
+yt-dlp
+
 # 유튜브 자동 업로드 (쓰지 않으면 없어도 실행됩니다)
 google-api-python-client
 google-auth-oauthlib

@@ -2,12 +2,12 @@
 # -*- coding: utf-8 -*-
 """쇼츠 메이커 — 윈도우 설치형(Setup.exe) 빌드
 
-    python3 build_installer.py                # dist/Shortmaker-Setup-v1.0.2.exe
+    python3 build_installer.py                # dist/Shortmaker-Setup-v1.0.3.exe
     python3 build_installer.py --stage only   # 묶을 내용(payload)만 만들고 멈춤
     python3 build_installer.py --verify       # 만든 Setup.exe 안을 다시 열어 확인
 
 만드는 것
-    dist/Shortmaker-Setup-v1.0.2.exe
+    dist/Shortmaker-Setup-v1.0.3.exe
       → %LOCALAPPDATA%\\Shortmaker 에 설치, 바탕화면·시작 메뉴 바로가기, 제거 프로그램
       → 파이썬이 없는 PC 에서도 실행되도록 윈도우용 파이썬 3.12(tkinter 포함)를 함께 넣습니다.
 
@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -53,7 +53,8 @@ PY_URL = ("https://github.com/astral-sh/python-build-standalone/releases/downloa
           f"{PY_TAG}/cpython-{PY_VER}+{PY_TAG}-x86_64-pc-windows-msvc-install_only.tar.gz")
 
 # 미리 넣어 둘 윈도우 휠 (바로 화면이 떠야 하므로)
-PREINSTALL = ["Pillow>=10.0"]
+#   yt-dlp — 유튜브 링크로 영상을 받는 도구 (설치형은 pip 로 못 받으므로 미리 넣는다)
+PREINSTALL = ["Pillow>=10.0", "yt-dlp"]
 
 # 설치 파일에 넣을 프로그램 파일·폴더 (build_check.py 의 배포 목록과 같게)
 APP_FILES = [

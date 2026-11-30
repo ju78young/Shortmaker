@@ -6,7 +6,7 @@
 
   · 글꼴·프리셋·배경·설정·license_config.json·THIRD_PARTY_LICENSES.txt·후원 QR 그림은
     exe 옆(배포 폴더)에 그대로 복사합니다. (프로그램이 exe 폴더를 기준으로 읽습니다)
-  · 음성 인식(faster-whisper)·유튜브(python-client) 라이브러리는 exe 안에 함께 묶습니다.
+  · 음성 인식(faster-whisper)·유튜브 받기(yt-dlp)·유튜브 업로드(python-client) 라이브러리는 exe 안에 함께 묶습니다.
     → 구매자가 파이썬을 설치할 필요가 없습니다.
 """
 
@@ -25,7 +25,7 @@ binaries, datas, hiddenimports = [], [], []
 
 # 프로그램 안에서 늦게(필요할 때) 불러오는 라이브러리들 — 정적 분석이 놓칠 수 있어 직접 모읍니다
 for pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers", "huggingface_hub",
-            "onnxruntime", "numpy", "googleapiclient", "google_auth_oauthlib",
+            "onnxruntime", "numpy", "yt_dlp", "googleapiclient", "google_auth_oauthlib",
             "google_auth_httplib2", "httplib2"):
     try:
         d, b, h = collect_all(pkg)

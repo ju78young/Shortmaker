@@ -2,6 +2,7 @@
 r"""
 처음 실행할 때 필요한 구성요소를 점검하고 자동으로 받아 설치합니다.
   - ffmpeg / ffprobe   : 프로그램 폴더의 ffmpeg\ 에 내려받음 (약 100MB)
+  - yt-dlp             : 유튜브 주소로 영상을 받는 도구를 pip 로 설치 (약 15MB)
   - 음성 인식 라이브러리 : pip 로 faster-whisper 설치 (약 300MB)
   - 음성 인식 모델      : 고른 모델을 미리 내려받음 (small 약 0.5GB, large-v3-turbo 약 1.6GB)
 
@@ -32,12 +33,15 @@ FROZEN = bool(getattr(sys, "frozen", False))   # .exe(실행파일) 판인지
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 FFMPEG_DIR = sm.BASE / "ffmpeg"
 NAMES = {"ffmpeg": "ffmpeg (영상 처리, 약 100MB)",
+         "ytdlp": "유튜브 다운로드 도구 yt-dlp (약 15MB)",
          "whisper": "음성 인식 라이브러리 (약 300MB)",
          "model": "음성 인식 모델",
          "youtube": "유튜브 업로드 라이브러리 (약 30MB)",
          "gpu": "GPU 음성 인식 라이브러리 (cuBLAS·cuDNN, 약 800MB)"}
 MODEL_SIZE = {"small": "약 0.5GB", "medium": "약 1.5GB", "large-v3-turbo": "약 1.6GB", "large-v3": "약 3GB"}
 GPU_PKGS = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]
+# 유튜브 주소로 영상을 받는 도구 (yt-dlp — 쇼츠메이커가 직접 부른다)
+YTDLP_PKGS = ["yt-dlp"]
 # 유튜브 자동 업로드에 쓰는 구글 라이브러리 (이미 있으면 다시 받지 않음)
 YOUTUBE_PKGS = ["google-api-python-client", "google-auth-oauthlib", "google-auth-httplib2"]
 
@@ -71,6 +75,8 @@ def missing(model):
         items.append("whisper")
     if not model_cached(model):
         items.append("model")
+    if not sm.ytdlp_available():
+        items.append("ytdlp")
     if not has_youtube():
         items.append("youtube")
     return items
@@ -218,6 +224,14 @@ def install_youtube(log):
     log("  유튜브 업로드 라이브러리 설치 완료")
 
 
+def install_ytdlp(log):
+    """유튜브 주소로 영상을 받는 도구(yt-dlp) 설치 (이미 있으면 부르지 않음)"""
+    log("유튜브 다운로드 도구 설치 중... (약 15MB)")
+    if _pip(YTDLP_PKGS, log) != 0 or not sm.ytdlp_available():
+        raise RuntimeError("유튜브 다운로드 도구(yt-dlp) 설치에 실패했습니다. 인터넷 연결을 확인하세요.")
+    log(f"  유튜브 다운로드 도구 준비 완료 (yt-dlp {sm.ytdlp_version()})")
+
+
 def install_model(name, log):
     log(f"음성 인식 모델 '{name}' 내려받는 중... ({MODEL_SIZE.get(name, '')}, 인터넷 속도에 따라 수 분)")
     from faster_whisper.utils import download_model
@@ -229,6 +243,7 @@ def run(items, model, log):
     """items 순서대로 설치. 실패한 항목 이름 목록을 돌려줌"""
     failed = []
     steps = [("ffmpeg", lambda: install_ffmpeg(log)),
+             ("ytdlp", lambda: install_ytdlp(log)),
              ("whisper", lambda: install_whisper(log)),
              ("youtube", lambda: install_youtube(log)),
              ("gpu", lambda: install_gpu_libs(log)),
