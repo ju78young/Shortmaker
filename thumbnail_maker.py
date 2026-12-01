@@ -1,0 +1,718 @@
+# -*- coding: utf-8 -*-
+"""로컬 자동 썸네일 만들기 — 쇼츠 메이커 v1.1.0
+
+외부 AI API 없이, 이 PC 안에서만 썸네일을 만듭니다.
+  · 영상에서 흐릿하지 않은 장면(프레임)을 골라 뽑기 (ffmpeg + Pillow 선명도 점수)
+  · 템플릿 14종 (뉴스 속보형 · 좌우 분할형 · 다크 그라데이션 …)
+  · 제목·부제·배지 글자, 강조색, 글꼴을 바꿔 1280x720 PNG/JPG 로 저장
+  · 모델 3가지 (기본 = 누끼 rembg · 선택 = 로컬 생성 AI SDXL-Turbo · 프레임만)
+    — 모델은 [모델 설치] 로 이 PC 에 받습니다. 설치 전에도 프레임 추출·템플릿은 바로 됩니다.
+"""
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import shorts_maker as sm
+
+SIZE = (1280, 720)          # 유튜브 썸네일 권장 16:9
+
+# ---------------------------------------------------------------- 템플릿
+TEMPLATES = [
+    {"id": "news_breaking", "name": "뉴스 속보형", "desc": "빨간 속보 띠 + 아래 검은 띠에 흰 제목"},
+    {"id": "split_diag", "name": "좌우 분할형", "desc": "대각선으로 사진과 색면을 나눔"},
+    {"id": "dark_gradient", "name": "다크 그라데이션", "desc": "아래로 어두워지며 노란 제목"},
+    {"id": "neon_yellow", "name": "형광 노랑 강조", "desc": "검정 바탕 + 큰 노란 글씨"},
+    {"id": "clean_white", "name": "화이트 클린", "desc": "흰 바탕 + 사진 액자 + 검정 글씨"},
+    {"id": "neon_glow", "name": "네온 글로우", "desc": "남색 바탕 + 빛 번지는 제목"},
+    {"id": "cutout_pop", "name": "인물 누끼 팝업", "desc": "배경을 지운 인물을 흰 테두리로"},
+    {"id": "two_split", "name": "2분할 비교", "desc": "좌우를 나눠 VS 배지"},
+    {"id": "timestamp", "name": "방송 타임스탬프", "desc": "아래 흰 자막 띠 + LIVE 시각"},
+    {"id": "vlog_soft", "name": "감성 브이로그", "desc": "크림색 카드 + 부드러운 글씨"},
+    {"id": "warning_stripes", "name": "경고 스트라이프", "desc": "노랑·검정 위험 줄무늬"},
+    {"id": "badge_question", "name": "배지 + 질문형", "desc": "큰 물음표 배지 + 질문 제목"},
+    {"id": "big_number", "name": "큰 숫자형", "desc": "숫자를 크게 — 순위·개수 강조"},
+    {"id": "minimal_center", "name": "미니멀 가운데", "desc": "사진 위 가운데 제목 + 얇은 테두리"},
+]
+TEMPLATE_IDS = [t["id"] for t in TEMPLATES]
+DEFAULT_TEMPLATE = TEMPLATE_IDS[0]
+ACCENTS = ["FF2B2B", "FFD400", "00D1FF", "7C4DFF", "19C37D", "FF6B00", "FFFFFF"]
+
+# ---------------------------------------------------------------- 모델
+MODELS = [
+    {"key": "rembg", "order": 1, "name": "누끼 모델 (rembg · ONNX u2net/isnet)",
+     "size": "약 170MB", "default": True,
+     "desc": "사람·사물의 배경을 지워 썸네일에 붙입니다. 설치 전에도 프레임 추출과 템플릿 14종은 바로 됩니다.",
+     "packages": ["rembg[cli]", "onnxruntime"]},
+    {"key": "sdxl", "order": 2, "name": "로컬 이미지 생성 AI (SDXL-Turbo)",
+     "size": "약 7GB (모델 포함)", "default": False,
+     "desc": "글(prompt)로 배경 그림을 이 PC 안에서 만듭니다. NVIDIA GPU 를 권장하며, 없으면 아주 느립니다.",
+     "packages": ["diffusers", "transformers", "accelerate", "safetensors", "torch"]},
+    {"key": "none", "order": 3, "name": "기본 프레임 추출만 (추가 모델 없음)",
+     "size": "0MB", "default": False,
+     "desc": "영상에서 장면만 골라 씁니다. 설치할 것이 없습니다.",
+     "packages": []},
+]
+MODEL_KEYS = [m["key"] for m in MODELS]
+
+
+def model_by_key(key):
+    return next((m for m in MODELS if m["key"] == key), MODELS[0])
+
+
+def model_dir(base=None):
+    return Path(base or sm.BASE) / "모델"
+
+
+def model_config_path(base=None):
+    return model_dir(base) / "설정.json"
+
+
+def read_model_config(base=None):
+    p = model_config_path(base)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        key = str(data.get("모델") or "rembg")
+    except Exception:
+        key = str(sm.load_settings().get("썸네일모델") or "rembg")
+    return key if key in MODEL_KEYS else "rembg"
+
+
+def save_model_choice(key, base=None):
+    key = key if key in MODEL_KEYS else "rembg"
+    d = model_dir(base)
+    d.mkdir(parents=True, exist_ok=True)
+    p = model_config_path(base)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except Exception:
+        data = {}
+    data.update({"모델": key, "고른때": time.strftime("%Y-%m-%d %H:%M")})
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return key
+
+
+def _importable(mod):
+    import importlib.util
+    try:
+        return importlib.util.find_spec(mod) is not None
+    except Exception:
+        return False
+
+
+def model_status():
+    """{'rembg': bool, 'sdxl': bool, 'none': True, 'selected': key}"""
+    return {"rembg": _importable("rembg"), "sdxl": _importable("diffusers") and _importable("torch"),
+            "none": True, "selected": read_model_config()}
+
+
+def install_command(key):
+    """[모델 설치] 가 실행할 명령 (pip install …) — 테스트·안내에 같이 씁니다"""
+    m = model_by_key(key)
+    if not m["packages"]:
+        return []
+    return [sys.executable or "python", "-m", "pip", "install", *m["packages"]]
+
+
+def install_model(key, runner=None, progress=None, base=None):
+    """이 PC 에 모델을 받습니다. runner(명령, ...) 로 실제 실행을 바꿔 끼울 수 있습니다.
+    돌려주는 값 {'ok', 'key', 'code', 'output', 'error'}"""
+    cmd = install_command(key)
+    if not cmd:
+        return {"ok": True, "key": key, "code": 0, "output": "설치할 것이 없습니다.", "error": ""}
+    if progress:
+        progress(f"설치 명령: {' '.join(cmd)}")
+    runner = runner or subprocess.run
+    try:
+        r = runner(cmd, capture_output=True, text=True, timeout=60 * 60)
+        out = ((r.stdout or "") + (r.stderr or ""))[-4000:]
+        ok = getattr(r, "returncode", 1) == 0
+        if progress:
+            progress("설치 완료" if ok else f"설치 실패 (종료 코드 {getattr(r, 'returncode', '?')})")
+        if ok:
+            save_model_choice(key, base)
+        return {"ok": ok, "key": key, "code": getattr(r, "returncode", 1), "output": out,
+                "error": "" if ok else out[-800:]}
+    except Exception as e:
+        return {"ok": False, "key": key, "code": -1, "output": "", "error": str(e)}
+
+
+# ---------------------------------------------------------------- 프레임 추출
+def _score(im):
+    """선명도(윤곽 변화) + 밝기 적정도 — 흐린 장면·새까만 장면을 걸러 냄"""
+    from PIL import Image, ImageFilter, ImageStat
+    g = im.convert("L").resize((480, max(1, int(480 * im.height / max(1, im.width)))), Image.BILINEAR)
+    edges = g.filter(ImageFilter.FIND_EDGES)
+    sharp = ImageStat.Stat(edges).var[0]
+    mean = ImageStat.Stat(g).mean[0]
+    exposure = 1.0 - min(1.0, abs(mean - 128) / 128.0)
+    return sharp * (0.35 + 0.65 * exposure), sharp, mean
+
+
+def frame_score(path):
+    from PIL import Image
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        score, sharp, mean = _score(im)
+    return {"score": round(score, 2), "sharpness": round(sharp, 2), "brightness": round(mean, 1)}
+
+
+def extract_candidates(ffmpeg, ffprobe, video, count=9, out_dir=None, duration=None, progress=None):
+    """영상에서 후보 장면을 count 개 뽑아 선명한 순서로 돌려줍니다.
+    [{'path','time','score','sharpness','brightness'}, …]"""
+    video = Path(video)
+    out_dir = Path(out_dir or (sm.BASE / "썸네일_후보"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dur = duration or sm.video_duration(ffprobe, video) or 0
+    if not dur:
+        raise ValueError("영상 길이를 알 수 없습니다.")
+    n = max(4, min(24, int(count) * 2))
+    lo, hi = dur * 0.04, max(dur * 0.05, dur * 0.96)
+    times = [lo + (hi - lo) * i / max(1, n - 1) for i in range(n)]
+    made = []
+    for i, t in enumerate(times):
+        p = out_dir / f"frame_{i:02d}.png"
+        r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.3f}",
+                            "-i", str(video), "-frames:v", "1", str(p)],
+                           capture_output=True, creationflags=sm.NOWIN)
+        if r.returncode == 0 and p.exists():
+            info = frame_score(p)
+            info.update(path=str(p), time=round(t, 2))
+            made.append(info)
+        if progress:
+            progress(f"장면 {i + 1}/{len(times)}")
+    made.sort(key=lambda d: d["score"], reverse=True)
+    return made[:max(1, int(count))]
+
+
+def suggest_text(chunks, fallback=""):
+    """음성 인식 자막에서 제목·부제 후보를 고름 (가장 긴 줄 → 제목)"""
+    texts = [str(c[2]).strip() for c in (chunks or []) if len(c) > 2 and str(c[2]).strip()]
+    texts = [re.sub(r"\s+", " ", t) for t in texts]
+    if not texts:
+        return (fallback or "제목을 적어 주세요")[:40], ""
+    texts.sort(key=len, reverse=True)
+    title = texts[0][:40]
+    sub = texts[1][:40] if len(texts) > 1 else ""
+    return title, sub
+
+
+# ---------------------------------------------------------------- 그리기 도구
+def _font(path=None, size=80):
+    return sm._pil_font(path, size, korean=True)
+
+
+def _hex(c, fallback=(0, 0, 0)):
+    return sm._rgb(c, fallback)
+
+
+def _wrap(draw, text, font, max_w):
+    """띄어쓰기 기준 줄바꿈 (한글은 글자 단위로도)"""
+    text = str(text or "").strip()
+    if not text:
+        return []
+    lines, cur = [], ""
+    for word in re.split(r"(\s+)", text):
+        if not word:
+            continue
+        trial = cur + word
+        if draw.textlength(trial, font=font) <= max_w or not cur.strip():
+            cur = trial
+            continue
+        lines.append(cur.strip())
+        cur = word.lstrip()
+    if cur.strip():
+        lines.append(cur.strip())
+    return lines
+
+
+def _fit(draw, text, path, max_w, size, max_lines=2, min_size=22):
+    """(font, lines, size) — 폭·줄 수에 맞게 글자 크기를 줄여 가며"""
+    size = int(size)
+    while size > min_size:
+        f = _font(path, size)
+        lines = _wrap(draw, text, f, max_w)
+        if len(lines) <= max_lines:
+            return f, lines, size
+        size = int(size * 0.9)
+    f = _font(path, min_size)
+    return f, _wrap(draw, text, f, max_w)[:max_lines], min_size
+
+
+def _text_block(draw, text, path, xy, max_w, size, color, anchor_left=True, max_lines=2,
+                stroke=0, stroke_fill=(0, 0, 0), line_gap=1.12):
+    """왼쪽(또는 가운데) 기준으로 여러 줄 글자. 마지막 줄 아래 y 를 돌려줌"""
+    if not str(text or "").strip():
+        return xy[1]
+    font, lines, size = _fit(draw, text, path, max_w, size, max_lines)
+    lh = int(size * line_gap)
+    y = int(xy[1])
+    for line in lines:
+        if anchor_left:
+            draw.text((xy[0], y), line, font=font, fill=color, anchor="la",
+                      stroke_width=stroke, stroke_fill=stroke_fill)
+        else:
+            draw.text((xy[0], y), line, font=font, fill=color, anchor="ma",
+                      stroke_width=stroke, stroke_fill=stroke_fill)
+        y += lh
+    return y
+
+
+def _measure(draw, text, path, max_w, size, max_lines=2):
+    font, lines, size = _fit(draw, text, path, max_w, size, max_lines)
+    return font, lines, size, int(size * 1.12) * len(lines)
+
+
+def _cover(im, W, H):
+    return sm.cover_resize(im.convert("RGB"), W, H)
+
+
+def _gradient(size, top, bottom):
+    from PIL import Image
+    w, h = size
+    g = Image.new("RGB", (1, h))
+    for y in range(h):
+        k = y / max(1, h - 1)
+        g.putpixel((0, y), tuple(int(top[i] + (bottom[i] - top[i]) * k) for i in range(3)))
+    return g.resize((w, h), Image.BILINEAR)
+
+
+def _overlay_gradient(canvas, top_alpha, bottom_alpha, color=(0, 0, 0)):
+    from PIL import Image
+    w, h = canvas.size
+    mask = Image.new("L", (1, h))
+    for y in range(h):
+        k = y / max(1, h - 1)
+        mask.putpixel((0, y), max(0, min(255, int(top_alpha + (bottom_alpha - top_alpha) * k))))
+    mask = mask.resize((w, h))
+    layer = Image.new("RGB", (w, h), color)
+    canvas.paste(layer, (0, 0), mask)
+
+
+def _rounded(canvas, box, radius, fill, outline=None, width=1):
+    from PIL import ImageDraw
+    d = ImageDraw.Draw(canvas)
+    d.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=width)
+
+
+def _diag_stripes(canvas, height, color_a, color_b, step=48):
+    from PIL import ImageDraw
+    w = canvas.width
+    d = ImageDraw.Draw(canvas)
+    d.rectangle([0, 0, w, height], fill=color_a)
+    for x in range(-height, w + height, step * 2):
+        d.polygon([(x, height), (x + step, height), (x + step + height, 0), (x + height, 0)], fill=color_b)
+
+
+def _photo(image, cutout=None, tie="right"):
+    """사진(또는 누끼) — 없으면 색 그라데이션 바탕"""
+    from PIL import Image
+    if cutout is not None:
+        return cutout.convert("RGBA")
+    if image is None:
+        return None
+    if isinstance(image, Image.Image):
+        return image.convert("RGB")
+    with Image.open(image) as im:
+        return im.convert("RGB")
+
+
+def cutout_subject(image, base=None):
+    """rembg 로 인물·사물 배경 지우기. 모델이 없으면 None"""
+    if not _importable("rembg"):
+        return None
+    try:
+        from rembg import remove
+        from PIL import Image
+        im = image if isinstance(image, Image.Image) else Image.open(image)
+        out = remove(im.convert("RGBA"))
+        return out if isinstance(out, Image.Image) else None
+    except Exception as e:
+        sm.log(f"  누끼를 따지 못했습니다: {e}")
+        return None
+
+
+def _cutout_white_edge(cut, width=8):
+    """누끼 인물 둘레에 흰 테두리 (테두리 안쪽만 남겨 사진과 자연스럽게)"""
+    from PIL import Image, ImageFilter
+    a = cut.split()[-1]
+    grown = a.filter(ImageFilter.MaxFilter(width * 2 + 1))
+    edge = Image.new("RGBA", cut.size, (255, 255, 255, 255))
+    edge.putalpha(grown)
+    out = Image.new("RGBA", cut.size, (0, 0, 0, 0))
+    out.alpha_composite(edge)
+    out.alpha_composite(cut)
+    return out
+
+
+# ---------------------------------------------------------------- 템플릿 14종
+def _t_news(canvas, ctx):
+    from PIL import ImageDraw
+    w, h = canvas.size
+    if ctx["photo"]:
+        canvas.paste(_cover(ctx["photo"], w, h), (0, 0))
+    else:
+        canvas.paste(_gradient((w, h), (30, 40, 70), (10, 12, 20)), (0, 0))
+    _overlay_gradient(canvas, 0, 235)
+    d = ImageDraw.Draw(canvas)
+    acc = _hex(ctx["accent"], (255, 43, 43))
+    d.polygon([(0, 0), (470, 0), (400, 110), (0, 110)], fill=acc)
+    bf = _font(ctx["font"], 54)
+    d.text((40, 26), ctx["badge"] or "속보", font=bf, fill=(255, 255, 255), anchor="la")
+    d.rectangle([72, h - 268, 84, h - 58], fill=acc)
+    _text_block(d, ctx["title"], ctx["font"], (116, h - 292), w - 200, 104, (255, 255, 255),
+                stroke=6, max_lines=2)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (116, h - 74), w - 220, 40, (225, 230, 240),
+                    max_lines=1)
+
+
+def _t_split(canvas, ctx):
+    from PIL import Image, ImageDraw
+    w, h = canvas.size
+    acc = _hex(ctx["accent"], (255, 43, 43))
+    canvas.paste(Image.new("RGB", (w, h), tuple(max(0, c // 3) for c in acc)), (0, 0))
+    if ctx["photo"]:
+        photo = _cover(ctx["photo"], w, h)
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).polygon([(int(w * 0.34), 0), (w, 0), (w, h), (int(w * 0.20), h)], fill=255)
+        canvas.paste(photo, (0, 0), mask)
+    d = ImageDraw.Draw(canvas)
+    d.polygon([(int(w * 0.34), 0), (int(w * 0.36), 0), (int(w * 0.22), h), (int(w * 0.20), h)], fill=acc)
+    d.text((64, 50), (ctx["badge"] or "NEWS"), font=_font(ctx["font"], 42), fill=(255, 255, 255))
+    _text_block(d, ctx["title"], ctx["font"], (64, 190), int(w * 0.52), 112, (255, 255, 255),
+                stroke=5, max_lines=3)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (64, h - 120), int(w * 0.5), 38,
+                    (255, 255, 255), max_lines=2)
+
+
+def _t_dark(canvas, ctx):
+    from PIL import ImageDraw
+    w, h = canvas.size
+    if ctx["photo"]:
+        canvas.paste(_cover(ctx["photo"], w, h), (0, 0))
+    else:
+        canvas.paste(_gradient((w, h), (60, 30, 80), (8, 8, 12)), (0, 0))
+    _overlay_gradient(canvas, 20, 248)
+    d = ImageDraw.Draw(canvas)
+    d.rectangle([68, h - 300, 78, h - 60], fill=_hex(ctx["accent"], (255, 212, 0)))
+    _text_block(d, ctx["title"], ctx["font"], (104, h - 320), w - 190, 110,
+                _hex(ctx["accent"], (255, 212, 0)) if ctx["accent_yellow"] else (255, 255, 255),
+                stroke=6, max_lines=2)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (104, h - 92), w - 220, 40, (215, 220, 230), max_lines=1)
+
+
+def _t_neon_yellow(canvas, ctx):
+    from PIL import Image, ImageDraw
+    w, h = canvas.size
+    canvas.paste(Image.new("RGB", (w, h), (10, 10, 12)), (0, 0))
+    if ctx["photo"]:
+        pw = int(w * 0.52)
+        ph = int(h * 0.92)
+        canvas.paste(_cover(ctx["photo"], pw, ph), (w - pw, h - ph))
+        _overlay_gradient(canvas, 0, 0)
+    d = ImageDraw.Draw(canvas)
+    acc = _hex(ctx["accent"], (255, 212, 0))
+    d.rectangle([0, 0, 18, h], fill=acc)
+    d.text((70, 54), ctx["badge"] or "BEST", font=_font(ctx["font"], 44), fill=acc)
+    _text_block(d, ctx["title"], ctx["font"], (66, 160), int(w * 0.56), 150, acc,
+                stroke=9, stroke_fill=(0, 0, 0), max_lines=3)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (70, h - 116), int(w * 0.55), 40,
+                    (235, 235, 235), max_lines=2)
+
+
+def _t_clean_white(canvas, ctx):
+    from PIL import Image, ImageDraw, ImageFilter
+    w, h = canvas.size
+    canvas.paste(Image.new("RGB", (w, h), (250, 250, 248)), (0, 0))
+    if ctx["photo"]:
+        pw, ph = int(w * 0.50), int(h * 0.70)
+        photo = _cover(ctx["photo"], pw, ph)
+        shadow = Image.new("RGBA", (pw + 40, ph + 40), (0, 0, 0, 0))
+        ImageDraw.Draw(shadow).rounded_rectangle([0, 0, pw + 20, ph + 20], radius=26, fill=(0, 0, 0, 70))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(14))
+        canvas.paste(shadow, (w - pw - 34, 84), shadow)
+        canvas.paste(photo, (w - pw - 54, 64))
+    d = ImageDraw.Draw(canvas)
+    acc = _hex(ctx["accent"], (255, 43, 43))
+    d.rectangle([70, 150, 250, 164], fill=acc)
+    d.text((70, 190), ctx["badge"] or "NEW", font=_font(ctx["font"], 40), fill=acc)
+    _text_block(d, ctx["title"], ctx["font"], (68, 250), int(w * 0.44), 100, (25, 28, 33),
+                stroke=0, max_lines=3)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (70, h - 120), int(w * 0.42), 36, (95, 102, 112),
+                    max_lines=2)
+
+
+def _t_neon_glow(canvas, ctx):
+    from PIL import Image, ImageDraw, ImageFilter
+    w, h = canvas.size
+    acc = _hex(ctx["accent"], (0, 209, 255))
+    canvas.paste(_gradient((w, h), (6, 12, 34), (2, 4, 12)), (0, 0))
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse([int(w * 0.12), int(h * 0.30), int(w * 0.88), int(h * 0.86)], fill=acc + (110,))
+    glow = glow.filter(ImageFilter.GaussianBlur(70))
+    canvas.paste(glow, (0, 0), glow)
+    d = ImageDraw.Draw(canvas)
+    d.text((w // 2, 74), ctx["badge"] or "HOT", font=_font(ctx["font"], 42), fill=(255, 255, 255), anchor="ma")
+    _text_block(d, ctx["title"], ctx["font"], (w // 2, 210), int(w * 0.86), 116, (255, 255, 255),
+                anchor_left=False, stroke=0, max_lines=3)
+    if ctx["subtitle"]:
+        d.text((w // 2, h - 96), ctx["subtitle"], font=_font(ctx["font"], 38), fill=acc, anchor="ma")
+
+
+def _t_cutout(canvas, ctx):
+    from PIL import Image, ImageDraw, ImageFilter
+    w, h = canvas.size
+    acc = _hex(ctx["accent"], (255, 212, 0))
+    canvas.paste(_gradient((w, h), tuple(min(255, c + 40) for c in acc), tuple(max(0, c - 80) for c in acc)), (0, 0))
+    burst = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(burst)
+    cx, cy = int(w * 0.70), int(h * 0.55)
+    for i in range(18):
+        import math as _m
+        a1 = i * (2 * _m.pi / 18)
+        a2 = a1 + 0.09
+        r = max(w, h)
+        bd.polygon([(cx, cy), (cx + r * _m.cos(a1), cy + r * _m.sin(a1)),
+                    (cx + r * _m.cos(a2), cy + r * _m.sin(a2))], fill=(255, 255, 255, 38))
+    canvas.paste(burst, (0, 0), burst)
+    if ctx["cutout"] is not None:
+        cut = ctx["cutout"].convert("RGBA")
+        scale = min((h * 0.94) / cut.height, (w * 0.56) / cut.width)
+        cut = cut.resize((max(2, int(cut.width * scale)), max(2, int(cut.height * scale))), Image.LANCZOS)
+        cut = _cutout_white_edge(cut, max(4, int(8 * scale)))
+        canvas.paste(cut, (int(w * 0.98) - cut.width, h - cut.height), cut)
+    elif ctx["photo"]:
+        pw = int(w * 0.46)
+        canvas.paste(_cover(ctx["photo"], pw, pw), (w - pw - 70, (h - pw) // 2))
+    d = ImageDraw.Draw(canvas)
+    d.rounded_rectangle([60, 56, 60 + 210, 56 + 72], radius=16, fill=(0, 0, 0))
+    d.text((72, 66), ctx["badge"] or "인물", font=_font(ctx["font"], 44), fill=(255, 255, 255))
+    _text_block(d, ctx["title"], ctx["font"], (58, 190), int(w * 0.50), 108, (255, 255, 255),
+                stroke=8, max_lines=3)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (62, h - 118), int(w * 0.48), 38, (20, 20, 20),
+                    max_lines=2)
+
+
+def _t_two_split(canvas, ctx):
+    from PIL import Image, ImageDraw, ImageFilter
+    w, h = canvas.size
+    half = w // 2
+    if ctx["photo"]:
+        photo = _cover(ctx["photo"], w, h)
+        left = photo.crop((0, 0, half, h)).convert("L").convert("RGB")
+        tint = Image.new("RGB", (half, h), _hex(ctx["accent"], (255, 43, 43)))
+        left = Image.blend(left, tint, 0.45)
+        canvas.paste(left, (0, 0))
+        canvas.paste(photo.crop((half, 0, w, h)), (half, 0))
+    else:
+        canvas.paste(_gradient((w, h), (120, 20, 30), (20, 24, 40)), (0, 0))
+    d = ImageDraw.Draw(canvas)
+    d.rectangle([half - 3, 0, half + 3, h], fill=(255, 255, 255))
+    r = 76
+    d.ellipse([half - r, h // 2 - r, half + r, h // 2 + r], fill=(255, 255, 255), outline=(0, 0, 0), width=4)
+    d.text((half, h // 2 - 6), "VS", font=_font(ctx["font"], 62), fill=(220, 20, 30), anchor="mm")
+    _text_block(d, ctx["title"], ctx["font"], (40, 50), half - 100, 92, (255, 255, 255),
+                stroke=6, max_lines=2)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (half + 50, 50), half - 90, 92, (255, 255, 255),
+                    stroke=6, max_lines=2)
+
+
+def _t_timestamp(canvas, ctx):
+    from PIL import ImageDraw
+    w, h = canvas.size
+    if ctx["photo"]:
+        canvas.paste(_cover(ctx["photo"], w, h), (0, 0))
+    else:
+        canvas.paste(_gradient((w, h), (40, 50, 70), (12, 16, 24)), (0, 0))
+    _overlay_gradient(canvas, 0, 90)
+    d = ImageDraw.Draw(canvas)
+    acc = _hex(ctx["accent"], (255, 43, 43))
+    bar_h = 168
+    d.rectangle([0, h - bar_h, w, h], fill=(248, 249, 251))
+    d.rectangle([0, h - bar_h, 18, h], fill=acc)
+    d.rectangle([w - 300, h - bar_h - 74, w - 40, h - bar_h - 18], fill=(15, 15, 18))
+    d.text((w - 60, h - bar_h - 46), "LIVE 00:00", font=_font(ctx["font"], 34), fill=(255, 255, 255), anchor="ra")
+    d.text((48, h - bar_h + 26), ctx["badge"] or "방송", font=_font(ctx["font"], 36), fill=acc)
+    _text_block(d, ctx["title"], ctx["font"], (48, h - bar_h + 74), w - 110, 84, (25, 28, 33),
+                stroke=0, max_lines=1)
+
+
+def _t_vlog(canvas, ctx):
+    from PIL import Image, ImageDraw, ImageFilter
+    w, h = canvas.size
+    if ctx["photo"]:
+        canvas.paste(_cover(ctx["photo"], w, h), (0, 0))
+        warm = Image.new("RGB", (w, h), (255, 236, 214))
+        canvas.paste(Image.blend(canvas.copy(), warm, 0.22), (0, 0))
+    else:
+        canvas.paste(_gradient((w, h), (255, 228, 200), (180, 200, 220)), (0, 0))
+    d = ImageDraw.Draw(canvas)
+    card = [46, h - 250, w - 46, h - 46]
+    d.rounded_rectangle(card, radius=28, fill=(255, 251, 244), outline=(235, 225, 210), width=3)
+    d.ellipse([card[0] + 34, card[1] + 34, card[0] + 58, card[1] + 58], fill=_hex(ctx["accent"], (255, 150, 90)))
+    d.text((card[0] + 74, card[1] + 24), ctx["badge"] or "VLOG", font=_font(ctx["font"], 34),
+           fill=(120, 105, 92))
+    _text_block(d, ctx["title"], ctx["font"], (card[0] + 36, card[1] + 76), card[2] - card[0] - 80, 74,
+                (60, 50, 44), stroke=0, max_lines=1)
+    if ctx["subtitle"]:
+        d.text((card[0] + 38, card[3] - 52), ctx["subtitle"], font=_font(ctx["font"], 32),
+               fill=(130, 118, 106))
+
+
+def _t_warning(canvas, ctx):
+    from PIL import ImageDraw
+    w, h = canvas.size
+    if ctx["photo"]:
+        canvas.paste(_cover(ctx["photo"], w, h), (0, 0))
+        _overlay_gradient(canvas, 120, 210)
+    else:
+        canvas.paste(_gradient((w, h), (60, 40, 10), (20, 18, 14)), (0, 0))
+    _diag_stripes(canvas, 40, (255, 205, 0), (20, 20, 20))
+    _diag_stripes(canvas, 0, (255, 205, 0), (20, 20, 20))
+    from PIL import Image
+    bottom = Image.new("RGB", (w, 46), (20, 20, 20))
+    d0 = ImageDraw.Draw(bottom)
+    d0.rectangle([0, 0, w, 46], fill=(20, 20, 20))
+    for x in range(-46, w + 46, 96):
+        d0.polygon([(x, 46), (x + 46, 46), (x + 92, 0), (x + 46, 0)], fill=(255, 205, 0))
+    canvas.paste(bottom, (0, h - 46))
+    d = ImageDraw.Draw(canvas)
+    d.rounded_rectangle([70, 120, 70 + 360, 120 + 100], radius=14, fill=(255, 205, 0))
+    d.text((88, 138), ctx["badge"] or "주의", font=_font(ctx["font"], 56), fill=(20, 20, 20))
+    _text_block(d, ctx["title"], ctx["font"], (70, 250), w - 260, 104, (255, 255, 255),
+                stroke=8, max_lines=2)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (72, h - 160), w - 300, 40, (255, 235, 140), max_lines=1)
+
+
+def _t_question(canvas, ctx):
+    from PIL import Image, ImageDraw, ImageFilter
+    w, h = canvas.size
+    acc = _hex(ctx["accent"], (124, 77, 255))
+    canvas.paste(_gradient((w, h), tuple(min(255, c + 50) for c in acc), tuple(max(0, c - 70) for c in acc)), (0, 0))
+    if ctx["photo"]:
+        photo = _cover(ctx["photo"], w, h)
+        canvas.paste(Image.blend(canvas.copy(), photo, 0.35), (0, 0))
+    d = ImageDraw.Draw(canvas)
+    d.ellipse([56, h // 2 - 180, 56 + 360, h // 2 + 180], fill=(255, 255, 255))
+    d.text((236, h // 2 - 30), "?", font=_font(ctx["font"], 300), fill=acc, anchor="mm")
+    d.text((450, 80), ctx["badge"] or "Q&A", font=_font(ctx["font"], 40), fill=(255, 255, 255))
+    _text_block(d, ctx["title"], ctx["font"], (450, 160), w - 520, 96, (255, 255, 255),
+                stroke=6, max_lines=3)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (452, h - 118), w - 540, 38, (245, 240, 255), max_lines=1)
+
+
+def _t_number(canvas, ctx):
+    from PIL import ImageDraw
+    w, h = canvas.size
+    if ctx["photo"]:
+        canvas.paste(_cover(ctx["photo"], w, h), (0, 0))
+        _overlay_gradient(canvas, 40, 220, color=(0, 0, 0))
+    else:
+        canvas.paste(_gradient((w, h), (10, 20, 50), (2, 4, 10)), (0, 0))
+    d = ImageDraw.Draw(canvas)
+    acc = _hex(ctx["accent"], (255, 43, 43))
+    num = (ctx["badge"] or "").strip()
+    num = num if (num.isdigit() and len(num) <= 3) else "1"
+    d.text((w - 70, h // 2 + 6), num, font=_font(ctx["font"], 430), fill=acc, anchor="rm",
+           stroke_width=12, stroke_fill=(0, 0, 0))
+    _text_block(d, ctx["title"], ctx["font"], (70, h // 2 - 150), int(w * 0.50), 116, (255, 255, 255),
+                stroke=8, max_lines=2)
+    if ctx["subtitle"]:
+        _text_block(d, ctx["subtitle"], ctx["font"], (72, h - 110), int(w * 0.5), 40, (225, 230, 240), max_lines=1)
+
+
+def _t_minimal(canvas, ctx):
+    from PIL import Image, ImageDraw
+    w, h = canvas.size
+    if ctx["photo"]:
+        canvas.paste(_cover(ctx["photo"], w, h), (0, 0))
+    else:
+        canvas.paste(_gradient((w, h), (80, 90, 120), (18, 20, 30)), (0, 0))
+    _overlay_gradient(canvas, 40, 120)
+    d = ImageDraw.Draw(canvas)
+    acc = _hex(ctx["accent"], (255, 255, 255))
+    d.rectangle([34, 34, w - 34, h - 34], outline=(255, 255, 255), width=4)
+    font, lines, size, th = _measure(d, ctx["title"], ctx["font"], w - 220, 92, 2)
+    y = (h - th) // 2 - 20
+    for line in lines:
+        d.text((w // 2, y), line, font=font, fill=(255, 255, 255), anchor="ma",
+               stroke_width=5, stroke_fill=(0, 0, 0))
+        y += int(size * 1.12)
+    d.rectangle([w // 2 - 70, y + 8, w // 2 + 70, y + 14], fill=acc)
+    if ctx["subtitle"]:
+        d.text((w // 2, y + 40), ctx["subtitle"], font=_font(ctx["font"], 34), fill=(235, 238, 242), anchor="ma")
+
+
+BUILDERS = {
+    "news_breaking": _t_news, "split_diag": _t_split, "dark_gradient": _t_dark,
+    "neon_yellow": _t_neon_yellow, "clean_white": _t_clean_white, "neon_glow": _t_neon_glow,
+    "cutout_pop": _t_cutout, "two_split": _t_two_split, "timestamp": _t_timestamp,
+    "vlog_soft": _t_vlog, "warning_stripes": _t_warning, "badge_question": _t_question,
+    "big_number": _t_number, "minimal_center": _t_minimal,
+}
+
+
+def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="",
+           accent="FF2B2B", font_path=None, cutout=None, out=None, size=SIZE):
+    """썸네일 한 장 그리기 (PNG/JPG). out 을 주면 파일로 저장하고 경로를 돌려줍니다."""
+    from PIL import Image
+    W, H = int(size[0]), int(size[1])
+    canvas = Image.new("RGB", (W, H), (18, 20, 26))
+    photo = _photo(image)
+    cut = cutout if cutout is not None else None
+    if isinstance(cut, (str, Path)):
+        with Image.open(cut) as im:
+            cut = im.convert("RGBA")
+    ctx = {"photo": photo, "cutout": cut, "title": str(title or ""), "subtitle": str(subtitle or ""),
+           "badge": str(badge or ""), "accent": str(accent or "FF2B2B").lstrip("#"),
+           "font": font_path, "accent_yellow": True}
+    builder = BUILDERS.get(str(template), _t_news)
+    builder(canvas, ctx)
+    if out:
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if out.suffix.lower() in (".jpg", ".jpeg"):
+            canvas.save(out, quality=92, subsampling=0)
+        else:
+            canvas.save(out)
+        return out
+    return canvas
+
+
+def compose_cutout(image):
+    """미리보기·템플릿에 쓸 누끼 이미지 (모델이 있을 때만)"""
+    return cutout_subject(image)
+
+
+def generate_background(prompt, out, steps=2, seed=0, size=(1024, 576)):
+    """SDXL-Turbo 로 배경 그림 만들기 (로컬). 모델이 없으면 안내 오류."""
+    if not (_importable("diffusers") and _importable("torch")):
+        raise RuntimeError("로컬 이미지 생성 AI(SDXL-Turbo)가 설치되어 있지 않습니다. "
+                           "[모델 선택·설치]에서 2번을 골라 설치해 주세요.")
+    import torch
+    from diffusers import AutoPipelineForText2Image
+    pipe = AutoPipelineForText2Image.from_pretrained("stabilityai/sdxl-turbo",
+                                                     torch_dtype=torch.float16, variant="fp16")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    pipe = pipe.to(device)
+    gen = torch.Generator(device=device).manual_seed(int(seed))
+    image = pipe(prompt=str(prompt), num_inference_steps=max(1, int(steps)), guidance_scale=0.0,
+                 width=size[0], height=size[1], generator=gen).images[0]
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    image.save(out)
+    return out

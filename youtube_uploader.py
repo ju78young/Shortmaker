@@ -405,13 +405,16 @@ def friendly_error(exc):
 
 # ---------------------------------------------------------------- 업로드
 def upload_video(path, title="", description="", tags="", privacy="private", category="22",
-                 add_shorts=True, base=None, service=None, progress=None, log=None):
-    """쇼츠 한 개를 유튜브에 올립니다. 실패해도 예외를 던지지 않고 결과 dict 로 알려 줍니다.
+                 add_shorts=True, base=None, service=None, progress=None, log=None, thumbnail=None):
+    """영상 한 개를 유튜브에 올립니다. 실패해도 예외를 던지지 않고 결과 dict 로 알려 줍니다.
+
+    thumbnail — 있으면 올린 뒤 유튜브 썸네일로 지정합니다 (thumbnails().set).
+                가로(16:9) 영상에서 만든 썸네일을 함께 올릴 때 씁니다.
 
     돌려주는 값
       {"ok": True/False, "video_id": "...", "url": "https://youtube.com/shorts/...",
        "title": "실제로 올라간 제목", "tags": [...], "privacy": "private",
-       "error": "실패했을 때 사람이 읽을 안내", "path": "올린 파일"}
+       "thumbnail": True/False, "error": "실패했을 때 사람이 읽을 안내", "path": "올린 파일"}
     """
     log = log or (lambda m: None)
     prog = progress or (lambda pct, note="": None)
@@ -472,4 +475,21 @@ def upload_video(path, title="", description="", tags="", privacy="private", cat
     result.update(ok=bool(vid), video_id=vid, url=short_url(vid))
     if not vid:
         result["error"] = "유튜브가 영상 ID를 돌려주지 않았습니다. 유튜브 스튜디오에서 확인해 주세요."
+    if vid and thumbnail:
+        thumb = Path(thumbnail)
+        if not thumb.is_file():
+            result["thumbnail_error"] = f"썸네일 파일이 없습니다: {thumb}"
+            log(f"  ※ 썸네일 파일을 찾지 못했습니다: {thumb}")
+        else:
+            try:
+                import mimetypes
+                from googleapiclient.http import MediaFileUpload as _MFU
+                mime = mimetypes.guess_type(thumb.name)[0] or "image/png"
+                service.thumbnails().set(videoId=vid, media_body=_MFU(str(thumb), mimetype=mime)).execute()
+                result["thumbnail"] = True
+                log(f"  ✔ 유튜브 썸네일 지정: {thumb.name}")
+            except Exception as e:
+                result["thumbnail"] = False
+                result["thumbnail_error"] = friendly_error(e)
+                log(f"  ※ 유튜브 썸네일을 지정하지 못했습니다: {result['thumbnail_error']}")
     return result

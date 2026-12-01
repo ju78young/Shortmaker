@@ -1,0 +1,490 @@
+# -*- coding: utf-8 -*-
+"""가로 영상 편집 (16:9) — 쇼츠 메이커 v1.1.0
+
+9:16 쇼츠 모드는 그대로 두고, 이 파일은 16:9 가로 영상만 맡습니다.
+  · 원본의 16:9 비율·해상도를 지킨 채 구간만 잘라 냅니다 (ffmpeg)
+  · 로고 2개 — 파일·켜기/끄기·크기(10~300%)·위치(6가지) + 가로/세로 미세 이동(px)
+  · 말자막 — 쇼츠와 같은 음성 인식·스타일·글꼴, 16:9 화면에 맞게 크기를 키움
+  · 미리보기와 실제 영상이 픽셀까지 같도록 'logo_box' 한 함수가 자리를 정합니다
+
+설정은 설정.ini [가로영상] 절에 저장합니다 (v1.0.4 설정.ini 와 그대로 호환 —
+없는 항목은 기본값을 씁니다).
+"""
+import math
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import shorts_maker as sm
+
+# 출력 기본 크기 (16:9). '원본' 을 고르면 원본 해상도를 그대로 씁니다.
+LAND_W, LAND_H = 1920, 1080
+SIZES = {"1920x1080": (1920, 1080), "1280x720": (1280, 720), "원본": None}
+
+# 로고 위치 — 여섯 자리 + 가로/세로 미세 이동(px)
+POSITIONS = ("좌상단", "우상단", "좌하단", "우하단", "중앙 상단", "중앙 하단")
+POSITION_ALIASES = {
+    "왼쪽 위": "좌상단", "오른쪽 위": "우상단", "왼쪽 아래": "좌하단", "오른쪽 아래": "우하단",
+    "상단 가운데": "중앙 상단", "하단 가운데": "중앙 하단", "가운데 위": "중앙 상단",
+    "가운데 아래": "중앙 하단", "top-left": "좌상단", "top-right": "우상단",
+    "bottom-left": "좌하단", "bottom-right": "우하단", "top-center": "중앙 상단",
+    "bottom-center": "중앙 하단",
+}
+
+DEFAULT = {
+    "출력크기": "1920x1080",
+    "구간시작": 0.0,
+    "구간끝": 0.0,              # 0 = 영상 끝까지
+    "로고1사용": False, "로고1파일": "", "로고1크기": 100.0, "로고1위치": "우상단",
+    "로고1가로": 0.0, "로고1세로": 0.0,
+    "로고2사용": False, "로고2파일": "", "로고2크기": 100.0, "로고2위치": "좌상단",
+    "로고2가로": 0.0, "로고2세로": 0.0,
+    "자막사용": True, "자막스타일": "박스", "글자크기": 96, "글자색": "000000",
+    "박스색": "FFFFFF", "테두리두께": 14, "강조색": "FFE400", "반응형": True,
+    "자막여백": 56, "자막Y": "", "모델": "", "언어": "",
+    "부호제거": True, "최대글자": 24, "srt저장": False,
+    "가속": "", "영상인코더": "",
+    "유튜브공개": "private", "유튜브설명": "", "유튜브태그": "", "유튜브카테고리": "22",
+    "썸네일": "",
+}
+
+SECTION = "가로영상"
+
+
+def _f(v, default=0.0):
+    try:
+        return float(str(v).strip().replace(",", ""))
+    except (TypeError, ValueError):
+        return default
+
+
+def _b(v, default=False):
+    s = str(v).strip().lower()
+    if s in ("true", "1", "yes", "y", "on", "예", "네", "켜기", "사용"):
+        return True
+    if s in ("false", "0", "no", "n", "off", "아니오", "끄기", "사용안함", ""):
+        return False if s else default
+    return default
+
+
+def _pos(v):
+    s = str(v or "").strip()
+    s = POSITION_ALIASES.get(s, s)
+    return s if s in POSITIONS else POSITIONS[0]
+
+
+def output_size(S):
+    """(가로, 세로) — 출력크기 값과 원본 크기"""
+    key = str(S.get("출력크기") or "1920x1080").strip()
+    if key in SIZES and SIZES[key]:
+        return SIZES[key]
+    m = re.fullmatch(r"\s*(\d{2,5})\s*[xX×*]\s*(\d{2,5})\s*", key)
+    if m:
+        return (sm._even(int(m.group(1))), sm._even(int(m.group(2))))
+    return LAND_W, LAND_H
+
+
+def load_land_settings(path=None, base=None):
+    """설정.ini [가로영상] → dict. 없는 항목은 기본값(예전 설정.ini 그대로 써도 됨)"""
+    import configparser
+    p = Path(path or sm.설정파일)
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read_string(sm.DEFAULT_INI)
+    try:
+        if p.exists():
+            cp.read(p, encoding="utf-8-sig")
+    except Exception as e:
+        sm.log(f"설정.ini [가로영상] 읽기 오류 — 기본값을 씁니다: {e}")
+    has = cp.has_section(SECTION)
+    S = dict(DEFAULT)
+    if has:
+        for k in DEFAULT:
+            if cp.has_option(SECTION, k):
+                S[k] = cp.get(SECTION, k).strip().strip('"')
+    S["출력크기"] = str(S.get("출력크기") or "1920x1080")
+    for k in ("구간시작", "구간끝", "로고1크기", "로고1가로", "로고1세로",
+              "로고2크기", "로고2가로", "로고2세로", "자막여백"):
+        S[k] = _f(S.get(k), DEFAULT[k])
+    S["로고1크기"] = max(10.0, min(300.0, S["로고1크기"]))
+    S["로고2크기"] = max(10.0, min(300.0, S["로고2크기"]))
+    S["자막여백"] = max(0.0, min(300.0, S["자막여백"]))
+    S["글자크기"] = max(24, min(300, int(_f(S.get("글자크기"), DEFAULT["글자크기"]))))
+    S["테두리두께"] = max(0, min(80, int(_f(S.get("테두리두께"), DEFAULT["테두리두께"]))))
+    S["최대글자"] = max(6, min(60, int(_f(S.get("최대글자"), DEFAULT["최대글자"]))))
+    S["로고1위치"] = _pos(S.get("로고1위치"))
+    S["로고2위치"] = _pos(S.get("로고2위치"))
+    for k in ("로고1사용", "로고2사용", "자막사용", "반응형", "부호제거", "srt저장"):
+        S[k] = _b(S.get(k), DEFAULT[k])
+    if str(S.get("자막스타일")) not in ("박스", "바", "테두리"):
+        S["자막스타일"] = "박스"
+    return S
+
+
+def save_land_settings(values, path=None):
+    """[가로영상] 절만 바꿔 씁니다 (다른 절·주석 그대로)"""
+    p = Path(path or sm.설정파일)
+    text = p.read_text(encoding="utf-8-sig") if p.exists() else sm.DEFAULT_INI
+    vals = {}
+    for k, v in values.items():
+        if k in DEFAULT:
+            if isinstance(v, bool):
+                v = "True" if v else "False"
+            vals[k] = str(v)
+    text = sm._ini_set_section(text, SECTION, vals)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def logo_size(ffprobe, path):
+    if not path:
+        return None
+    return sm.image_size(ffprobe, path)
+
+
+def logo_box(size, scale=100.0, pos="우상단", dx=0.0, dy=0.0, canvas=(LAND_W, LAND_H)):
+    """로고가 놓일 (x, y, w, h).
+    · 어떤 비율의 그림이든 비율을 지켜(contain) '가로 30% · 세로 22%' 안에 맞춘 뒤
+      크기(%)만큼 곱합니다.
+    · 여섯 자리(좌상단 … 중앙 하단)에 화면 여백(세로의 4.5%) 만큼 띄워 붙이고,
+      가로·세로 이동(px)만큼 더 옮깁니다 (+ = 오른쪽·아래).
+    미리보기(Pillow)와 ffmpeg 합성이 모두 이 함수를 쓰므로 픽셀까지 같습니다.
+    """
+    if not size:
+        return None
+    try:
+        iw, ih = int(size[0]), int(size[1])
+    except Exception:
+        return None
+    if iw <= 0 or ih <= 0:
+        return None
+    W, H = int(canvas[0]), int(canvas[1])
+    scale = max(10.0, min(300.0, _f(scale, 100.0)))
+    pos = _pos(pos)
+    box_w, box_h = W * 0.30, H * 0.22
+    k = min(box_w / iw, box_h / ih)
+    w = max(2, int(round(iw * k * scale / 100.0)))
+    h = max(2, int(round(ih * k * scale / 100.0)))
+    m = max(8, int(round(H * 0.045)))
+    if pos in ("좌상단", "좌하단"):
+        x = m
+    elif pos in ("우상단", "우하단"):
+        x = W - m - w
+    else:                                    # 중앙 상단 · 중앙 하단
+        x = (W - w) // 2
+    y = m if pos in ("좌상단", "우상단", "중앙 상단") else H - m - h
+    x += int(round(_f(dx, 0.0)))
+    y += int(round(_f(dy, 0.0)))
+    return (int(x), int(y), int(w), int(h))
+
+
+def logo_boxes(S, logos, ffprobe=None, canvas=None):
+    """로고 2개의 (x, y, w, h) — 없거나 꺼져 있으면 None"""
+    W, H = canvas or output_size(S)
+    out = []
+    sizes = [logo_size(ffprobe, p) for p in (logos or ())]
+    while len(sizes) < 2:
+        sizes.append(None)
+    for i in range(2):
+        on = bool(S.get(f"로고{i + 1}사용")) and bool(logos and i < len(logos) and logos[i])
+        out.append(logo_box(sizes[i], S.get(f"로고{i + 1}크기", 100),
+                            S.get(f"로고{i + 1}위치", POSITIONS[i]),
+                            S.get(f"로고{i + 1}가로", 0), S.get(f"로고{i + 1}세로", 0),
+                            (W, H)) if on else None)
+    return tuple(out)
+
+
+def compute_layout(S, vsize=None, logos=(None, None), canvas=None):
+    """영상·로고·자막 자리 (16:9 화면 기준)"""
+    if canvas:
+        W, H = int(canvas[0]), int(canvas[1])
+    elif str(S.get("출력크기")) == "원본" and vsize:
+        W, H = sm._even(vsize[0]), sm._even(vsize[1])
+    else:
+        W, H = output_size(S)
+    vw, vh = (vsize or (LAND_W, LAND_H))
+    vw, vh = max(1, int(vw)), max(1, int(vh))
+    k = min(W / vw, H / vh)                     # 비율 그대로 화면 안에 (contain)
+    dw, dh = max(2, sm._even(vw * k)), max(2, sm._even(vh * k))
+    dw, dh = min(dw, W), min(dh, H)
+    vx, vy = (W - dw) // 2, (H - dh) // 2
+    font = int(S.get("글자크기") or 96)
+    style = S.get("자막스타일") or "박스"
+    pad = int(S.get("테두리두께") or 0)
+    margin = int(round(_f(S.get("자막여백"), 56))) if style != "바" else int(round(_f(S.get("자막여백"), 56) * 0.5))
+    bar_h = int(round(font * 1.75)) if style == "바" else 0
+    if str(S.get("자막Y") or "").strip():
+        sub_y = int(_f(S.get("자막Y"), H - margin))
+    elif style == "바":
+        sub_y = H - margin - bar_h // 2
+    elif style == "박스":
+        sub_y = H - margin - int(font * 0.72) - pad
+    else:
+        sub_y = H - margin - int(font * 0.62)
+    boxes = list(logo_boxes(S, logos, None, (W, H)))
+    return {"W": W, "H": H, "video": (dw, dh, vx, vy), "logo1": boxes[0], "logo2": boxes[1],
+            "font": font, "bar_h": bar_h, "sub_y": sub_y, "style": style, "pad": pad,
+            "margin": margin, "logo_boxes": boxes}
+
+
+def image_inputs(logos):
+    args, idx, n = [], [], 1
+    for p in (logos or ()):
+        if p:
+            args += ["-loop", "1", "-framerate", "30", "-i", str(p)]
+            idx.append(n)
+            n += 1
+        else:
+            idx.append(None)
+    return args, idx
+
+
+def build_filter(idx, has_sub, S, L):
+    """영상 → (비율 유지·검은 여백) → 로고 1·2 → 말자막"""
+    W, H = L["W"], L["H"]
+    dw, dh, vx, vy = L["video"]
+    g = (f"[0:v]setpts=PTS-STARTPTS,scale={dw}:{dh}:flags=lanczos,"
+         f"pad={W}:{H}:{(W - dw) // 2}:{(H - dh) // 2}:color=0x000000,setsar=1[base];")
+    cur = "base"
+    for i, (name, key) in enumerate((("l1", "logo1"), ("l2", "logo2"))):
+        stream = idx[i] if i < len(idx) else None
+        box = L.get(key)
+        if stream is None or not box:
+            continue
+        x, y, w, h = box
+        out = f"o{i + 1}"
+        g += (f"[{stream}:v]scale={w}:{h}:flags=lanczos,setsar=1,format=rgba[{name}];"
+              f"[{cur}][{name}]overlay={x}:{y}[{out}];")
+        cur = out
+    g += f"[{cur}]ass=sub.ass:fontsdir=fonts[v]" if has_sub else f"[{cur}]null[v]"
+    return g
+
+
+def style_sheet(S, L):
+    """16:9 용 ASS 스타일 — 글꼴·색·스타일은 쇼츠와 같고 크기만 화면에 맞춤"""
+    font = sm.font_name_for("글꼴파일", "글꼴이름", S)
+    size = L["font"]
+    style = S.get("자막스타일") or "박스"
+    if style == "바":
+        sub = (f"Style: Default,{font},{size},"
+               f"{sm.ass_color(S.get('글자색'), '000000')},&H000000FF,&H00000000,&H00000000,"
+               f"-1,0,0,0,100,100,0,0,1,0,0,5,30,30,0,1")
+    elif style == "박스":
+        sub = (f"Style: Default,{font},{size},"
+               f"{sm.ass_color(S.get('글자색'), '000000')},&H000000FF,"
+               f"{sm.ass_color(S.get('박스색'), 'FFFFFF')},&H00000000,"
+               f"-1,0,0,0,100,100,0,0,3,{max(4, L['pad'])},0,5,60,60,0,1")
+    else:
+        sub = (f"Style: Default,{font},{size},"
+               f"{sm.ass_color(S.get('글자색'), 'FFFFFF')},&H000000FF,"
+               f"{sm.ass_color(S.get('테두리색') or '000000', '000000')},&H80000000,"
+               f"-1,0,0,0,100,100,0,0,1,{max(2, round(size * 0.06))},2,5,60,60,0,1")
+    return sub
+
+
+def write_ass(chunks, dur, tmp, S, L, srt_out=None, animate=True):
+    W, H = L["W"], L["H"]
+    sub_style = style_sheet(S, L)
+    lines = [
+        "[Script Info]", "ScriptType: v4.00+",
+        f"PlayResX: {W}", f"PlayResY: {H}",
+        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        sub_style, "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    style = S.get("자막스타일") or "박스"
+    if chunks and style == "바":
+        h = L["bar_h"]
+        y0 = int(round(L["sub_y"] - h / 2))
+        lines.append(
+            f"Dialogue: 0,{sm.ass_time(0)},{sm.ass_time(dur + 1)},Default,,0,0,0,,"
+            f"{{\\an7\\pos(0,{y0})\\p1\\bord0\\shad0\\1c{sm.ass_color(S.get('박스색'), 'FFFFFF')}&}}"
+            f"m 0 0 l {W} 0 l {W} {h} l 0 {h}{{\\p0}}")
+    pos = f"\\an5\\pos({W // 2},{L['sub_y']})"
+    srt = []
+    for i, c in enumerate(chunks, 1):
+        a, b, t = c[0], c[1], c[2]
+        words = c[3] if len(c) > 3 else None
+        if S.get("반응형") and words:
+            lines += sm.reactive_events(a, b, words, pos, S, animate)
+        else:
+            pop = sm.POP_IN if (S.get("반응형") and animate) else ""
+            lines.append(f"Dialogue: 1,{sm.ass_time(a)},{sm.ass_time(b)},Default,,0,0,0,,"
+                         f"{{{pos}{pop}}}{sm.ass_escape(t)}")
+        srt += [str(i), f"{sm.srt_time(a)} --> {sm.srt_time(b)}", t, ""]
+    (Path(tmp) / "sub.ass").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if srt and srt_out:
+        Path(srt_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(srt_out).write_text("\n".join(srt), encoding="utf-8-sig")
+    fonts = Path(tmp) / "fonts"
+    fonts.mkdir(exist_ok=True)
+    for i, key in enumerate(("글꼴파일", "제목글꼴파일")):
+        f = sm.resolve(S.get(key))
+        if f and Path(f).exists():
+            import shutil
+            shutil.copy(f, fonts / f"font{i}{Path(f).suffix.lower()}")
+
+
+def duration_of(ffprobe, video):
+    return sm.video_duration(ffprobe, video)
+
+
+def clamp_range(start, end, total=None):
+    """(시작, 길이) — 끝이 0/비었으면 영상 끝까지, 영상 길이를 넘지 않게"""
+    start = max(0.0, _f(start, 0.0))
+    end = _f(end, 0.0)
+    if total:
+        start = min(start, max(0.0, total - 0.2))
+        end = min(end, total) if end > 0 else total
+    dur = (end - start) if end > 0 else 0.0
+    if total and dur > 0:
+        dur = min(dur, max(0.2, total - start))
+    return start, max(0.2, dur)
+
+
+def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
+                   progress=None, should_stop=None):
+    """16:9 영상 한 개 만들기 — 만든 파일 경로를 돌려줍니다."""
+    video = Path(video).resolve()
+    out = Path(out).resolve()
+    total = duration_of(ffprobe, video)
+    start, dur = clamp_range(start, end, total)
+    S = dict(S)
+    if not dur:
+        raise ValueError("끝 시간이 시작 시간보다 앞설 수 없습니다.")
+    L = compute_layout(S, sm.probe_size(ffprobe, video) if ffprobe else None,
+                       tuple(logos or ()) + (None,) * (2 - len(logos or ())))
+    if progress:
+        progress(f"구간 {sm.fmt_time(start)} ~ {sm.fmt_time(start + dur)} ({dur:.1f}초)")
+    with tempfile.TemporaryDirectory(prefix="land_") as t:
+        tmp = Path(t)
+        chunks = []
+        if S.get("자막사용"):
+            sub_S = {"모델": S.get("모델") or "large-v3-turbo", "언어": S.get("언어") or "",
+                     "부호제거": S.get("부호제거", True), "최대글자": S.get("최대글자", 24),
+                     "가속": S.get("가속") or "자동", "가속도": ""}
+            if should_stop and should_stop():
+                return None
+            chunks = sm.make_chunks(sm.transcribe(ffmpeg, video, start, dur, tmp, sub_S), sub_S)
+        srt_out = (Path(out).parent / "자막파일" / f"{Path(out).stem}.srt") if S.get("srt저장") else None
+        has_sub = bool(chunks)
+        if has_sub:
+            write_ass(chunks, dur, tmp, S, L, srt_out)
+        img_args, idx = image_inputs(logos)
+        enc = sm.video_encoder(ffmpeg, {"영상인코더": S.get("영상인코더") or "자동"})
+        tries = [enc] if enc == "libx264" else [enc, "libx264"]
+        base = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+                *img_args, "-filter_complex", build_filter(idx, has_sub, S, L),
+                "-map", "[v]", "-map", "0:a:0?", "-t", f"{dur:.3f}"]
+        tail = ["-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "192k",
+                "-ar", "48000", "-movflags", "+faststart", str(out)]
+        detail = ""
+        for i, name in enumerate(tries):
+            if progress:
+                progress(f"영상 만드는 중 ({'GPU h264_nvenc' if name == 'h264_nvenc' else 'CPU libx264'})")
+            r = subprocess.run(base + sm.encoder_args(name, {"crf": 20}) + tail,
+                               cwd=str(tmp), creationflags=sm.NOWIN, stderr=subprocess.PIPE)
+            if r.returncode == 0:
+                return Path(out)
+            detail = (r.stderr or b"").decode("utf-8", "replace").strip()[-400:]
+            if i + 1 < len(tries):
+                sm.log("  ※ GPU 인코딩에 실패해 CPU(libx264)로 다시 만듭니다.")
+        raise RuntimeError("ffmpeg 오류: " + detail)
+
+
+def _preview_ffmpeg(ffmpeg, video, start, logos, S, out_png, L, tmp, size, is_image=False):
+    sample = sm.sample_chunks() if S.get("자막사용") else []
+    has_sub = bool(sample)
+    if has_sub:
+        write_ass(sample, 5, tmp, S, L, None, animate=False)
+    img_args, idx = image_inputs(logos)
+    g = build_filter(idx, has_sub, S, L)
+    g = g[:-3] + f",scale={size[0]}:{size[1]}:flags=lanczos,setsar=1[v]"
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    if is_image:
+        cmd += ["-i", str(video)]
+    else:
+        cmd += ["-ss", f"{start:.3f}", "-t", "1", "-i", str(video)]
+    cmd += [*img_args, "-filter_complex", g, "-map", "[v]", "-frames:v", "1", str(out_png)]
+    r = subprocess.run(cmd, cwd=str(tmp), creationflags=sm.NOWIN, capture_output=True)
+    if r.returncode != 0 or not Path(out_png).exists():
+        raise RuntimeError("미리보기 실패: " + (r.stderr or b"").decode("utf-8", "replace")[-300:])
+    return out_png
+
+
+def _preview_pillow(ffmpeg, video, start, logos, S, L, out_png, size, tmp):
+    """ffmpeg 이 없을 때 — 같은 logo_box 계산으로 그림
+    (16:9 는 영상이 화면을 다 채우므로 프레임 위에 로고·자막만 얹음)"""
+    from PIL import Image, ImageDraw
+    W, H = L["W"], L["H"]
+    frame_path = Path(tmp) / "frame.png"
+    if video:
+        r = subprocess.run([ffmpeg or "ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.3f}",
+                            "-i", str(video), "-frames:v", "1", str(frame_path)],
+                           capture_output=True, creationflags=sm.NOWIN)
+        if r.returncode != 0 or not frame_path.exists():
+            raise RuntimeError("프레임을 읽지 못했습니다")
+        frame = Image.open(frame_path).convert("RGB")
+    else:
+        frame = Image.new("RGB", (LAND_W, LAND_H), (24, 26, 31))
+    canvas = Image.new("RGB", (W, H), (0, 0, 0))
+    dw, dh, vx, vy = L["video"]
+    canvas.paste(frame.resize((dw, dh), Image.LANCZOS), (vx, vy))
+    for p, key in zip(logos or (), ("logo1", "logo2")):
+        box = L.get(key)
+        if not p or not box or not Path(p).exists():
+            continue
+        im = Image.open(p).convert("RGBA")
+        x, y, w, h = box
+        canvas.paste(im.resize((w, h), Image.LANCZOS), (x, y), im.resize((w, h), Image.LANCZOS))
+    d = ImageDraw.Draw(canvas)
+    if S.get("자막사용"):
+        sample = sm.sample_chunks()[0][2]
+        font = sm._pil_font(S.get("글꼴파일"), L["font"], korean=True)
+        tw, th = sm._pil_text_size(d, sample, font)
+        y = L["sub_y"]
+        if L["style"] == "바":
+            d.rectangle([0, y - L["bar_h"] // 2, W, y + L["bar_h"] // 2], fill=sm._rgb(S.get("박스색"), (255, 255, 255)))
+        elif L["style"] == "박스":
+            pad = L["pad"]
+            d.rectangle([(W - tw) / 2 - pad, y - th / 2 - pad, (W + tw) / 2 + pad, y + th / 2 + pad],
+                        fill=sm._rgb(S.get("박스색"), (255, 255, 255)))
+        d.text((W // 2, y), sample, font=font, fill=sm._rgb(S.get("글자색"), (0, 0, 0)),
+               anchor="mm", stroke_width=(L["pad"] if L["style"] == "테두리" else 0),
+               stroke_fill=sm._rgb(S.get("테두리색") or "000000", (0, 0, 0)))
+    canvas.resize(tuple(size), Image.LANCZOS).save(out_png)
+    return out_png
+
+
+def render_preview(ffmpeg, ffprobe, video, start, logos, S, out_png, size=(960, 540)):
+    video = Path(video).resolve() if video else None
+    out_png = Path(out_png).resolve()
+    logos = tuple(logos or ()) + (None,) * (2 - len(logos or ()))
+    vsize = (sm.probe_size(ffprobe, video) if video else None) or (LAND_W, LAND_H)
+    L = compute_layout(S, vsize, logos)
+    with tempfile.TemporaryDirectory(prefix="land_pv_") as t:
+        tmp = Path(t)
+        if video and ffmpeg:
+            try:
+                return _preview_ffmpeg(ffmpeg, video, start, logos, S, out_png, L, tmp, size)
+            except Exception as e:
+                sm.log(f"  ※ ffmpeg 미리보기가 안 되어 그림으로 대신합니다: {e}")
+        return _preview_pillow(ffmpeg, video, start, logos, S, L, out_png, size, tmp)
+
+
+def summary(S, L=None, logos=(None, None)):
+    L = L or compute_layout(S, None, logos)
+    style = {"박스": "박스", "바": "바", "테두리": "테두리"}.get(S.get("자막스타일"), S.get("자막스타일"))
+    parts = [f"가로 {L['W']}x{L['H']}"]
+    on = [f"로고{i + 1} {S.get(f'로고{i + 1}위치')} {S.get(f'로고{i + 1}크기'):g}%"
+          for i in range(2) if S.get(f"로고{i + 1}사용") and logos and logos[i]]
+    parts.append(" · ".join(on) if on else "로고 없음")
+    parts.append(f"자막 {style}({L['font']}px)" if S.get("자막사용") else "자막 끔")
+    return " · ".join(parts)

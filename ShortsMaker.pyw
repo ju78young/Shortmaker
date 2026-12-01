@@ -30,6 +30,7 @@ sys.path.insert(0, str(HERE))
 import shorts_maker as sm  # noqa: E402
 import license_manager as lic  # noqa: E402   정품 인증
 import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
+import mode_ui  # noqa: E402                  v1.1.0 — 가로 16:9 · 썸네일 탭
 
 STATE_FILE = sm.BASE / "창설정.json"
 # 글씨 크기 — 카드 제목 13pt, 항목 라벨 12pt(주요 라벨 굵게), 입력칸 12pt
@@ -289,7 +290,7 @@ class App:
         sm.LOG_HOOK = lambda line: self.q.put(line)
         self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
 
-        root.title("쇼츠 메이커 v2 · 제작자 Jang Juyoung")
+        root.title("쇼츠 메이커 v1.1.0 · 제작자 Jang Juyoung")
         try:
             sw, sh = int(root.winfo_screenwidth()), int(root.winfo_screenheight())
         except Exception:
@@ -302,6 +303,15 @@ class App:
         self.layout = str(st.get("layout") or ("3" if big else "2"))
         if self.layout not in ("2", "3"):
             self.layout = "2"
+        # 탭 — 쇼츠(9:16) · 가로(16:9) · 썸네일. 기본은 쇼츠.
+        #  ('mode' 는 예전부터 배경 모드(black/blur…)라 저장 키를 'tab' 으로 따로 씁니다)
+        self.mode = str(st.get("tab") or "shorts")
+        if self.mode not in ("shorts", "land", "thumb"):
+            self.mode = "shorts"
+        self._mode_state = st.get("mode_state") if isinstance(st.get("mode_state"), dict) else {}
+        self.thumb_file = str(st.get("thumb_for_upload") or "")
+        self.land_panel = None
+        self.thumb_panel = None
         # 창 크기 — 화면에 맞춰 여유 있게 열되, 사용자가 마음대로 줄이고 늘릴 수 있게
         if self.layout == "3":
             win_w = min(max(1280, sw - 40), 2400)
@@ -600,10 +610,131 @@ class App:
         self._wrap_left, self._wrap_mid, self._wrap_right = [], [], []
         self._wrap_cur = self._wrap_left
         self._topbar()
+        self._modebar()
         self._bottombar()
-        if self.layout != "3":
+        if self.mode == "shorts" and self.layout != "3":
             self._upload_bar()      # 2단 — 제작 시작 버튼 바로 위의 자동 업로드 줄
         self._build_body()
+        self._sync_modebar()
+
+    # ------------------------------------------------------------ 탭 (v1.1.0)
+    def _modebar(self):
+        """쇼츠 제작(9:16) / 가로 영상 편집(16:9) / 썸네일 제작 — 큰 탭 세 개"""
+        bar = tk.Frame(self.root, bg="#dfe6f0")
+        bar.pack(fill="x", side="top")
+        self.modebar = bar
+        inner = tk.Frame(bar, bg="#dfe6f0")
+        inner.pack(side="left", padx=(12, 0), pady=7)
+        self.mode_buttons = {}
+        for key, text, hint in (("shorts", "🎬 쇼츠 제작 (9:16)", "세로 1080x1920"),
+                                ("land", "🖥 가로 영상 편집 (16:9)", "자르기 · 로고 2개"),
+                                ("thumb", "🖼 썸네일 제작", "1280x720 · 템플릿 14종")):
+            b = tk.Button(inner, text=text, font=(FONT_NAME, 13, "bold"), bd=0,
+                          highlightthickness=0, padx=16, pady=8, cursor="hand2",
+                          command=lambda k=key: self.set_mode(k))
+            b.pack(side="left", padx=(0, 6))
+            self.mode_buttons[key] = b
+        tk.Label(inner, text=hint, bg="#dfe6f0", fg=MUTED, font=F_SMALL).pack(side="left",
+                                                                             padx=(8, 0))
+        self.l_mode_hint = tk.Label(bar, text="", bg="#dfe6f0", fg=HEAD, font=(FONT_NAME, 11, "bold"))
+        self.l_mode_hint.pack(side="right", padx=(0, 16))
+
+    def _sync_modebar(self):
+        texts = {"shorts": "🎬 쇼츠 제작 (9:16)", "land": "🖥 가로 영상 편집 (16:9)",
+                 "thumb": "🖼 썸네일 제작"}
+        for key, b in getattr(self, "mode_buttons", {}).items():
+            on = key == self.mode
+            try:
+                b.configure(bg=(HEAD if on else "#eef2f7"), fg=("#ffffff" if on else TEXT),
+                            activebackground=(HEAD if on else "#e3eaf4"),
+                            activeforeground=("#ffffff" if on else TEXT))
+            except Exception:
+                pass
+        hints = {"shorts": "기존 쇼츠 기능 그대로", "land": "16:9 원본 비율 · 구간 자르기",
+                 "thumb": "로컬 모델 · 외부 AI 없음"}
+        try:
+            self.l_mode_hint.configure(text=hints.get(self.mode, ""))
+            for val in ("2", "3"):
+                self.rb_layout[val].configure(state="normal" if self.mode == "shorts" else "disabled")
+        except Exception:
+            pass
+
+    def set_mode(self, mode):
+        """탭을 바꾼다 — 지금 탭 값을 기억하고 화면을 새로 만든다"""
+        mode = mode if mode in ("shorts", "land", "thumb") else "shorts"
+        if mode == self.mode and getattr(self, "body", None) is not None:
+            return
+        self._capture_mode()
+        self.mode = mode
+        self._rebuild_mode_ui()
+        self.save_state()
+
+    def _capture_mode(self):
+        try:
+            if self.mode == "land" and self.land_panel is not None:
+                self._mode_state["land"] = self.land_panel.state()
+            if self.mode == "thumb" and self.thumb_panel is not None:
+                self._mode_state["thumb"] = self.thumb_panel.state()
+        except Exception:
+            pass
+
+    def _rebuild_mode_ui(self):
+        """탭에 맞춰 아래쪽 버튼줄·본문을 새로 만든다 (진행 기록은 살린다)"""
+        log_text = ""
+        try:
+            log_text = self.logbox.get("1.0", "end-1c")
+        except Exception:
+            pass
+        texts = self._stash_texts()
+        for attr in ("body", "ub_outer", "bottombar"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+            setattr(self, attr, None)
+        self.ub_paint = []
+        self._wrap_left, self._wrap_mid, self._wrap_right = [], [], []
+        self._wrap_cur = self._wrap_left
+        self._sash_placed = False
+        self._sash_ok = False
+        self._col3_h = 0
+        self.land_panel = None
+        self.thumb_panel = None
+        self._bottombar()
+        if self.mode == "shorts" and self.layout != "3":
+            self._upload_bar()
+        self._build_body()
+        if log_text:
+            try:
+                self.logbox.configure(state="normal")
+                self.logbox.insert("1.0", log_text)
+                self.logbox.see("end")
+                self.logbox.configure(state="disabled")
+            except Exception:
+                pass
+        if self.mode == "shorts":
+            self._restore_texts(texts)
+            if not texts.get("cmd") and getattr(self, "_last_cmd", ""):
+                try:
+                    self.cmd.delete("1.0", "end")
+                    self.cmd.insert("1.0", self._last_cmd)
+                except Exception:
+                    pass
+            try:
+                self.cmd.bind("<<Modified>>", self._on_cmd_modified)
+                self.cmd.edit_modified(False)
+            except Exception:
+                pass
+        self._sync_modebar()
+        self._layout_preview(force=True, redraw=False)
+        self.root.after(120, lambda: self._place_sash(redraw=False))
+        self.schedule_preview(force=True)
+        try:
+            self.refresh_finished(keep_states=True)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 본문 (2단 · 3단)
     def _scroll_pane(self):
@@ -661,6 +792,8 @@ class App:
         self._layout_preview()
 
     def _build_body(self):
+        if self.mode in ("land", "thumb"):
+            return self._build_mode_body()
         if getattr(self, "body", None) is not None:
             try:
                 self.body.destroy()
@@ -740,6 +873,46 @@ class App:
             self.rcanvas.bind("<Configure>", lambda e, c=self.rcanvas, w=self.right, wraps=self._wrap_right:
                               self._on_pane_configure(e, c, w, wraps))
 
+    def _build_mode_body(self):
+        """가로(16:9) · 썸네일 탭 — 왼쪽 설정 패널, 오른쪽 미리보기+진행 기록 (16:9)"""
+        if getattr(self, "body", None) is not None:
+            try:
+                self.body.destroy()
+            except Exception:
+                pass
+        body = tk.Frame(self.root, bg=BG)
+        body.pack(fill="both", expand=True, padx=8, pady=(7, 4))
+        self.body = body
+        self.pw = tk.PanedWindow(
+            body, orient=tk.HORIZONTAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
+            sashcursor="sb_h_double_arrow", showhandle=True, handlesize=14,
+            opaqueresize=True, bd=0, relief="flat", bg=LINE, sashpad=0)
+        self.pw.pack(fill="both", expand=True)
+        self.pw.bind("<Configure>", self._on_pw_configure)
+        self.pw.bind("<ButtonRelease-1>", self._on_sash_release)
+        h1, self.lcanvas, self.left = self._scroll_pane()
+        self.pw.add(h1, minsize=LEFT_MIN, stretch="always", sticky="nsew")
+        self._wrap_cur = self._wrap_left
+        state = self._mode_state.get(self.mode) if isinstance(self._mode_state, dict) else None
+        if self.mode == "land":
+            self.land_panel = mode_ui.LandscapePanel(self.left, self, state)
+            self.land_panel.pack(fill="both", expand=True)
+        else:
+            self.thumb_panel = mode_ui.ThumbnailPanel(self.left, self, state)
+            self.thumb_panel.pack(fill="both", expand=True)
+        tk.Frame(self.left, bg=BG, height=8).pack(fill="x")
+        self._bind_wheel(self.left, self.lcanvas)
+        self.lcanvas.bind("<Configure>", lambda e, c=self.lcanvas, w=self.left, wraps=self._wrap_left:
+                          self._on_pane_configure(e, c, w, wraps))
+        h2, self.rcanvas, self.right = self._scroll_pane()
+        self.pw.add(h2, minsize=RIGHT_MIN, stretch="always", sticky="nsew")
+        self._wrap_cur = self._wrap_right
+        self._card_preview(self.right)
+        self._card_log(self.right)
+        self._bind_wheel(self.right, self.rcanvas)
+        self.rcanvas.bind("<Configure>", lambda e, c=self.rcanvas, w=self.right, wraps=self._wrap_right:
+                          self._on_pane_configure(e, c, w, wraps))
+
     # ------------------------------------------------------------ 좌우 분할 · 미리보기 크기
     def _on_pw_configure(self, e):
         """처음 창이 뜨거나 창 폭이 바뀔 때 — 기억한 비율(기본 57:43)로 경계선을 잡음"""
@@ -760,7 +933,7 @@ class App:
         try:
             total = self.pw.winfo_width()
             if isinstance(total, int) and total > 200:
-                if self.layout == "3":
+                if self.layout == "3" and self.mode == "shorts":
                     a, b = self.split3
                     x1 = int(total * a)
                     x1 = max(LEFT_MIN3, min(x1, total - MID_MIN3 - RIGHT_MIN3 - 2 * SASH_W))
@@ -783,7 +956,7 @@ class App:
         try:
             total = self.pw.winfo_width()
             if isinstance(total, int) and total > 200:
-                if self.layout == "3":
+                if self.layout == "3" and self.mode == "shorts":
                     xs = [self.pw.sash_coord(i)[0] for i in (0, 1)]
                     if xs[0] < xs[1]:
                         self.split3 = [min(0.58, max(0.18, xs[0] / total)),
@@ -801,7 +974,7 @@ class App:
     def _preview_area(self):
         """미리보기가 차지할 수 있는 폭·높이(px) — 카드 머리·요약·버튼 자리는 빼 둠"""
         try:
-            if self.layout == "3":
+            if self.layout == "3" and self.mode == "shorts":
                 w = self.right.winfo_width()
                 h = getattr(self, "_col3_h", 0) or self.right.winfo_height()
                 if not isinstance(w, int) or w <= 1:
@@ -820,8 +993,12 @@ class App:
         return max(140, w - 54), max(150, h - 170)
 
     def _fit_preview_size(self):
-        """9:16 을 지키면서 그 칸에 가장 크게 들어가는 크기"""
+        """미리보기 비율 — 쇼츠는 9:16, 가로·썸네일은 16:9 로 그 칸에 가장 크게"""
         avail_w, avail_h = self._preview_area()
+        if self.mode in ("land", "thumb"):
+            w = min(avail_w, int(round(avail_h * 16 / 9)))
+            w = max(320, min(w, 1600))
+            return max(1, w), max(1, int(round(w * 9 / 16)))
         h = min(avail_h, int(round(avail_w * 16 / 9)))
         h = max(PV_MIN_H, min(h, 2000))
         return max(1, int(round(h * 9 / 16))), h
@@ -901,7 +1078,7 @@ class App:
         left.pack(side="left", padx=(14, 6), pady=9)
         self.tb_left = left
         tk.Label(left, text="🎬 쇼츠 메이커", bg=CARD, fg=HEAD, font=F_APP).pack(side="left")
-        tk.Label(left, text="v2", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
+        tk.Label(left, text="v1.1.0", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
             side="left", padx=(6, 10), pady=(9, 0))
         self.l_credit = tk.Label(left, text="제작자 Jang Juyoung", bg=CARD, fg="#5b6b7c",
                                  font=(FONT_NAME, 10, "bold"))
@@ -1001,6 +1178,9 @@ class App:
     def set_layout(self, mode):
         """레이아웃을 바꾼다 — 화면(카드)을 다시 만들고 고른 값을 창설정.json 에 남긴다"""
         mode = "3" if str(mode) == "3" else "2"
+        if self.mode != "shorts":
+            self.mode = "shorts"
+            self._sync_modebar()
         try:
             self.v_layout.set(mode)
         except Exception:
@@ -1068,6 +1248,8 @@ class App:
                 continue
             try:
                 out[name] = w.get("1.0", "end-1c")
+                if name == "cmd":
+                    self._last_cmd = out[name]
             except Exception:
                 pass
         return out
@@ -1296,7 +1478,8 @@ class App:
         body = self.card(self.left, "말자막 모양")
         top = tk.Frame(body, bg=CARD)
         top.grid(row=0, column=0, columnspan=8, sticky="w", pady=(0, 8))
-        ttk.Checkbutton(top, text="말자막 넣기", variable=self.v_sub).pack(side="left", padx=(0, 18))
+        ttk.Checkbutton(top, text="말자막 넣기 (끄면 음성 인식 없이 빠르게 제작)",
+                        variable=self.v_sub).pack(side="left", padx=(0, 18))
         ttk.Checkbutton(top, text="반응형 (말하는 단어 강조 + 톡 나타나기)", variable=self.v_react).pack(side="left")
 
         row1 = self.orow(body, 1, 2, key="s1")
@@ -1401,6 +1584,7 @@ class App:
         ttk.Checkbutton(foot, text="자동 미리보기", variable=self.v_autopv).pack(side="left")
         ttk.Button(foot, text="지금 그리기", command=lambda: self.schedule_preview(force=True)).pack(
             side="left", padx=(10, 0))
+        ttk.Button(foot, text="🖼 썸네일", command=self.goto_thumb).pack(side="left", padx=(8, 0))
         ttk.Button(foot, text="크게 보기", command=self.preview_big).pack(side="right")
         ttk.Button(foot, text="◀ 크기 ▶", command=self.cycle_preview_zoom).pack(side="right", padx=(0, 6))
 
@@ -1446,19 +1630,67 @@ class App:
     def _bottombar(self):
         bar = tk.Frame(self.root, bg=BG)
         bar.pack(fill="x", side="bottom", padx=10, pady=(0, 10))
-        self.b_go = ttk.Button(bar, text="▶  제작 시작", style="Go.TButton", command=self.start)
+        self.bottombar = bar
+        if self.mode == "land":
+            self.b_go = ttk.Button(bar, text="▶  16:9 제작 시작", style="Go.TButton",
+                                   command=self._start_land)
+        elif self.mode == "thumb":
+            self.b_go = ttk.Button(bar, text="💾  썸네일 저장", style="Go.TButton",
+                                   command=self._save_thumb)
+        else:
+            self.b_go = ttk.Button(bar, text="▶  제작 시작", style="Go.TButton", command=self.start)
         self.b_go.pack(side="left")
-        self.b_stop = ttk.Button(bar, text="■ 중지", command=self.stop, state="disabled")
+        if self.mode == "thumb":
+            self.b_stop = ttk.Button(bar, text="📺 유튜브 썸네일로 지정",
+                                     command=self._thumb_for_upload)
+        else:
+            self.b_stop = ttk.Button(bar, text="■ 중지", command=self.stop, state="disabled")
         self.b_stop.pack(side="left", padx=(10, 0))
         tk.Label(bar, textvariable=self.v_status, bg=BG, fg=MUTED, font=F_BOLD).pack(side="left", padx=(14, 10))
         self.pb = ttk.Progressbar(bar, mode="indeterminate", length=150)
         self.pb.pack(side="left")
-        for text, cmd in (("📁 완성 폴더", self.open_output_folder),
-                          ("가이드", lambda: self.open_path(sm.배경폴더 / "가이드_1080x1920.png")),
-                          ("설정.ini", lambda: self.open_path(sm.설정파일)),
-                          ("사용법", lambda: self.open_path(sm.BASE / "사용법.txt")),
-                          ("프리셋", lambda: self.open_path(sm.프리셋폴더))):
+        right = [("📁 완성 폴더", self.open_output_folder),
+                 ("가이드", lambda: self.open_path(sm.배경폴더 / "가이드_1080x1920.png")),
+                 ("설정.ini", lambda: self.open_path(sm.설정파일)),
+                 ("사용법", lambda: self.open_path(sm.BASE / "사용법.txt")),
+                 ("프리셋", lambda: self.open_path(sm.프리셋폴더))]
+        if self.mode == "land":
+            right = [("🖼 썸네일 만들기", self.goto_thumb), ("📁 완성 폴더", self.open_output_folder),
+                     ("설정.ini", lambda: self.open_path(sm.설정파일)),
+                     ("사용법", lambda: self.open_path(sm.BASE / "사용법.txt"))]
+        elif self.mode == "thumb":
+            right = [("📁 완성 폴더", self.open_output_folder),
+                     ("🎬 쇼츠로", lambda: self.set_mode("shorts")),
+                     ("설정.ini", lambda: self.open_path(sm.설정파일)),
+                     ("사용법", lambda: self.open_path(sm.BASE / "사용법.txt"))]
+        for text, cmd in right:
             ttk.Button(bar, text=text, command=cmd).pack(side="right", padx=3)
+
+    # ------------------------------------------------------------ 탭별 바로가기
+    def goto_thumb(self):
+        """지금 영상으로 썸네일 만들기 — 썸네일 탭으로 옮기고 원본을 넘겨 준다"""
+        src = ""
+        if self.mode == "land" and self.land_panel is not None:
+            src = self.land_panel.v["video"].get().strip()
+        if not src:
+            src = self.v_video.get().strip()
+        self.set_mode("thumb")
+        if self.thumb_panel is not None and src and Path(src).is_file():
+            self.thumb_panel.v["kind"].set("video")
+            self.thumb_panel.v["source"].set(src)
+            self.thumb_panel.extract()
+
+    def _start_land(self):
+        if self.land_panel is not None:
+            self.land_panel.start()
+
+    def _save_thumb(self):
+        if self.thumb_panel is not None:
+            self.thumb_panel.save()
+
+    def _thumb_for_upload(self):
+        if self.thumb_panel is not None:
+            self.thumb_panel.set_for_upload()
 
     # ------------------------------------------------------------ 유튜브 자동 업로드
     def _upload_bar(self):
@@ -1771,7 +2003,8 @@ class App:
             res = yu.upload_video(str(path), title, description=opts["설명"], tags=opts["태그"],
                                   privacy=opts["공개"], category=opts["카테고리"],
                                   add_shorts=opts["쇼츠태그"], base=sm.BASE, progress=prog,
-                                  log=lambda m: self.q.put(m))
+                                  log=lambda m: self.q.put(m),
+                                  thumbnail=(self.thumb_file or None))
         except Exception as e:
             res = {"ok": False, "error": str(e), "path": str(path), "url": ""}
         self.q.put(("yt", res))
@@ -2035,10 +2268,17 @@ class App:
     def update_summary(self, S=None):
         """미리보기 아래 한 줄 요약 — 자동 미리보기를 꺼 두어도 항상 지금 설정을 보여 줌"""
         try:
-            S = S or self.settings()
-            self.v_summary.set(sm.preview_summary(S, self.preview_title(S)))
+            self.v_summary.set(self.summary_text(S))
         except Exception:
             pass
+
+    def summary_text(self, S=None):
+        if self.mode == "land" and self.land_panel is not None:
+            return self.land_panel.summary()
+        if self.mode == "thumb" and self.thumb_panel is not None:
+            return self.thumb_panel.summary()
+        S = S or self.settings()
+        return sm.preview_summary(S, self.preview_title(S))
 
     def schedule_preview(self, force=False):
         if not self.ready:
@@ -2058,6 +2298,41 @@ class App:
         if self.pv_running:
             self.pv_pending = True
             return
+        if self.mode in ("land", "thumb"):
+            panel = self.land_panel if self.mode == "land" else self.thumb_panel
+            if panel is None:
+                return
+            self.update_summary()
+            mode = self.mode
+            if big:
+                size = (1280, 720) if mode == "thumb" else (1920, 1080)
+            else:
+                size = self._fit_preview_size()
+                self.pv_w, self.pv_h = size
+            out = sm.BASE / ("미리보기_크게.png" if big else "미리보기.png")
+            try:
+                if mode == "land":
+                    snap = panel.snapshot()
+                    self.pv_running = True
+
+                    def work():
+                        try:
+                            lm = mode_ui.lm
+                            lm.render_preview(self.ffmpeg, self.ffprobe, snap["video"], snap["start"],
+                                              snap["logos"], snap["S"], out, size=size)
+                            self.q.put(("pv_img", (str(out), big, mode)))
+                        except Exception as e:
+                            self.q.put(("pv_err", (str(e), big)))
+                        finally:
+                            self.q.put(("pv_done", None))
+
+                    threading.Thread(target=work, daemon=True).start()
+                else:
+                    panel.render_preview(out, size)
+                    self.apply_preview(str(out), big, mode)
+            except Exception as e:
+                self.pv_failed(str(e), big)
+            return
         S = self.settings()
         self.update_summary(S)
         title = self.preview_title(S)
@@ -2074,11 +2349,12 @@ class App:
         out = sm.BASE / ("미리보기_크게.png" if big else "미리보기.png")
         self.pv_running = True
         ffmpeg, ffprobe = self.ffmpeg, self.ffprobe
+        mode = self.mode
 
         def work():
             try:
                 sm.render_preview(ffmpeg, video, start, images, title, S, out, ffprobe, size=size)
-                self.q.put(("pv_img", (str(out), big)))
+                self.q.put(("pv_img", (str(out), big, mode)))
             except Exception as e:
                 self.q.put(("pv_err", (str(e), big)))
             finally:
@@ -2086,7 +2362,9 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def apply_preview(self, path, big):
+    def apply_preview(self, path, big, mode=None):
+        if mode is not None and mode != self.mode:
+            return                      # 탭을 바꾼 뒤 늦게 도착한 예전 미리보기 — 버림
         try:
             img = tk.PhotoImage(file=path)
         except Exception as e:
@@ -2098,7 +2376,7 @@ class App:
             win.configure(bg=PREVIEW_BG)
             win._img = img
             tk.Label(win, image=img, bg=PREVIEW_BG).pack(padx=6, pady=6)
-            tk.Label(win, text=sm.preview_summary(self.settings(), self.preview_title(self.settings())),
+            tk.Label(win, text=self.summary_text(),
                      bg=PREVIEW_BG, fg="#c9d2dc", font=F_SMALL).pack(pady=(0, 6))
         else:
             self.preview_img = img
@@ -2987,11 +3265,25 @@ class App:
                                 self.log(f"완성 폴더를 열었습니다: {self.v_out.get() or sm.완성}")
                         else:
                             self.v_status.set("끝났습니다 (저장된 파일 없음)")
+                    elif kind == "call":
+                        try:
+                            val()
+                        except Exception as e:
+                            self.log(f"※ 화면 갱신 중 오류: {e}")
                 else:
                     self.log(item)
         except queue.Empty:
             pass
-        self.root.after(100, self.pump)
+        except Exception as e:
+            try:
+                self.log(f"※ 화면 갱신 중 오류: {e}")
+            except Exception:
+                pass
+        finally:
+            try:
+                self.root.after(100, self.pump)     # 어떤 경우에도 다시 돎
+            except Exception:
+                pass
 
     # ------------------------------------------------------------ 상태 저장
     def load_state(self):
@@ -3001,7 +3293,19 @@ class App:
             return {}
 
     def save_state(self):
+        try:
+            self._capture_mode()
+        except Exception:
+            pass
+        texts = self._stash_texts()
+        try:
+            cmds = self.cmd.get("1.0", "end").rstrip("\n")
+            self._last_cmd = cmds
+        except Exception:
+            cmds = getattr(self, "_last_cmd", "")
         st = {
+            "tab": self.mode, "mode_state": self._mode_state,
+            "thumb_for_upload": getattr(self, "thumb_file", ""),
             "video": self.v_video.get(), "top": self.v_top.get(), "bottom": self.v_bot.get(),
             "bottom2": self.v_bot2.get(),
             "top_pct": self.v_lg_tp.get(), "top_x": self.v_lg_tx.get(), "top_y": self.v_lg_ty.get(),
@@ -3014,7 +3318,7 @@ class App:
             "edit_subs": self.v_edit.get(),
             "sub_gap": self.v_sgap.get(), "sub_pad": self.v_spad.get(), "reactive": self.v_react.get(),
             "sub_highlight": self.v_shi.get(),
-            "model": self.v_model.get(), "commands": self.cmd.get("1.0", "end").rstrip("\n"),
+            "model": self.v_model.get(), "commands": cmds,
             "job_title": self.job_title_text(),
             "crop_top": self.v_crop_t.get(), "crop_bottom": self.v_crop_b.get(),
             "zoom": self.v_zoom.get(), "hpan": self.v_hpan.get(), "vpan": self.v_vpan.get(),
@@ -3028,8 +3332,7 @@ class App:
             "open_done": self.v_open_done.get(),
             "yt_auto": self.v_yt.get(), "yt_privacy": privacy_key(self.v_privacy.get()),
             "yt_shorts_tag": self.v_hashtag.get(), "yt_tags": self.v_tags.get(),
-            "yt_desc": (self.txt_desc.get("1.0", "end").strip()
-                        if hasattr(self, "txt_desc") else self.yt_desc),
+            "yt_desc": (texts.get("txt_desc", self.yt_desc) or self.yt_desc),
             "overlay": self.overlay,
             "split": round(float(getattr(self, "split_ratio", 0.57)), 4),
             "layout": self.layout,
