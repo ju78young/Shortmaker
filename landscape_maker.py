@@ -407,13 +407,16 @@ def segment_rows(S):
 
 
 def enabled_segments(S, total=None):
-    """켜 둔 구간 [(번호, 시작초, 끝초)] — 끝이 비었거나 0 이면 영상 끝까지(0)"""
+    """켜 둔 구간 [(번호, 시작초, 끝초)] — 끝이 비었거나 0 이면 영상 끝까지(0)
+    켰는데 시작·끝을 모두 비웠으면 '영상 전체'로 봅니다(v1.1.0 과 같은 기본값)."""
     segs = []
+    empty_on = False
     for row in segment_rows(S):
         if not row["on"]:
             continue
         if not row["start"].strip() and not row["end"].strip():
-            continue                       # 빈 칸은 건너뜀
+            empty_on = True               # 빈 칸 — 다른 칸에 값이 있으면 건너뜀
+            continue
         start = parse_timecode(row["start"])
         end = parse_timecode(row["end"]) if row["end"].strip() else 0.0
         if end and end <= start:
@@ -421,6 +424,8 @@ def enabled_segments(S, total=None):
         if total and start >= total:
             raise ValueError(f"구간 {row['no']}: 시작({row['start']})이 영상 길이({fmt_clock(total)})보다 깁니다.")
         segs.append((row["no"], start, end))
+    if not segs and empty_on:
+        return [(1, 0.0, 0.0)]            # 전체 영상
     return segs
 
 
