@@ -2074,6 +2074,17 @@ def _preview_ffmpeg(ffmpeg, src, start, images, title, S, out_png, L, tmp, size,
     return out_png
 
 
+def open_photo(path):
+    """사진 열기 — 핸드폰 사진의 EXIF 회전 정보를 반영 (ffmpeg 이 자동으로 돌리는 것과 같게)"""
+    from PIL import Image, ImageOps
+    im = Image.open(path)
+    try:
+        im = ImageOps.exif_transpose(im)
+    except Exception:
+        pass
+    return im.convert("RGB")
+
+
 def cover_resize(im, W, H):
     """사진을 비율 그대로 W×H 에 꽉 채우고(cover) 넘치는 부분을 가운데 기준으로 잘라 냄
     — ffmpeg 의 scale=…:force_original_aspect_ratio=increase,crop=… 와 같은 계산"""
@@ -2110,7 +2121,7 @@ def _preview_pillow(out_png, frame_path, images, title, S, L, size, sample=None,
                           (base.width - W) // 2 + W, (base.height - H) // 2 + H))
     elif S["화면모드"] == "image" and bg and Path(bg).is_file():
         try:
-            base = cover_resize(Image.open(bg).convert("RGB"), W, H)
+            base = cover_resize(open_photo(bg), W, H)
         except Exception as e:
             log(f"  배경 사진을 읽지 못했습니다 — 배경색으로 대신합니다: {e}")
             base = Image.new("RGB", (W, H), _rgb(S["배경색"], (0, 0, 0)))
