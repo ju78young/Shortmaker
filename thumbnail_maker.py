@@ -384,7 +384,7 @@ def _t_split(canvas, ctx):
     d = ImageDraw.Draw(canvas)
     d.polygon([(int(w * 0.34), 0), (int(w * 0.36), 0), (int(w * 0.22), h), (int(w * 0.20), h)], fill=acc)
     d.text((64, 50), (ctx["badge"] or "NEWS"), font=_font(ctx["font"], 42), fill=(255, 255, 255))
-    _text_block(d, ctx["title"], ctx["font"], (64, 190), int(w * 0.52), 112, (255, 255, 255),
+    _text_block(d, ctx["title"], ctx["font"], (64, 190), int(w * 0.30), 96, (255, 255, 255),
                 stroke=5, max_lines=3)
     if ctx["subtitle"]:
         _text_block(d, ctx["subtitle"], ctx["font"], (64, h - 120), int(w * 0.5), 38,
@@ -421,7 +421,7 @@ def _t_neon_yellow(canvas, ctx):
     acc = _hex(ctx["accent"], (255, 212, 0))
     d.rectangle([0, 0, 18, h], fill=acc)
     d.text((70, 54), ctx["badge"] or "BEST", font=_font(ctx["font"], 44), fill=acc)
-    _text_block(d, ctx["title"], ctx["font"], (66, 160), int(w * 0.56), 150, acc,
+    _text_block(d, ctx["title"], ctx["font"], (66, 160), int(w * 0.46), 138, acc,
                 stroke=9, stroke_fill=(0, 0, 0), max_lines=3)
     if ctx["subtitle"]:
         _text_block(d, ctx["subtitle"], ctx["font"], (70, h - 116), int(w * 0.55), 40,
@@ -497,7 +497,7 @@ def _t_cutout(canvas, ctx):
     d = ImageDraw.Draw(canvas)
     d.rounded_rectangle([60, 56, 60 + 210, 56 + 72], radius=16, fill=(0, 0, 0))
     d.text((72, 66), ctx["badge"] or "인물", font=_font(ctx["font"], 44), fill=(255, 255, 255))
-    _text_block(d, ctx["title"], ctx["font"], (58, 190), int(w * 0.50), 108, (255, 255, 255),
+    _text_block(d, ctx["title"], ctx["font"], (58, 190), int(w * 0.46), 104, (255, 255, 255),
                 stroke=8, max_lines=3)
     if ctx["subtitle"]:
         _text_block(d, ctx["subtitle"], ctx["font"], (62, h - 118), int(w * 0.48), 38, (20, 20, 20),
@@ -524,8 +524,9 @@ def _t_two_split(canvas, ctx):
     d.text((half, h // 2 - 6), "VS", font=_font(ctx["font"], 62), fill=(220, 20, 30), anchor="mm")
     _text_block(d, ctx["title"], ctx["font"], (40, 50), half - 100, 92, (255, 255, 255),
                 stroke=6, max_lines=2)
-    if ctx["subtitle"]:
-        _text_block(d, ctx["subtitle"], ctx["font"], (half + 50, 50), half - 90, 92, (255, 255, 255),
+    right_text = ctx["subtitle"] or ctx["title"]
+    if right_text:
+        _text_block(d, right_text, ctx["font"], (half + 46, 48), half - 80, 76, (255, 255, 255),
                     stroke=6, max_lines=2)
 
 
@@ -668,10 +669,15 @@ BUILDERS = {
 
 def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="",
            accent="FF2B2B", font_path=None, cutout=None, out=None, size=SIZE):
-    """썸네일 한 장 그리기 (PNG/JPG). out 을 주면 파일로 저장하고 경로를 돌려줍니다."""
+    """썸네일 한 장 그리기 (PNG/JPG). out 을 주면 파일로 저장하고 경로를 돌려줍니다.
+    템플릿은 1280x720 기준으로 그린 뒤, 다른 크기를 원하면 비율 그대로 줄입니다
+    (작은 미리보기에서도 글자·여백 비율이 같게)."""
     from PIL import Image
     W, H = int(size[0]), int(size[1])
-    canvas = Image.new("RGB", (W, H), (18, 20, 26))
+    full_w, full_h = SIZE
+    scale_down = (W, H) != (full_w, full_h)
+    draw_w, draw_h = (full_w, full_h) if scale_down else (W, H)
+    canvas = Image.new("RGB", (draw_w, draw_h), (18, 20, 26))
     photo = _photo(image)
     cut = cutout if cutout is not None else None
     if isinstance(cut, (str, Path)):
@@ -682,6 +688,8 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
            "font": font_path, "accent_yellow": True}
     builder = BUILDERS.get(str(template), _t_news)
     builder(canvas, ctx)
+    if scale_down:
+        canvas = canvas.resize((W, H), Image.LANCZOS)
     if out:
         out = Path(out)
         out.parent.mkdir(parents=True, exist_ok=True)
