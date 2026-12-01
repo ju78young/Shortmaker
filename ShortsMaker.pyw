@@ -75,7 +75,7 @@ VIDEO_TYPES = [("동영상", " ".join("*" + e for e in sorted(sm.VIDEO_EXT))), (
 IMAGE_TYPES = [("이미지", " ".join("*" + e for e in sm.IMAGE_EXT)), ("모든 파일", "*.*")]
 
 STYLE_LABELS = {"박스": "박스 (글자 길이에 맞춤)", "바": "바 (화면 폭 전체)", "테두리": "테두리만 (박스 없음)"}
-MODE_LABELS = {"black": "검정 배경", "blur": "blur 배경", "crop": "꽉 채우기"}
+MODE_LABELS = {"black": "검정 배경", "blur": "blur 배경", "crop": "꽉 채우기", "image": "사진 배경"}
 ACCEL_CHOICES = {"자동": "자동", "GPU": "gpu", "CPU": "cpu"}
 ACCEL_BACK = {"gpu": "GPU", "cpu": "CPU", "자동": "자동"}
 ENCODER_AUTO, ENCODER_CPU = "자동 (GPU 우선)", "CPU (libx264)"
@@ -87,7 +87,7 @@ HELP = ("한 줄에 쇼츠 1개 ─ 시작-끝 제목   (시간과 제목 사이
 
 # 프리셋 값을 GUI 칸에 직접 넣는 키 / 나머지는 '덮어쓰기'로 설정에만 반영
 GUI_PRESET_KEYS = {
-    "화면모드", "배경색", "세로이동", "위자르기", "아래자르기",
+    "화면모드", "배경색", "배경이미지", "세로이동", "위자르기", "아래자르기",
     "원본확대", "가로이동", "원본세로이동",
     "상단크기", "상단가로", "상단세로",
     "하단크기", "하단가로", "하단세로",
@@ -381,8 +381,10 @@ class App:
         self.v_sub = tk.BooleanVar(value=st.get("sub", S["자막"]))
         self.v_title = tk.BooleanVar(value=st.get("title", S["제목"]))
         self.v_job_title = tk.StringVar(value=str(st.get("job_title", "")))
-        self.v_mode = tk.StringVar(value=st.get("mode", S["화면모드"]))
+        self.v_mode = tk.StringVar(value=st.get("mode") if st.get("mode") in MODE_LABELS
+                                    else S["화면모드"])
         self.v_bgcolor = tk.StringVar(value=st.get("bg_color", S["배경색"] or "000000"))
+        self.v_bgimage = tk.StringVar(value=str(st.get("bg_image", S.get("배경이미지") or "")))
         self.v_vshift = tk.StringVar(value=str(st.get("vshift", S["세로이동"])))
         self.v_zoom = tk.StringVar(value=str(st.get("zoom", f"{S['원본확대']:g}")))
         self.v_hpan = tk.StringVar(value=str(st.get("hpan", f"{S['가로이동']:g}")))
@@ -455,7 +457,8 @@ class App:
 
         # 설정이 바뀌면 미리보기 다시 (디바운스)
         self.preview_vars = [
-            self.v_video, self.v_top, self.v_bot, self.v_bot2, self.v_mode, self.v_bgcolor, self.v_vshift,
+            self.v_video, self.v_top, self.v_bot, self.v_bot2, self.v_mode, self.v_bgcolor, self.v_bgimage,
+            self.v_vshift,
             self.v_lg_tp, self.v_lg_tx, self.v_lg_ty, self.v_lg_bp, self.v_lg_bx, self.v_lg_by,
             self.v_lg_b2p, self.v_lg_b2x, self.v_lg_b2y,
             self.v_zoom, self.v_hpan, self.v_vpan,
@@ -1201,10 +1204,13 @@ class App:
         body = self.card(self.left, "배경")
         row0 = self.orow(body, 0, 2, key="bg0")
         c = self.cell(row0, 0, 0, "화면 모드")
-        for key in ("black", "blur", "crop"):
-            tk.Radiobutton(c, text=MODE_LABELS[key], variable=self.v_mode, value=key,
+        modes = tk.Frame(c, bg=CARD)
+        modes.pack(fill="x")
+        for i, key in enumerate(("black", "blur", "crop", "image")):
+            tk.Radiobutton(modes, text=MODE_LABELS[key], variable=self.v_mode, value=key,
                            bg=CARD, fg=TEXT, font=F_BODY, activebackground=CARD,
-                           selectcolor=CARD, highlightthickness=0, bd=0).pack(side="left", padx=(0, 14))
+                           selectcolor=CARD, highlightthickness=0, bd=0, anchor="w").grid(
+                row=i // 2, column=i % 2, sticky="w", padx=(0, 8), pady=(0, 1))
         c = self.cell(row0, 0, 1, "배경색 (black 모드)", pad=(0, 0))
         self.btn_bg = self.color_button(c, self.v_bgcolor, "배경색", "000000")
 
@@ -1233,7 +1239,17 @@ class App:
         ttk.Spinbox(c, from_=-900, to=900, increment=10, width=7, textvariable=self.v_vshift,
                     font=F_INPUT).pack(side="left")
         tk.Label(c, text="0 = 가운데", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
-        self.hint(body, 3, "확대·이동은 상·하단 로고 자리를 그대로 두고 영상 안쪽만 당깁니다 — 16:9 원본의 가운데나 끝부분을 골라 확대할 때 쓰세요 · 자르기는 원본에 박힌 뉴스 자막 띠 등을 덜어냅니다")
+
+        row3 = self.orow(body, 3, 1, key="bg3")
+        c = self.cell(row3, 0, 0, "배경 사진 (사진 배경)", pad=(0, 0))
+        line = tk.Frame(c, bg=CARD)
+        line.pack(fill="x")
+        ttk.Entry(line, textvariable=self.v_bgimage, font=F_INPUT).pack(side="left", fill="x", expand=True)
+        ttk.Button(line, text="사진 선택", command=self.pick_bg_image).pack(side="left", padx=(6, 0))
+        ttk.Button(line, text="✕", width=3, command=lambda: self.v_bgimage.set("")).pack(side="left", padx=(4, 0))
+
+        self.hint(body, 4, "확대·이동은 상·하단 로고 자리를 그대로 두고 영상 안쪽만 당깁니다 — 16:9 원본의 가운데나 끝부분을 골라 확대할 때 쓰세요 · 자르기는 원본에 박힌 뉴스 자막 띠 등을 덜어냅니다\n"
+                           "배경 사진 = PNG·JPG·WEBP·BMP 아무 비율이나 — 1080x1920 을 비율 그대로 꽉 채우고(늘어나지 않음) 넘치는 부분만 가운데 기준으로 잘라 냅니다 · 비우면 '배경' 폴더의 배경.jpg 를 씁니다")
 
     def _card_title(self):
         body = self.card(self.left, "제목 모양", "제목을 적으면 미리보기·유튜브 제목에 바로 반영")
@@ -2247,6 +2263,16 @@ class App:
         if p:
             var.set(p)
 
+    def pick_bg_image(self):
+        """[사진 선택] — 배경 사진을 고르고 화면 모드를 '사진 배경'으로 바꿔 바로 미리보기에 보여 줌"""
+        start = Path(self.v_bgimage.get()).parent if self.v_bgimage.get() else sm.배경폴더
+        p = filedialog.askopenfilename(title="배경 사진 선택 (1080x1920 에 꽉 채워 깔립니다)",
+                                       initialdir=start, filetypes=IMAGE_TYPES)
+        if p:
+            self.v_bgimage.set(p)
+            self.v_mode.set("image")
+            self.schedule_preview(force=True)
+
     def pick_out(self):
         p = filedialog.askdirectory(title="저장 폴더 선택", initialdir=self.v_out.get() or sm.완성)
         if p:
@@ -2550,6 +2576,8 @@ class App:
             self.v_mode.set(vals["화면모드"])
         if "배경색" in vals:
             self.v_bgcolor.set(str(vals["배경색"]).lstrip("#").upper())
+        if "배경이미지" in vals:
+            self.v_bgimage.set("" if vals["배경이미지"] in (None, "") else str(vals["배경이미지"]))
         if num("세로이동"):
             self.v_vshift.set(num("세로이동"))
         if num("위자르기"):
@@ -2657,6 +2685,7 @@ class App:
         S["srt저장"] = self.v_srt.get()
         S["화면모드"] = self.v_mode.get() if self.v_mode.get() in MODE_LABELS else "black"
         S["배경색"] = self.v_bgcolor.get()
+        S["배경이미지"] = self.v_bgimage.get().strip()
         S["가속"] = ACCEL_CHOICES.get(self.v_accel.get(), "자동")
         S["영상인코더"] = "cpu" if self.v_encoder.get().startswith("CPU") else "자동"
 
@@ -2993,6 +3022,7 @@ class App:
             "title_size": self.v_tsize.get(), "title_ratio": self.v_tratio.get(), "title_y": self.v_ty.get(),
             "title_color": self.v_tcolor.get(),
             "mode": self.v_mode.get(), "bg_color": self.v_bgcolor.get(), "vshift": self.v_vshift.get(),
+            "bg_image": self.v_bgimage.get().strip(),
             "bar_h": self.v_barh.get(), "accel": self.v_accel.get(), "encoder": self.v_encoder.get(),
             "auto_preview": self.v_autopv.get(), "preset": self.v_preset.get(),
             "open_done": self.v_open_done.get(),

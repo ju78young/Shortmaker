@@ -101,7 +101,12 @@ GPU정밀도 = float16
 이미지여백_퍼센트 = 3
 배경색 = 000000
 ; black = 배경색으로 채우기 / blur = 영상을 흐리게 깔기 / crop = 가운데만 잘라 꽉 채우기(이미지 안 씀)
+; image = 배경 사진을 1080x1920 에 비율 그대로 꽉 채워(cover) 깔고 그 위에 영상·로고·제목·자막을 올림
 화면모드 = black
+; 배경 사진 (화면모드 = image 일 때 깔립니다) — PNG/JPG/JPEG/WEBP/BMP
+;   화면 비율과 사진 비율이 달라도 늘어나지 않습니다 — 꽉 차게 키운 뒤 넘치는 부분을 가운데 기준으로 잘라 냅니다.
+;   비워 두면 '배경' 폴더의 배경.png / 배경.jpg / 배경.jpeg / 배경.webp / 배경.bmp 를 찾아 씁니다.
+배경이미지 =
 ; 영상 위치: 0 = 정가운데, 음수 = 위로, 양수 = 아래로 (픽셀)
 영상_세로이동 = 0
 ; 원본 영상의 위/아래를 잘라냄(%) — 원본에 박힌 뉴스 자막 띠 등을 없앨 때
@@ -191,7 +196,7 @@ GPU정밀도 = float16
 
 # 프리셋(.json)에 담는 설정 — 이 키들만 저장·적용합니다
 PRESET_KEYS = (
-    "화면모드", "배경색", "세로이동", "위자르기", "아래자르기",
+    "화면모드", "배경색", "배경이미지", "세로이동", "위자르기", "아래자르기",
     "원본확대", "가로이동", "원본세로이동",
     "상단크기", "상단가로", "상단세로",
     "하단크기", "하단가로", "하단세로",
@@ -335,7 +340,7 @@ def load_settings():
         style = "박스"
 
     mode = s("배경", "화면모드").lower()
-    if mode not in ("black", "blur", "crop"):
+    if mode not in ("black", "blur", "crop", "image"):
         mode = "black"
 
     # 이미지 맞춤: '자동'(빈 자리에 맞춰 키우거나 줄임) / '원래크기'(키우지 않음)
@@ -363,6 +368,7 @@ def load_settings():
         "이미지맞춤": fit,
         "이미지여백": max(0.0, min(20.0, n("배경", "이미지여백_퍼센트", float))),
         "배경색": s("배경", "배경색"),
+        "배경이미지": s("배경", "배경이미지"),
         "화면모드": mode,
         "세로이동": n("배경", "영상_세로이동"),
         "위자르기": max(0.0, min(45.0, n("배경", "위자르기_퍼센트", float))),
@@ -1184,6 +1190,23 @@ def video_duration(ffprobe, video):
 
 
 # ---------------------------------------------------------------- 배경
+def find_background(S, quiet=True):
+    """배경 사진 경로 — 설정.ini 배경이미지 > 배경/배경.png·배경.jpg… > 없음
+    화면모드가 image 일 때만 화면 바탕으로 깔린다."""
+    raw = (S or {}).get("배경이미지")
+    if raw:
+        p = resolve(raw)
+        if p and Path(p).is_file():
+            return Path(p)
+        if not quiet:
+            log(f"  배경 사진을 찾을 수 없습니다: {raw}")
+    for e in IMAGE_EXT:
+        c = 배경폴더 / f"배경{e}"
+        if c.is_file():
+            return c
+    return None
+
+
 def find_images(S):
     """(상단, 하단1, 하단2) 이미지 경로. 설정.ini 값 > 배경/상단.png·하단.png·하단2.png > 없음"""
     found = []
@@ -1472,7 +1495,11 @@ def title_font_size(S, title):
 
 def preview_summary(S, title=""):
     """미리보기 아래에 한 줄로 보여 줄 요약 — 예) 배경: blur · 자막: 바(110px) · 제목: 75%"""
-    mode = {"black": "검정 배경", "blur": "blur", "crop": "꽉 채우기"}.get(S["화면모드"], S["화면모드"])
+    mode = {"black": "검정 배경", "blur": "blur", "crop": "꽉 채우기",
+            "image": "사진"}.get(S["화면모드"], S["화면모드"])
+    if S["화면모드"] == "image":
+        bg = find_background(S)
+        mode += f"({bg.name})" if bg else "(사진 없음)"
     parts = [f"배경: {mode}"]
     zoom = float(S.get("원본확대", 100) or 100)
     px = float(S.get("가로이동", 0) or 0)
@@ -1783,9 +1810,11 @@ def write_overlay(chunks, title, dur, tmp, S, srt_out, L, animate=True):
 
 
 # ---------------------------------------------------------------- 영상 합성
-def image_inputs(images):
+def image_inputs(images, bg=None):
     """ffmpeg 입력 인자와 이미지 번호 목록. 0번은 원본 영상
-    images = (상단, 하단1, 하단2) — 빈 자리는 None"""
+    images = (상단, 하단1, 하단2) — 빈 자리는 None
+    bg = 배경 사진 — 있으면 로고 뒤 번호로 하나 더 넣고 그 번호를 함께 돌려줌
+    돌려주는 값: (입력 인자, 로고 번호 3개, 배경 사진 번호 또는 None)"""
     args, idx, n = [], [], 1
     for p in (images or ()):
         if p:
@@ -1794,13 +1823,19 @@ def image_inputs(images):
             n += 1
         else:
             idx.append(None)
-    return args, idx
+    bg_idx = None
+    if bg:
+        args += ["-loop", "1", "-framerate", "30", "-i", str(bg)]
+        bg_idx = n
+    return args, idx, bg_idx
 
 
-def build_filter(idx, has_sub, S, L=None):
-    """화면 쌓기: 바탕(배경색/흐림) → 상단 로고 → 하단 로고 1·2 → 영상 → 제목·자막
+def build_filter(idx, has_sub, S, L=None, bg_idx=None):
+    """화면 쌓기: 바탕(배경색/흐림/사진) → 상단 로고 → 하단 로고 1·2 → 영상 → 제목·자막
     L = compute_layout 결과 — 로고는 크기·위치까지 계산된 그 자리 그대로 올림
-    확대·이동이 있으면 원본을 먼저 crop=w:h:x:y 로 골라낸 뒤 화면 크기로 키움(crop → scale)"""
+    확대·이동이 있으면 원본을 먼저 crop=w:h:x:y 로 골라낸 뒤 화면 크기로 키움(crop → scale)
+    bg_idx = 배경 사진 입력 번호 — image 모드에서 화면을 꽉 채워(cover) 깔고 그 위에 로고를 올림"""
+    mode = S["화면모드"]
     if L is None:
         L = compute_layout(S, (1920, 1080), None, None)
     off = S["세로이동"]
@@ -1821,14 +1856,22 @@ def build_filter(idx, has_sub, S, L=None):
               f"trunc((iw-ow)*{fx}):trunc(ih*{t:.4f}+(ih*{keep}-oh)*{fy})[v0];")
     else:
         g += "[v0];"
-    if S["화면모드"] == "crop":
+    if mode == "crop":
         g += (f"[v0]scale={가로}:{세로}:force_original_aspect_ratio=increase,"
               f"crop={가로}:{세로},setsar=1[comp]")
     else:
-        if S["화면모드"] == "blur":
+        if mode == "blur":
             g += (f"[v0]split=2[src][bsrc];"
                  f"[bsrc]scale={가로}:{세로}:force_original_aspect_ratio=increase,"
                  f"crop={가로}:{세로},boxblur=25:5,eq=brightness=-0.08,setsar=1[base0];")
+        elif mode == "image" and bg_idx is not None:
+            # 바탕을 원본 프레임에서 만들어(시간을 영상과 맞춘 뒤) 배경 사진을 꽉 채워 덮음
+            # cover = 비율을 지켜 키우고(force_original_aspect_ratio=increase) 넘친 부분을 가운데 기준으로 잘라 냄
+            g += (f"[v0]split=2[src][bsrc];"
+                  f"[bsrc]scale={가로}:{세로},setsar=1,format=yuv420p[basec];"
+                  f"[{bg_idx}:v]scale={가로}:{세로}:force_original_aspect_ratio=increase,"
+                  f"crop={가로}:{세로},setsar=1,format=yuv420p[bgimg];"
+                  f"[basec][bgimg]overlay=0:0[base0];")
         else:
             color = S["배경색"] if re.fullmatch(r"[0-9A-Fa-f]{6}", S["배경색"] or "") else "000000"
             # 바탕을 원본 프레임에서 만들어(전부 칠함) 영상과 시간이 정확히 맞게 함
@@ -1863,15 +1906,15 @@ def encoder_args(name, S):
     return ["-c:v", "libx264", "-preset", "medium", "-crf", str(S["crf"])]
 
 
-def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None):
+def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, bg=None):
     global _nvenc_broken
-    img_args, idx = image_inputs(images)
+    img_args, idx, bg_idx = image_inputs(images, bg)
     head = [
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
         *([] if LOG_HOOK else ["-stats"]),
         "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
         *img_args,
-        "-filter_complex", build_filter(idx, has_sub, S, L),
+        "-filter_complex", build_filter(idx, has_sub, S, L, bg_idx),
         "-map", "[v]", "-map", "0:a:0?", "-t", f"{dur:.3f}",
     ]
     tail = ["-pix_fmt", "yuv420p", "-r", "30",
@@ -2009,15 +2052,15 @@ def dummy_frame_png(path, size=DUMMY_SIZE, label="샘플 화면"):
     return path
 
 
-def _preview_ffmpeg(ffmpeg, src, start, images, title, S, out_png, L, tmp, size, is_image=False):
+def _preview_ffmpeg(ffmpeg, src, start, images, title, S, out_png, L, tmp, size, is_image=False, bg=None):
     if not ffmpeg:
         raise RuntimeError("ffmpeg 없음")
     sample = sample_chunks() if S["자막"] else []
     has_overlay = bool(sample or title)
     if has_overlay:
         write_overlay(sample, title, 5, tmp, S, None, L, animate=False)
-    img_args, idx = image_inputs(images)
-    g = build_filter(idx, has_overlay, S, L)
+    img_args, idx, bg_idx = image_inputs(images, bg)
+    g = build_filter(idx, has_overlay, S, L, bg_idx)
     g = g[:-3] + f",scale={size[0]}:{size[1]}:flags=lanczos,setsar=1[v]"
     cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
     if is_image:
@@ -2031,7 +2074,18 @@ def _preview_ffmpeg(ffmpeg, src, start, images, title, S, out_png, L, tmp, size,
     return out_png
 
 
-def _preview_pillow(out_png, frame_path, images, title, S, L, size, sample=None):
+def cover_resize(im, W, H):
+    """사진을 비율 그대로 W×H 에 꽉 채우고(cover) 넘치는 부분을 가운데 기준으로 잘라 냄
+    — ffmpeg 의 scale=…:force_original_aspect_ratio=increase,crop=… 와 같은 계산"""
+    from PIL import Image
+    scale = max(W / max(1, im.width), H / max(1, im.height))
+    nw, nh = max(W, int(round(im.width * scale))), max(H, int(round(im.height * scale)))
+    im = im.resize((nw, nh), Image.LANCZOS)
+    x, y = (nw - W) // 2, (nh - H) // 2
+    return im.crop((x, y, x + W, y + H))
+
+
+def _preview_pillow(out_png, frame_path, images, title, S, L, size, sample=None, bg=None):
     """ffmpeg 없이(또는 실패 시) Pillow 로 같은 배치를 그립니다 — 영상이 없을 때 쓰는 길"""
     from PIL import Image, ImageDraw, ImageFilter
     W, H = 가로, 세로
@@ -2054,6 +2108,12 @@ def _preview_pillow(out_png, frame_path, images, title, S, L, size, sample=None)
                            Image.LANCZOS)
         base = base.crop(((base.width - W) // 2, (base.height - H) // 2,
                           (base.width - W) // 2 + W, (base.height - H) // 2 + H))
+    elif S["화면모드"] == "image" and bg and Path(bg).is_file():
+        try:
+            base = cover_resize(Image.open(bg).convert("RGB"), W, H)
+        except Exception as e:
+            log(f"  배경 사진을 읽지 못했습니다 — 배경색으로 대신합니다: {e}")
+            base = Image.new("RGB", (W, H), _rgb(S["배경색"], (0, 0, 0)))
     else:
         base = Image.new("RGB", (W, H), _rgb(S["배경색"], (0, 0, 0)))
 
@@ -2138,15 +2198,18 @@ def _preview_pillow(out_png, frame_path, images, title, S, L, size, sample=None)
 
 
 def render_preview(ffmpeg, video, start, images, title, S, out_png, ffprobe=None,
-                   size=(540, 960), subtitle_sample=None):
+                   size=(540, 960), subtitle_sample=None, bg=None):
     """한 장 미리보기를 PNG 로 저장.
     - 원본 영상이 있으면 그 첫 장면 위에 제목·예시 자막을 입혀서 (ffmpeg)
-    - 영상을 고르지 않았으면 샘플 화면을 만들어 같은 방식으로 (ffmpeg, 안 되면 Pillow)"""
+    - 영상을 고르지 않았으면 샘플 화면을 만들어 같은 방식으로 (ffmpeg, 안 되면 Pillow)
+    bg = 배경 사진 (image 모드) — 비우면 설정.ini 배경이미지 > 배경/배경.* 에서 찾음"""
     out_png = Path(out_png)
     video = Path(video) if video else None
     images = tuple(images or ())
     if len(images) < 3:
         images = images + (None,) * (3 - len(images))
+    if bg is None and S["화면모드"] == "image":
+        bg = find_background(S)
     vsize = None
     if video:
         vsize = probe_size(ffprobe, video) if ffprobe else None
@@ -2158,16 +2221,16 @@ def render_preview(ffmpeg, video, start, images, title, S, out_png, ffprobe=None
         tmp = Path(t)
         if video:
             return _preview_ffmpeg(ffmpeg, video, start, images, title, S, out_png, L, tmp,
-                                   size, is_image=False)
+                                   size, is_image=False, bg=bg)
         dummy = tmp / "dummy.png"
         dummy_frame_png(dummy)
         if ffmpeg:
             try:
                 return _preview_ffmpeg(ffmpeg, dummy, 0.0, images, title, S, out_png, L, tmp,
-                                       size, is_image=True)
+                                       size, is_image=True, bg=bg)
             except Exception as e:
                 log(f"  ※ ffmpeg 미리보기가 안 되어 그림으로 대신합니다: {e}")
-        return _preview_pillow(out_png, dummy, images, title, S, L, size, subtitle_sample)
+        return _preview_pillow(out_png, dummy, images, title, S, L, size, subtitle_sample, bg=bg)
 
 
 # ---------------------------------------------------------------- 처리 흐름
@@ -2240,7 +2303,7 @@ def retime_words(a, b, text):
 
 
 def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_stop=None, edit_cb=None,
-                upload_cb=None):
+                upload_cb=None, bg=None):
     """영상 하나에서 여러 구간을 쇼츠로 제작. images = (상단, 하단). 만든 파일 목록을 돌려줌
     edit_cb(번호, 전체수, 제목, 시작, 길이, 자막목록, 기록에서불러옴) -> 고친 목록 / 'retry' / None(취소)
     upload_cb(파일, 제목) -> {ok, url, error, ...}  (있으면 제작 직후 유튜브에 올림)"""
@@ -2250,6 +2313,10 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
     made = []
     images = list(images or []) + [None] * (3 - len(images or []))
     top, bot, bot2 = images[0], images[1], images[2]
+    if bg is None and S["화면모드"] == "image":        # 배경 사진 — UI 에서 고른 값 > 설정.ini > 배경/배경.*
+        bg = find_background(S, quiet=False)
+    if bg and S["화면모드"] != "image":
+        log("  ※ 배경 사진은 화면모드가 'image'일 때만 깔립니다 — 지금은 쓰지 않습니다.")
     L = layout_for(ffprobe, video, images, S)
     log(f"  상단: {top.name if top else '없음'} / 하단: {bot.name if bot else '없음'}"
         f" / 하단2: {bot2.name if bot2 else '없음'}"
@@ -2273,11 +2340,15 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
             extra = f" · 크기 {zoom:g}%" if abs(zoom - 100) >= 0.5 else ""
             log(f"  {where} 로고: {p.name} → {w}x{h}px, 가로 {x}px·위에서 {y}px"
                 f" (빈 자리 1080x{room}px){extra}")
-        elif S["화면모드"] == "crop":
+        elif S["화면모드"] in ("crop", "image"):
             log(f"  {where} 로고: {p.name} — '꽉 채우기' 모드에서는 들어가지 않습니다.")
         else:
             log(f"  {where} 로고: {p.name} — 영상이 화면을 다 써서 넣을 자리가 없습니다.")
     log("  가속: " + gpu_status(ffmpeg, S)["summary"])
+    if S["화면모드"] == "image":
+        log(f"  배경 사진: {bg.name if bg else '없음 — 배경색으로 채웁니다'}")
+        if bg:
+            log("    1080x1920 에 비율 그대로 꽉 채우고(cover) 넘치는 부분은 가운데 기준으로 자릅니다")
 
     for idx, (start, dur, label) in enumerate(jobs, 1):
         if should_stop and should_stop():
@@ -2326,7 +2397,7 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
                 # .srt 를 영상 옆(같은 이름)에 두면 재생기가 자동으로 불러와 자막이 2개로 보이므로 하위 폴더에 저장
                 srt_out = (out.parent / "자막파일" / f"{out.stem}.srt") if S["srt저장"] else None
                 write_overlay(chunks, title, dur, tmp, S, srt_out, L)
-            make_short(ffmpeg, video, start, dur, out, images, has_overlay, tmp, S, L)
+            make_short(ffmpeg, video, start, dur, out, images, has_overlay, tmp, S, L, bg=bg)
         made.append(out)
         log(f"  ✔ 저장: {out}")
         if upload_cb:
