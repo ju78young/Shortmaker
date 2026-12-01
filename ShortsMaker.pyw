@@ -30,7 +30,7 @@ sys.path.insert(0, str(HERE))
 import shorts_maker as sm  # noqa: E402
 import license_manager as lic  # noqa: E402   정품 인증
 import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
-import mode_ui  # noqa: E402                  v1.1.0 — 가로 16:9 · 썸네일 탭
+import mode_ui  # noqa: E402                  v1.2.0 — 구간 4개 · 그림 배경 자동 찾기 · 썸네일 17종
 
 STATE_FILE = sm.BASE / "창설정.json"
 # 글씨 크기 — 카드 제목 13pt, 항목 라벨 12pt(주요 라벨 굵게), 입력칸 12pt
@@ -131,7 +131,9 @@ def privacy_key(value):
 
 
 def dpi_aware():
-    """Windows 고해상도 화면에서 글자가 뿌옇게 번지는 것 방지"""
+    """Windows 고해상도 화면에서 글자가 뿌옇게 번지는 것 방지 (맥·리눅스에서는 그냥 넘어감)"""
+    if not sys.platform.startswith("win"):
+        return
     try:
         import ctypes
     except Exception:
@@ -290,7 +292,7 @@ class App:
         sm.LOG_HOOK = lambda line: self.q.put(line)
         self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
 
-        root.title("쇼츠 메이커 v1.1.0 · 제작자 Jang Juyoung")
+        root.title("쇼츠 메이커 v1.2.0 · 제작자 Jang Juyoung")
         try:
             sw, sh = int(root.winfo_screenwidth()), int(root.winfo_screenheight())
         except Exception:
@@ -617,7 +619,7 @@ class App:
         self._build_body()
         self._sync_modebar()
 
-    # ------------------------------------------------------------ 탭 (v1.1.0)
+    # ------------------------------------------------------------ 탭 (v1.2.0)
     def _modebar(self):
         """쇼츠 제작(9:16) / 가로 영상 편집(16:9) / 썸네일 제작 — 큰 탭 세 개"""
         bar = tk.Frame(self.root, bg="#dfe6f0")
@@ -628,7 +630,7 @@ class App:
         self.mode_buttons = {}
         for key, text, hint in (("shorts", "🎬 쇼츠 제작 (9:16)", "세로 1080x1920"),
                                 ("land", "🖥 가로 영상 편집 (16:9)", "자르기 · 로고 2개"),
-                                ("thumb", "🖼 썸네일 제작", "1280x720 · 템플릿 14종")):
+                                ("thumb", "🖼 썸네일 제작", "1280x720 · 템플릿 17종")):
             b = tk.Button(inner, text=text, font=(FONT_NAME, 13, "bold"), bd=0,
                           highlightthickness=0, padx=16, pady=8, cursor="hand2",
                           command=lambda k=key: self.set_mode(k))
@@ -1078,7 +1080,7 @@ class App:
         left.pack(side="left", padx=(14, 6), pady=9)
         self.tb_left = left
         tk.Label(left, text="🎬 쇼츠 메이커", bg=CARD, fg=HEAD, font=F_APP).pack(side="left")
-        tk.Label(left, text="v1.1.0", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
+        tk.Label(left, text="v1.2.0", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
             side="left", padx=(6, 10), pady=(9, 0))
         self.l_credit = tk.Label(left, text="제작자 Jang Juyoung", bg=CARD, fg="#5b6b7c",
                                  font=(FONT_NAME, 10, "bold"))
@@ -2723,7 +2725,8 @@ class App:
 
     @staticmethod
     def scan_fonts(extras=()):
-        """{시 이름: 파일 경로} — '글꼴' 폴더의 글꼴 전부 + 맑은 고딕 + 전에 고른 글꼴"""
+        """{시 이름: 파일 경로} — '글꼴' 폴더의 글꼴 전부 + 운영체제 기본 글꼴 + 전에 고른 글꼴
+        (맥은 /System/Library/Fonts 와 /Library/Fonts 의 AppleSDGothicNeo.ttc 등을 함께 봅니다)"""
         fonts = {}
         folder = sm.글꼴폴더
         files = sorted(p for p in folder.glob("*") if p.suffix.lower() in (".ttf", ".otf", ".ttc")) \
@@ -2736,11 +2739,10 @@ class App:
             if name in fonts:              # 같은 이름표의 다른 굵기 — 파일 이름을 붙여 따로 고를 수 있게
                 name = f"{name} · {p.stem}"
             fonts[name] = str(p)
-        malgun = Path(r"C:\Windows\Fonts\malgunbd.ttf")
-        if malgun.exists():
-            fonts.setdefault("맑은 고딕 (굵게)", str(malgun))
+        for name, path in sm.platform_font_files():
+            fonts.setdefault(name, path)
         if not fonts:
-            fonts["맑은 고딕"] = ""
+            fonts["기본 글꼴"] = ""
         return fonts
 
     def pick_font(self, var, what):
@@ -3173,7 +3175,7 @@ class App:
         p = Path(p)
         if p.exists():
             try:
-                os.startfile(str(p))
+                sm.open_target(p)      # 윈도우 탐색기 · 맥 Finder · 리눅스 파일 관리자
             except Exception as e:
                 messagebox.showinfo("쇼츠 메이커", f"열지 못했습니다:\n{p}\n{e}")
         else:

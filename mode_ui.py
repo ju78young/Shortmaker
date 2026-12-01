@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""쇼츠 메이커 v1.1.0 — 새 탭 화면 (가로 16:9 · 썸네일 제작)
+"""쇼츠 메이커 v1.2.0 — 새 탭 화면 (가로 16:9 · 썸네일 제작)
 
 ShortsMaker.pyw 가 이 파일의 두 패널을 불러 씁니다.
   · LandscapePanel — 16:9 가로 영상 편집 (구간·로고 2개·말자막·유튜브)
-  · ThumbnailPanel — 썸네일 제작 (장면 뽑기·템플릿 14종·글자·모델·저장)
+  · ThumbnailPanel — 썸네일 제작 (장면 뽑기·템플릿 17종·글자·모델·저장)
   · ModelDialog    — 로컬 모델 선택·설치 (rembg / SDXL-Turbo / 프레임만)
 """
 import json
@@ -97,8 +97,12 @@ class LandscapePanel(tk.Frame):
 
         video = st.get("video") or app.v_video.get()
         self.v["video"] = sv("video", video)
-        self.v["start"] = sv("start", f"{S['구간시작']:g}")
-        self.v["end"] = sv("end", f"{S['구간끝']:g}")
+        for row in lm.segment_rows(S):
+            i = row["no"]
+            self.v[f"s{i}_on"] = bv(f"s{i}_on", row["on"])
+            self.v[f"s{i}_start"] = sv(f"s{i}_start", row["start"])
+            self.v[f"s{i}_end"] = sv(f"s{i}_end", row["end"])
+        self.pv_row = tk.IntVar(value=int(st.get("pv_row", 1) or 1))
         self.v["out"] = sv("out", st.get("out", str(sm.완성)))
         for i in (1, 2):
             self.v[f"l{i}_on"] = bv(f"l{i}_on", S[f"로고{i}사용"])
@@ -125,6 +129,9 @@ class LandscapePanel(tk.Frame):
         self.v["tags"] = sv("tags", st.get("tags", S["유튜브태그"]))
         self.v["size_out"] = tk.StringVar(value=st.get("size_out", S["출력크기"]))
         self.status = tk.StringVar(value="영상을 고르고 구간을 정한 뒤 [16:9 제작 시작]을 누르세요.")
+        self.seg_hint = tk.StringVar(value="구간을 켜고 시작·끝을 적으세요. 끝을 비우면 영상 끝까지입니다.")
+        self.found_text = tk.StringVar(value="")
+        self._found = []
         self._build()
         self._watch()
 
@@ -141,17 +148,47 @@ class LandscapePanel(tk.Frame):
         if v["video"].get():
             self.show_duration()
 
-        b = card(self, "구간 자르기", "끝을 0 으로 두면 영상 끝까지")
-        row = tk.Frame(b, bg=CARD)
-        row.grid(row=0, column=0, columnspan=4, sticky="ew")
-        for i, (key, name) in enumerate((("start", "시작(초)"), ("end", "끝(초)"))):
-            box = tk.Frame(row, bg=CARD)
-            box.pack(side="left", padx=(0, 14))
-            tk.Label(box, text=name, bg=CARD, fg=TEXT, font=F_BOLD).pack(anchor="w")
-            ttk.Entry(box, textvariable=v[key], width=10, font=F_INPUT).pack(anchor="w", pady=(3, 0))
-        ttk.Button(row, text="전체 구간", command=self.reset_range).pack(side="left", pady=(18, 0))
-        hint(b, 1, "예) 시작 30 · 끝 75 → 30초부터 45초 길이. 영상 길이를 넘는 값은 자동으로 줄입니다.")
-        hint(b, 2, "말자막을 끄면 Whisper 음성 인식을 하지 않아 훨씬 빨리 만들고, 미리보기에도 예시 자막이 나오지 않습니다.")
+        b = card(self, "구간 자르기 (한 번에 4개)", "20:10(분:초) · 1:05:10(시:분:초) · 1200(초)")
+        self.seg_labels = {}
+        for i in range(1, lm.SEGMENTS + 1):
+            r = i - 1
+            row = tk.Frame(b, bg=CARD)
+            row.grid(row=r, column=0, columnspan=4, sticky="ew", pady=1)
+            tk.Checkbutton(row, text=f"구간 {i}", variable=v[f"s{i}_on"], bg=CARD, fg=TEXT,
+                           font=F_BOLD, activebackground=CARD, selectcolor="#ffffff",
+                           highlightthickness=0, bd=0).pack(side="left")
+            tk.Radiobutton(row, text="", variable=self.pv_row, value=i, bg=CARD,
+                           activebackground=CARD, selectcolor="#ffffff", highlightthickness=0,
+                           bd=0, command=self.app.schedule_preview).pack(side="left", padx=(2, 2))
+            tk.Label(row, text="시작", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+            ttk.Entry(row, textvariable=v[f"s{i}_start"], width=9, font=F_INPUT).pack(
+                side="left", padx=(3, 6))
+            tk.Label(row, text="끝", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+            ttk.Entry(row, textvariable=v[f"s{i}_end"], width=9, font=F_INPUT).pack(
+                side="left", padx=(3, 6))
+            lb = tk.Label(row, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", width=12)
+            lb.pack(side="left")
+            self.seg_labels[i] = lb
+        tools = tk.Frame(b, bg=CARD)
+        tools.grid(row=lm.SEGMENTS, column=0, columnspan=4, sticky="ew", pady=(7, 2))
+        ttk.Button(tools, text="🔍 그림 배경 구간 자동 찾기",
+                   command=self.auto_detect).pack(side="left")
+        ttk.Button(tools, text="전체 구간", command=self.reset_range).pack(side="left", padx=(8, 0))
+        ttk.Button(tools, text="✕ 지우기", command=self.clear_segments).pack(side="left", padx=(8, 0))
+        tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 1, column=0, columnspan=4,
+                                                    sticky="ew", pady=(4, 0))
+        tk.Label(b, textvariable=self.found_text, bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
+                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 2, column=0, columnspan=4,
+                                                    sticky="ew")
+        for i in range(1, lm.SEGMENTS + 1):
+            for key in (f"s{i}_start", f"s{i}_end"):
+                v[key].trace_add("write", lambda *_a: self._update_seg_labels())
+        self._update_seg_labels()
+        hint(b, lm.SEGMENTS + 3,
+             "구간을 여러 개 켜면 파일이 구간마다 하나씩(_구간1.mp4 …) 만들어집니다."
+             " [🔍 자동 찾기]는 파란 스튜디오 배경이 아닌 그림·영상 구간을 찾아 채웁니다.")
+        hint(b, lm.SEGMENTS + 4, "말자막을 끄면 음성 인식 없이 훨씬 빨리 만듭니다.")
 
         for i in (1, 2):
             b = card(self, f"로고 {i}", "위치 6가지 + 가로·세로 미세 이동(px)")
@@ -281,8 +318,152 @@ class LandscapePanel(tk.Frame):
             self.v["out"].set(p)
 
     def reset_range(self):
-        self.v["start"].set("0")
-        self.v["end"].set("0")
+        for i in range(1, lm.SEGMENTS + 1):
+            self.v[f"s{i}_on"].set(i == 1)
+            self.v[f"s{i}_start"].set("")
+            self.v[f"s{i}_end"].set("")
+        self.pv_row.set(1)
+        self.found_text.set("")
+        self._update_seg_labels()
+
+    def clear_segments(self):
+        for i in range(1, lm.SEGMENTS + 1):
+            self.v[f"s{i}_on"].set(False)
+            self.v[f"s{i}_start"].set("")
+            self.v[f"s{i}_end"].set("")
+        self.found_text.set("")
+        self._update_seg_labels()
+
+    def segment_settings(self):
+        """화면의 구간 4칸만 → 설정 모양 dict (파일을 읽지 않아 빠름)"""
+        S = {}
+        for i in range(1, lm.SEGMENTS + 1):
+            S[f"구간{i}사용"] = bool(self.v[f"s{i}_on"].get())
+            S[f"구간{i}시작"] = self.v[f"s{i}_start"].get().strip()
+            S[f"구간{i}끝"] = self.v[f"s{i}_end"].get().strip()
+        return S
+
+    def segments(self, total=None):
+        """켜 둔 구간 [(번호, 시작초, 끝초)] — 잘못 적은 값은 ValueError"""
+        return lm.enabled_segments(self.segment_settings(), total)
+
+    def _seg_text(self, i):
+        s = self.v[f"s{i}_start"].get().strip()
+        e = self.v[f"s{i}_end"].get().strip()
+        if not s and not e:
+            return "—"
+        try:
+            a = lm.parse_timecode(s)
+            b = lm.parse_timecode(e) if e else 0.0
+        except ValueError:
+            return "⚠ 형식 확인"
+        if b and b <= a:
+            return "⚠ 끝<시작"
+        if not b:
+            return "끝까지"
+        dur = b - a
+        return f"{int(dur // 60)}분 {int(round(dur % 60))}초" if dur >= 60 else f"{dur:.0f}초"
+
+    def _update_seg_labels(self):
+        for i, lb in getattr(self, "seg_labels", {}).items():
+            try:
+                lb.configure(text=self._seg_text(i))
+            except Exception:
+                pass
+        try:
+            n = len(self.segments())
+        except ValueError as e:
+            self.seg_hint.set(f"⚠ {e}")
+            return
+        if n == 0:
+            self.seg_hint.set("켜진 구간이 없습니다 — 구간을 하나 이상 켜고 시작·끝을 적으세요.")
+        elif n == 1:
+            self.seg_hint.set("구간 1개 — 파일 하나로 만들어집니다.")
+        else:
+            self.seg_hint.set(f"켜진 구간 {n}개 — 파일이 {n}개(_구간1.mp4 …) 만들어집니다.")
+
+    def preview_start(self):
+        """미리보기 장면 — '미리' 표시한 구간의 시작(없으면 켜진 첫 구간)"""
+        i = int(self.pv_row.get() or 1)
+        try:
+            if self.v[f"s{i}_on"].get() or self.v[f"s{i}_start"].get().strip():
+                return lm.parse_timecode(self.v[f"s{i}_start"].get())
+        except Exception:
+            pass
+        try:
+            segs = self.segments()
+            if segs:
+                return segs[0][1]
+        except Exception:
+            pass
+        return 0.0
+
+    # ------------------------------------------------------------ 그림 배경 자동 찾기
+    def auto_detect(self):
+        video = self.video_path()
+        if video is None:
+            messagebox.showwarning("가로 영상", "먼저 원본 영상을 고르세요.")
+            return
+        if not self.app.ffmpeg:
+            messagebox.showwarning("가로 영상", "ffmpeg 가 없어 구간을 자동으로 찾지 못합니다.")
+            return
+        if getattr(self.app, "busy", False):
+            messagebox.showinfo("가로 영상", "지금 다른 작업이 돌고 있습니다 — 끝난 뒤에 눌러 주세요.")
+            return
+        S = self.settings()
+        thr = float(S.get("자동감지파랑") or 0.35)
+        mind = float(S.get("자동감지최소") or 4.0)
+        self._found = []
+        self.found_text.set("")
+        self.seg_hint.set("그림·영상 배경 구간을 찾는 중… (영상 길이에 따라 1~3분 걸립니다)")
+        self.status.set("파란 배경이 아닌 구간을 찾는 중…")
+        self.app.stop_flag.clear()
+        self.app.set_busy(True, "그림 배경 구간 찾는 중…")
+        self.app.log(f"━━ 그림 배경 구간 자동 찾기: {video.name} (파랑 비율 {thr:.2f}, 최소 {mind:g}초)")
+
+        def work():
+            try:
+                segs = lm.detect_non_blue_segments(
+                    self.app.ffmpeg, video, ffprobe=self.app.ffprobe, blue_thr=thr,
+                    min_duration=mind, progress=lambda m: self.app.q.put(f"  {m}"),
+                    should_stop=self.app.stop_flag.is_set)
+                self.app.q.put(("call", lambda: self.apply_detected(segs)))
+            except Exception as e:
+                self.app.q.put(f"✖ 구간 자동 찾기 실패: {e}")
+                self.app.q.put(("call", lambda: self._detect_failed(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _detect_failed(self, e):
+        self.app.set_busy(False)
+        self.status.set(f"구간을 찾지 못했습니다: {e}")
+        self._update_seg_labels()
+
+    def apply_detected(self, segs):
+        self.app.set_busy(False)
+        self._found = list(segs)
+        slots = lm.detection_slots(segs)
+        for i, slot in enumerate(slots, 1):
+            self.v[f"s{i}_on"].set(slot["on"])
+            self.v[f"s{i}_start"].set(slot["start"])
+            self.v[f"s{i}_end"].set(slot["end"])
+        self.pv_row.set(1)
+        if not segs:
+            self.found_text.set("파란 배경이 아닌 구간을 찾지 못했습니다.")
+            self.status.set("찾은 구간이 없습니다 — 직접 시작·끝을 적어 주세요.")
+            self.app.log("  · 파란 배경이 아닌 구간이 없습니다 (스튜디오 화면만 있는 영상일 수 있습니다)")
+        else:
+            for n, s in enumerate(segs, 1):
+                self.app.log(f"  · 찾은 구간 {n}: {lm.fmt_clock(s['start'])} ~ {lm.fmt_clock(s['end'])}"
+                             f" ({s['duration']:.0f}초, 파랑 {s['blue_ratio']:.2f})")
+            text = " · ".join(f"{lm.fmt_clock(s['start'])}~{lm.fmt_clock(s['end'])}" for s in segs[:6])
+            more = f" … 외 {len(segs) - 6}개" if len(segs) > 6 else ""
+            extra = (" — 구간 4개까지만 넣었습니다. 나머지는 위 기록에서 확인하세요."
+                     if len(segs) > lm.SEGMENTS else "")
+            self.found_text.set(f"찾은 구간 {len(segs)}개: {text}{more}{extra}")
+            self.status.set(f"구간 {min(len(segs), lm.SEGMENTS)}개를 채웠습니다 — [16:9 제작 시작]을 누르세요.")
+        self._update_seg_labels()
+        self.app.schedule_preview()
 
     def show_duration(self):
         p = self.v["video"].get().strip()
@@ -308,10 +489,17 @@ class LandscapePanel(tk.Frame):
     def settings(self):
         style = {v: k for k, v in STYLE_LABELS.items()}.get(self.v["style"].get(), "박스")
         S = lm.load_land_settings()
+        segs = self.segment_settings()
+        first = next((segs[f"구간{i}시작"] for i in range(1, lm.SEGMENTS + 1)
+                      if segs[f"구간{i}사용"]), "")
+        try:
+            first_sec = lm.parse_timecode(first) if first else 0.0
+        except ValueError:
+            first_sec = 0.0
         S.update({
             "출력크기": self.v["size_out"].get() or "1920x1080",
-            "구간시작": num(self.v["start"].get(), 0, 10 ** 6, 0),
-            "구간끝": num(self.v["end"].get(), 0, 10 ** 6, 0),
+            "구간시작": first_sec,
+            "구간끝": 0.0,
             "자막사용": bool(self.v["sub"].get()), "자막스타일": style,
             "글자크기": int(num(self.v["size"].get(), 24, 300, 96)),
             "글자색": self.v["color"].get().strip().lstrip("#") or "FFFFFF",
@@ -326,6 +514,7 @@ class LandscapePanel(tk.Frame):
             "유튜브태그": self.v["tags"].get().strip(),
             "썸네일": getattr(self.app, "thumb_file", "") or "",
         })
+        S.update(segs)
         for i in (1, 2):
             S[f"로고{i}사용"] = bool(self.v[f"l{i}_on"].get())
             S[f"로고{i}파일"] = self.v[f"l{i}_path"].get().strip()
@@ -350,7 +539,7 @@ class LandscapePanel(tk.Frame):
         video = self.video_path()
         if video is None:
             raise RuntimeError("원본 영상을 고르세요")
-        return {"video": video, "start": num(self.v["start"].get(), 0, 10 ** 6, 0),
+        return {"video": video, "start": self.preview_start(),
                 "logos": self.logos(), "S": self.settings()}
 
     def render_snapshot(self, snap, out, size):
@@ -367,58 +556,65 @@ class LandscapePanel(tk.Frame):
             messagebox.showwarning("가로 영상", "원본 영상을 고르세요.")
             return
         S = self.settings()
+        total = sm.video_duration(self.app.ffprobe, video)
+        try:
+            segs = lm.enabled_segments(S, total)
+        except ValueError as e:
+            messagebox.showwarning("가로 영상", str(e))
+            return
+        if not segs:
+            messagebox.showwarning("가로 영상", "자를 구간이 없습니다.\n구간을 하나 이상 켜고 시작·끝을 적어 주세요.")
+            return
         try:
             lm.save_land_settings(S)
         except Exception as e:
             self.app.log(f"※ 설정.ini 에 저장하지 못했습니다: {e}")
         out_dir = Path(self.v["out"].get().strip() or sm.완성)
         out_dir.mkdir(parents=True, exist_ok=True)
-        start, end = S["구간시작"], S["구간끝"]
-        total = sm.video_duration(self.app.ffprobe, video)
-        if total and start >= total:
-            messagebox.showwarning("가로 영상", f"시작 시간이 영상 길이({sm.fmt_time(total)})보다 깁니다.")
-            return
-        tag = "가로" if not start else f"가로_{int(start)}s"
-        out = out_dir / f"{video.stem}_{tag}.mp4"
-        i = 1
-        while out.exists():
-            out = out_dir / f"{video.stem}_{tag}_{i}.mp4"
-            i += 1
         self.app.stop_flag.clear()
         self.app.set_busy(True, "16:9 제작 중…")
-        self.status.set("제작 중…")
-        self.app.log(f"━━ 16:9 제작 시작: {video.name} → {out.name}")
+        self.status.set(f"제작 중… (구간 {len(segs)}개)")
+        self.app.log(f"━━ 16:9 제작 시작: {video.name} · 구간 {len(segs)}개 → {out_dir}")
 
         def work():
             try:
-                res = lm.make_landscape(self.app.ffmpeg, self.app.ffprobe, video, out, S,
-                                        self.logos(), start, end,
-                                        progress=lambda m: self.app.q.put(f"  {m}"),
-                                        should_stop=self.app.stop_flag.is_set)
-                if res is None:
+                made = lm.make_landscape_segments(
+                    self.app.ffmpeg, self.app.ffprobe, video, out_dir, S, self.logos(),
+                    segments=segs, progress=lambda m: self.app.q.put(f"  {m}"),
+                    should_stop=self.app.stop_flag.is_set)
+                if not made:
                     self.app.q.put("  중지했습니다.")
-                    self.app.q.put(("call", lambda: self.done(None, None)))
+                    self.app.q.put(("call", lambda: self.done([], [])))
                     return
-                up = None
+                ups = []
                 if self.v["yt"].get():
-                    self.app.q.put("  ▶ 유튜브 업로드 중… (#Shorts 태그 없이)")
-                    up = yu.upload_video(str(out), title=out.stem, description=S["유튜브설명"],
-                                         tags=S["유튜브태그"], privacy=S["유튜브공개"],
-                                         category="22", add_shorts=False,
-                                         thumbnail=(self.app.thumb_file or None),
-                                         base=sm.BASE)
-                self.app.q.put(("call", lambda: self.done(res, up)))
+                    for item in made:
+                        if self.app.stop_flag.is_set():
+                            break
+                        self.app.q.put(f"  ▶ 유튜브 업로드 중… {item['path'].name} (#Shorts 태그 없이)")
+                        ups.append(yu.upload_video(str(item["path"]), title=item["path"].stem,
+                                                   description=S["유튜브설명"], tags=S["유튜브태그"],
+                                                   privacy=S["유튜브공개"], category="22",
+                                                   add_shorts=False,
+                                                   thumbnail=(self.app.thumb_file or None),
+                                                   base=sm.BASE))
+                self.app.q.put(("call", lambda: self.done(made, ups)))
             except Exception as e:
                 self.app.q.put(f"✖ 실패: {e}")
-                self.app.q.put(("call", lambda: self.done(None, None)))
+                self.app.q.put(("call", lambda: self.done([], [])))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def done(self, path, upload):
+    def done(self, made, uploads):
         self.app.set_busy(False)
-        if path:
-            self.status.set(f"완료: {path}")
-            self.app.log(f"  ✔ 저장: {path}")
+        made = list(made or [])
+        if made:
+            if len(made) == 1:
+                self.status.set(f"완료: {made[0]['path']}")
+            else:
+                self.status.set("완료: " + " · ".join(p["path"].name for p in made))
+            for item in made:
+                self.app.log(f"  ✔ 저장: {item['path']}")
             self.app.v_status.set("16:9 완료")
             self.app.refresh_finished()
             try:
@@ -427,15 +623,15 @@ class LandscapePanel(tk.Frame):
                 pass
         else:
             self.status.set("제작을 마치지 못했습니다 — 진행 기록을 확인하세요.")
-        if upload:
-            if upload.get("ok"):
-                self.app.log(f"  ✔ 유튜브 업로드: {upload.get('url')}")
+        for up in (uploads or []):
+            if up.get("ok"):
+                self.app.log(f"  ✔ 유튜브 업로드: {up.get('url')}")
             else:
-                self.app.log(f"  ✖ 유튜브 업로드 실패: {upload.get('error')}")
+                self.app.log(f"  ✖ 유튜브 업로드 실패: {up.get('error')}")
 
 
 class ThumbnailPanel(tk.Frame):
-    """썸네일 제작 탭 — 장면 고르기 · 템플릿 14종 · 글자 · 모델 · 저장"""
+    """썸네일 제작 탭 — 장면 고르기 · 템플릿 17종 · 글자 · 모델 · 저장"""
 
     def __init__(self, master, app, state=None):
         super().__init__(master, bg=BG)
@@ -452,6 +648,12 @@ class ThumbnailPanel(tk.Frame):
             "badge": tk.StringVar(value=st.get("badge", "속보")),
             "accent": tk.StringVar(value=st.get("accent", "FF2B2B")),
             "fontkey": tk.StringVar(value=st.get("fontkey", "")),
+            "tsize": tk.StringVar(value=st.get("tsize", "100")),
+            "tcol1": tk.StringVar(value=st.get("tcol1", "")),
+            "tcol2": tk.StringVar(value=st.get("tcol2", "")),
+            "ocol": tk.StringVar(value=st.get("ocol", "")),
+            "owidth": tk.StringVar(value=st.get("owidth", "")),
+            "pip": tk.BooleanVar(value=bool(st.get("pip", True))),
             "cutout": tk.BooleanVar(value=bool(st.get("cutout", False))),
             "format": tk.StringVar(value=st.get("format", "PNG")),
         }
@@ -483,7 +685,7 @@ class ThumbnailPanel(tk.Frame):
         self.grid_holder = tk.Frame(b, bg=CARD)
         self.grid_holder.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
-        b = card(self, "템플릿 14종", "누르면 바로 미리보기에 적용")
+        b = card(self, f"템플릿 {len(tm.TEMPLATES)}종", "누르면 바로 미리보기에 적용")
         self.tpl_holder = tk.Frame(b, bg=CARD)
         self.tpl_holder.grid(row=0, column=0, columnspan=3, sticky="ew")
         self._fill_templates()
@@ -516,6 +718,40 @@ class ThumbnailPanel(tk.Frame):
         if keys and not v["fontkey"].get():
             v["fontkey"].set(keys[0])
 
+        row = tk.Frame(b, bg=CARD)
+        row.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(8, 3))
+        tk.Label(row, text="제목 크기", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        ttk.Spinbox(row, from_=60, to=160, increment=5, width=5, textvariable=v["tsize"],
+                    font=F_INPUT).pack(side="left", padx=(6, 1))
+        tk.Label(row, text="%", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(0, 14))
+        tk.Label(row, text="외곽선 굵기", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        ttk.Spinbox(row, from_=0, to=40, increment=1, width=4, textvariable=v["owidth"],
+                    font=F_INPUT).pack(side="left", padx=(6, 0))
+        tk.Checkbutton(row, text="화면 상자(PIP)", variable=v["pip"], bg=CARD, fg=TEXT,
+                       font=F_SMALL, activebackground=CARD, selectcolor="#ffffff",
+                       highlightthickness=0, bd=0).pack(side="left", padx=(12, 0))
+
+        def color_row(r, key, text):
+            line = tk.Frame(b, bg=CARD)
+            line.grid(row=r, column=0, columnspan=3, sticky="ew", pady=2)
+            tk.Label(line, text=text, bg=CARD, fg=TEXT, font=F_BOLD, width=8,
+                     anchor="w").pack(side="left")
+            ttk.Entry(line, textvariable=v[key], width=9, font=F_INPUT).pack(side="left", padx=(4, 4))
+            ttk.Button(line, text="색 고르기",
+                       command=lambda: ask_color(self, v[key], text)).pack(side="left")
+            ttk.Button(line, text="기본", width=5,
+                       command=lambda: v[key].set("")).pack(side="left", padx=(4, 0))
+            sw = tk.Label(line, text="   ", bg="#dfe6f0", relief="solid", bd=1, width=3)
+            sw.pack(side="left", padx=(8, 0))
+            v[key].trace_add("write", lambda *_a, sw=sw, key=key: self._swatch2(sw, v[key].get()))
+            self._swatch2(sw, v[key].get())
+
+        color_row(5, "tcol1", "1줄 글자")
+        color_row(6, "tcol2", "2줄 글자")
+        color_row(7, "ocol", "외곽선")
+        hint(b, 8, "색을 비우면 템플릿 기본 색을 씁니다(1줄·2줄 색은 모든 템플릿에 적용). "
+                   "[뉴스 2줄 민트형]은 흰색+민트, [핫이슈 PIP형]은 흰색+노랑이 기본입니다.")
+
         b = card(self, "모델", "기본은 누끼(rembg) — 설치 전에도 프레임·템플릿은 바로")
         row = tk.Frame(b, bg=CARD)
         row.grid(row=0, column=0, columnspan=3, sticky="ew", pady=2)
@@ -545,6 +781,14 @@ class ThumbnailPanel(tk.Frame):
     def _swatch(self):
         try:
             self.sw.configure(bg="#" + (self.v["accent"].get().strip().lstrip("#") or "FF2B2B"))
+        except Exception:
+            pass
+
+    def _swatch2(self, sw, value):
+        """빈 값이면 '기본' 표시(희색), 아니면 그 색"""
+        try:
+            h = (value or "").strip().lstrip("#")
+            sw.configure(bg="#" + h if len(h) == 6 else "#dfe6f0")
         except Exception:
             pass
 
@@ -701,7 +945,8 @@ class ThumbnailPanel(tk.Frame):
     def summary(self):
         t = next((x for x in tm.TEMPLATES if x["id"] == self.v["template"].get()), tm.TEMPLATES[0])
         img = "사진" if self.current_image() else "바탕색"
-        return f"썸네일 1280x720 · {t['name']} · {img} · 강조 #{self.v['accent'].get()}"
+        col = self.v["tcol1"].get().strip() or "기본"
+        return f"썸네일 1280x720 · {t['name']} · {img} · 글자 {self.v['tsize'].get()}% · 1줄 #{col}"
 
     def state(self):
         return {k: (bool(var.get()) if isinstance(var, tk.BooleanVar) else var.get())
@@ -722,7 +967,14 @@ class ThumbnailPanel(tk.Frame):
         return tm.render(self.v["template"].get(), img, title=self.v["title"].get(),
                          subtitle=self.v["subtitle"].get(), badge=self.v["badge"].get(),
                          accent=self.v["accent"].get(), font_path=self.font_path(),
-                         cutout=cut, out=out)
+                         cutout=cut, out=out,
+                         title_color=self.v["tcol1"].get().strip(),
+                         title_color2=self.v["tcol2"].get().strip(),
+                         stroke_color=self.v["ocol"].get().strip(),
+                         stroke_width=(num(self.v["owidth"].get(), 0, 40, 0)
+                                       if self.v["owidth"].get().strip() else None),
+                         title_scale=num(self.v["tsize"].get(), 60, 160, 100),
+                         pip=bool(self.v["pip"].get()))
 
     def render_preview(self, out, size):
         tmp = sm.BASE / "썸네일_미리보기.png"

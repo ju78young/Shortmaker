@@ -313,6 +313,62 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 LOG_HOOK = None  # 창 프로그램이 기록을 받아 가기 위한 연결 고리
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # ffmpeg 실행 시 검은 창 숨김
+# ---------------------------------------------------------------- 운영체제
+# 윈도우 · 맥(macOS) · 리눅스 어디서든 같은 화면이 뜨도록, 운영체제마다 다른 부분만
+# 이 아래 세 함수(open_target · platform_font_files · video_encoder)에 모아 둡니다.
+IS_WIN = sys.platform.startswith("win")
+IS_MAC = sys.platform == "darwin"
+
+
+def open_target(path):
+    """폴더·파일을 운영체제 기본 프로그램으로 엽니다.
+    윈도우 = 탐색기(os.startfile) · 맥 = Finder(open) · 리눅스 = xdg-open
+    돌려주는 값: 실제로 쓴 명령(맥·리눅스) 또는 ['startfile', 경로]"""
+    p = str(path)
+    plat = sys.platform
+    if plat.startswith("win"):
+        os.startfile(p)  # type: ignore[attr-defined]  # 윈도우에만 있습니다
+        return ["startfile", p]
+    cmd = ["open", p] if plat == "darwin" else ["xdg-open", p]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return cmd
+
+
+def platform_font_files():
+    """이 운영체제에 이미 있는 한글 글꼴 파일 — [(이름, 경로)] (없는 파일은 뺍니다).
+    맥은 /System/Library/Fonts 와 /Library/Fonts 도 함께 봅니다(AppleSDGothicNeo.ttc 등)."""
+    plat = sys.platform
+    if plat == "darwin":
+        pairs = [("Apple SD 고딕 Neo", "/System/Library/Fonts/AppleSDGothicNeo.ttc"),
+                 ("Apple SD 고딕 Neo (굵게)",
+                  "/System/Library/Fonts/Supplemental/AppleSDGothicNeo-Bold.ttc"),
+                 ("AppleGothic", "/System/Library/Fonts/Supplemental/AppleGothic.ttf"),
+                 ("AppleMyungjo", "/System/Library/Fonts/Supplemental/AppleMyungjo.ttf"),
+                 ("Helvetica Neue", "/System/Library/Fonts/HelveticaNeue.ttc")]
+        for folder in ("/Library/Fonts", "/System/Library/Fonts/Supplemental"):
+            d = Path(folder)
+            try:
+                found = sorted(p for p in d.glob("*") if p.suffix.lower() in (".ttf", ".otf", ".ttc"))
+            except OSError:
+                found = []
+            for p in found[:40]:
+                pairs.append((p.stem, str(p)))
+    elif plat.startswith("win"):
+        pairs = [("맑은 고딕 (굵게)", r"C:\Windows\Fonts\malgunbd.ttf"),
+                 ("맑은 고딕", r"C:\Windows\Fonts\malgun.ttf"),
+                 ("굴림", r"C:\Windows\Fonts\gulim.ttc")]
+    else:
+        pairs = [("나눔고딕", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf"),
+                 ("Noto Sans CJK KR", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+                 ("Noto Sans CJK KR (Bold)",
+                  "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc")]
+    out, seen = [], set()
+    for name, p in pairs:
+        if p in seen or not Path(p).exists():
+            continue
+        seen.add(p)
+        out.append((name, str(p)))
+    return out
 
 
 def log(msg):
@@ -713,6 +769,14 @@ def reset_gpu_cache():
 
 
 def cuda_available():
+    """CUDA(NVIDIA)로 음성 인식을 돌릴 수 있는지 — 맥은 항상 CPU"""
+    if sys.platform == "darwin":
+        _cuda_state["cuda"] = False
+        return False
+    return _cuda_available_impl()
+
+
+def _cuda_available_impl():
     """ctranslate2 가 CUDA 장치를 볼 수 있는지 (한 번만 확인)"""
     if "cuda" not in _cuda_state:
         ok = False
@@ -767,7 +831,7 @@ def nvenc_works(ffmpeg):
     """목록에만 있고 실제로는 안 되는 경우가 많아, 아주 짧게 한 번 진짜로 인코딩해 봅니다"""
     if not ffmpeg:
         return False
-    key = str(ffmpeg)
+    key = (str(ffmpeg), "h264_nvenc")
     if key not in _enc_test_cache:
         ok = False
         if ffmpeg_has_encoder(ffmpeg, "h264_nvenc"):
@@ -802,18 +866,56 @@ def whisper_attempts(S=None):
     return out + cpu
 
 
+def videotoolbox_works(ffmpeg):
+    """맥(macOS)의 h264_videotoolbox 로 실제 인코딩이 되는지 아주 짧게 확인"""
+    if not ffmpeg:
+        return False
+    key = (str(ffmpeg), "h264_videotoolbox")
+    if key not in _enc_test_cache:
+        ok = False
+        if ffmpeg_has_encoder(ffmpeg, "h264_videotoolbox"):
+            try:
+                r = subprocess.run(
+                    [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                     "-i", "color=c=black:s=256x256:d=0.2", "-frames:v", "1",
+                     "-c:v", "h264_videotoolbox", "-f", "null", "-"],
+                    capture_output=True, creationflags=NOWIN, timeout=40)
+                ok = r.returncode == 0
+                if not ok:
+                    log("  ※ h264_videotoolbox 목록은 있지만 실제 인코딩이 안 됩니다 — libx264 를 씁니다.")
+            except Exception as e:
+                ok = False
+                log(f"  ※ h264_videotoolbox 확인 실패 — libx264 를 씁니다: {e}")
+        _enc_test_cache[key] = ok
+    return _enc_test_cache[key]
+
+
 def video_encoder(ffmpeg, S=None):
-    """이번 작업에 쓸 영상 인코더: 'h264_nvenc' 또는 'libx264'"""
+    """이번 작업에 쓸 영상 인코더
+    윈도우 = h264_nvenc(NVIDIA GPU) / 맥 = h264_videotoolbox(Apple GPU) / 안 되면 libx264"""
     global _nvenc_broken
     S = S or {}
-    if _nvenc_broken or _mode(S.get("영상인코더")) == "cpu":
+    if _mode(S.get("영상인코더")) == "cpu":
+        return "libx264"
+    if sys.platform == "darwin":
+        return "h264_videotoolbox" if videotoolbox_works(ffmpeg) else "libx264"
+    if _nvenc_broken:
         return "libx264"
     return "h264_nvenc" if nvenc_works(ffmpeg) else "libx264"
+
+
+def encoder_label(name):
+    """기록에 쓰는 인코더 이름"""
+    return {"h264_nvenc": "GPU h264_nvenc (NVIDIA)",
+            "h264_videotoolbox": "GPU h264_videotoolbox (Mac)",
+            "libx264": "CPU libx264"}.get(str(name), str(name))
 
 
 def gpu_status(ffmpeg=None, S=None):
     """지금 이 PC가 GPU로 도는지 CPU로 도는지 한눈에 보여 줄 정보"""
     S = S or load_settings()
+    if sys.platform == "darwin":
+        return _mac_status(ffmpeg, S)
     cuda = cuda_available()
     names = gpu_names()
     whisper = "cuda" if (cuda and _mode(S.get("가속")) != "cpu") else "cpu"
@@ -839,6 +941,28 @@ def gpu_status(ffmpeg=None, S=None):
             "summary": f"{head} · " + " · ".join(parts)}
 
 
+def _mac_status(ffmpeg=None, S=None):
+    """맥 — 음성 인식은 CPU(int8), 영상 인코딩은 Apple GPU(VideoToolbox)가 되면 그것을 씁니다"""
+    encoder = video_encoder(ffmpeg, S) if ffmpeg else "libx264"
+    accelerated = encoder == "h264_videotoolbox"
+    head = "GPU 가속" if accelerated else "CPU 모드"
+    note = ("음성 인식은 CPU(int8)로 하고, 영상 인코딩은 Apple GPU(VideoToolbox)로 합니다."
+            if accelerated else
+            "영상 인코딩도 CPU(libx264)로 합니다 — ffmpeg 에 h264_videotoolbox 가 없거나 막혀 있습니다.")
+    return {"cuda": False, "names": ["Apple Silicon / Mac"] if platform_machine() else [],
+            "whisper": "cpu", "encoder": encoder, "compute": "int8",
+            "accelerated": accelerated, "head": head, "note": note,
+            "summary": f"{head} · Mac · 음성 cpu(int8) · 인코딩 {encoder_label(encoder)}"}
+
+
+def platform_machine():
+    try:
+        import platform as _p
+        return _p.machine()
+    except Exception:
+        return ""
+
+
 # ---------------------------------------------------------------- 도구
 def find_tool(name):
     p = shutil.which(name)
@@ -847,9 +971,13 @@ def find_tool(name):
     local = Path(os.environ.get("LOCALAPPDATA", ""))
     candidates = [
         BASE / "ffmpeg" / f"{name}.exe",      # 처음 실행 때 자동으로 받은 것
+        BASE / "ffmpeg" / name,               # 맥·리눅스에서 처음 실행 때 받은 것
         local / "Microsoft" / "WinGet" / "Links" / f"{name}.exe",
         BASE / f"{name}.exe",
         Path(r"C:\ffmpeg\bin") / f"{name}.exe",
+        # 맥 — Homebrew(애플 실리콘 / 인텔), MacPorts
+        Path("/opt/homebrew/bin") / name, Path("/usr/local/bin") / name,
+        Path("/opt/local/bin") / name,
     ]
     pkgs = local / "Microsoft" / "WinGet" / "Packages"
     if pkgs.exists():
@@ -1954,6 +2082,10 @@ def encoder_args(name, S):
         return ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq",
                 "-rc", "vbr", "-cq", str(S["crf"]), "-b:v", "0",
                 "-spatial_aq", "1", "-temporal_aq", "1"]
+    if name == "h264_videotoolbox":
+        # 맥(Apple GPU): CRF 가 없어 비트레이트로 품질을 정합니다. -allow_sw = 소프트웨어로도 시도
+        return ["-c:v", "h264_videotoolbox", "-b:v", "8M", "-maxrate", "12M",
+                "-bufsize", "24M", "-allow_sw", "1", "-prio_speed", "1"]
     return ["-c:v", "libx264", "-preset", "medium", "-crf", str(S["crf"])]
 
 
@@ -1975,7 +2107,7 @@ def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, 
     tries = [enc] if enc == "libx264" else [enc, "libx264"]
     detail = ""
     for i, name in enumerate(tries):
-        log(f"  영상 만드는 중... ({'GPU h264_nvenc' if name == 'h264_nvenc' else 'CPU libx264'})")
+        log(f"  영상 만드는 중... ({encoder_label(name)})")
         r = subprocess.run(head + encoder_args(name, S) + tail, cwd=str(tmp),
                            creationflags=NOWIN, stderr=subprocess.PIPE)
         if r.returncode == 0:

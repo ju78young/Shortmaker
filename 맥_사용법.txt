@@ -1,0 +1,42 @@
+쇼츠 메이커 v1.2.0 — 맥(macOS)에서 쓰기
+========================================
+
+이 파일은 맥에서 처음 켤 때만 보면 됩니다. 어렵지 않습니다.
+
+■ 1. 켜기
+  1) 압축을 푼 폴더에서 `실행_맥.command` 를 두 번 누릅니다.
+  2) "확인되지 않은 개발자의 파일" 안내가 나오면
+     — 파일을 Control 키를 누른 채 누르고 [열기] 를 고르거나
+     — [시스템 설정] → [개인정보 보호 및 보안] → 아래쪽 [그래도 열기] 를 누릅니다.
+  3) 터미널 창이 열리고 준비가 끝나면 프로그램 창이 뜹니다.
+     (처음 한 번은 라이브러리를 받느라 몇 분 걸립니다. 다음부터는 바로 켜집니다.)
+
+■ 2. 준비되는 것 (자동)
+  · 파이썬 3 — 없으면 설치 안내를 띄웁니다. (xcode-select --install 또는 python.org)
+  · .venv 가상환경 + requirements.txt 의 라이브러리
+  · ffmpeg — Homebrew 가 있으면 `brew install ffmpeg` 로 설치할지 물어봅니다.
+    직접 설치하려면 터미널에서:  brew install ffmpeg
+    (Homebrew 가 없다면 https://brew.sh 에서 먼저 설치하세요)
+
+■ 3. 맥에서 달라지는 것
+  · 폴더 열기 — Finder 로 열립니다. (윈도우 탐색기 대신)
+  · 글꼴 — `글꼴` 폴더의 글꼴과 함께 맥 기본 글꼴(Apple SD 고딕 Neo · AppleGothic ·
+    AppleMyungjo · Helvetica Neue, /Library/Fonts 의 글꼴)이 목록에 나옵니다.
+  · 영상 인코딩 — Apple GPU(h264_videotoolbox)가 되면 그것을 쓰고, 안 되면 libx264 로 돕니다.
+  · 음성 인식 — CPU(int8)로 돕니다. (맥에는 NVIDIA CUDA 가 없습니다)
+  · 화면 — 윈도우 전용 설정(글자 번짐 방지 등)은 맥에서 자동으로 건너뜁니다.
+
+■ 4. 그대로 되는 기능
+  · 쇼츠 제작(9:16) · 가로 영상 편집(16:9) · 썸네일 17종
+  · 구간 4개 자르기 · `20:10` 같은 시간 입력 · 그림 배경 구간 자동 찾기
+  · 유튜브 링크로 받기 · 유튜브 업로드(구글 인증 필요)
+
+■ 5. 안 될 때
+  · "python3: command not found" — 터미널에서  xcode-select --install
+  · "ffmpeg: command not found" — 터미널에서  brew install ffmpeg
+  · 창이 안 뜨고 tkinter 오류 — python.org 에서 받은 파이썬을 쓰거나  brew install python-tk
+  · 그래도 안 되면 터미널에서 폴더로 이동한 뒤  bash 실행_맥.command  로 실행해
+    나오는 메시지를 확인해 주세요.
+
+※ 윈도우용 `실행.bat` · `폴더감시만.bat` · 설치 파일(.exe)은 맥에서 쓰지 않습니다.
+  맥에서는 이 파일(`실행_맥.command`)만 쓰시면 됩니다.

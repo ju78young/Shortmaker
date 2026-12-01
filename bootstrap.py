@@ -145,6 +145,9 @@ def gpu_note():
 
 # ---------------------------------------------------------------- 설치 단계
 def install_ffmpeg(log):
+    if sys.platform == "darwin":
+        raise RuntimeError("맥에서는 Homebrew 로 ffmpeg 를 설치해 주세요:  brew install ffmpeg\n"
+                           "(실행_맥.command 를 쓰면 처음 실행 때 알아서 확인합니다)")
     log(f"ffmpeg 내려받는 중... ({FFMPEG_URL})")
     tmp = Path(tempfile.mkdtemp(prefix="ffmpeg_dl_"))
     try:
