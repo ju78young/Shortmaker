@@ -4,7 +4,7 @@
 v2 화면
   - 위: 프리셋 고르기 · 저장/삭제, GPU 가속 상태 배지
   - 왼쪽: 파일 / 구간·제목 / 배경 / 제목 모양 / 말자막 모양 / 옵션·성능 카드
-  - 오른쪽: 실시간 미리보기(설정을 바꾸면 0.4초 뒤 저절로 다시 그림) + 진행 기록
+  - 오른쪽: 미리보기([지금 그리기]를 눌러야 다시 그림 — 버벅임을 줄이려고 자동 갱신은 뺐습니다) + 진행 기록
 """
 
 import json
@@ -443,7 +443,6 @@ class App:
         self.v_watch = tk.BooleanVar(value=False)
         self.v_open_done = tk.BooleanVar(value=bool(st.get("open_done", True)))
         self.v_react = tk.BooleanVar(value=st.get("reactive", S["반응형"]))
-        self.v_autopv = tk.BooleanVar(value=st.get("auto_preview", True))
         self.v_summary = tk.StringVar(value="")
         self.v_gpu_note = tk.StringVar(value="")
         self.v_status = tk.StringVar(value="대기 중")
@@ -510,7 +509,7 @@ class App:
             self.v_crop_t, self.v_crop_b, self.v_title, self.v_job_title,
             self.v_tfont, self.v_tsize, self.v_tratio, self.v_ty,
             self.v_tcolor, self.v_sub, self.v_sstyle, self.v_sfont, self.v_ssize, self.v_scolor,
-            self.v_sbar, self.v_barh, self.v_sgap, self.v_spad, self.v_react, self.v_shi, self.v_autopv,
+            self.v_sbar, self.v_barh, self.v_sgap, self.v_spad, self.v_react, self.v_shi,
         ]
         for v in self.preview_vars:
             v.trace_add("write", lambda *_a: self.schedule_preview())
@@ -1628,10 +1627,8 @@ class App:
 
         foot = tk.Frame(outer, bg=CARD)
         foot.pack(fill="x", padx=14, pady=(8, 12))
-        uw.BigCheck(foot, text="자동 미리보기", variable=self.v_autopv, bg=CARD, fg=TEXT,
-                    font=F_BODY).pack(side="left")
         ttk.Button(foot, text="지금 그리기", command=lambda: self.schedule_preview(force=True)).pack(
-            side="left", padx=(10, 0))
+            side="left")
         ttk.Button(foot, text="🖼 썸네일", command=self.goto_thumb).pack(side="left", padx=(8, 0))
         ttk.Button(foot, text="크게 보기", command=self.preview_big).pack(side="right")
         ttk.Button(foot, text="◀ 크기 ▶", command=self.cycle_preview_zoom).pack(side="right", padx=(0, 6))
@@ -2332,14 +2329,14 @@ class App:
         if not self.ready:
             return
         self.update_summary()
-        if not force and not self.v_autopv.get():
-            return
+        if not force:
+            return                      # 설정을 바꿀 때마다 다시 그리지 않음 — [지금 그리기]로만
         if self._pv_job:
             try:
                 self.root.after_cancel(self._pv_job)
             except Exception:
                 pass
-        self._pv_job = self.root.after(40 if force else 420, self.start_preview)
+        self._pv_job = self.root.after(40, self.start_preview)
 
     def start_preview(self, big=False):
         self._pv_job = None
@@ -3397,7 +3394,7 @@ class App:
             "mode": self.v_mode.get(), "bg_color": self.v_bgcolor.get(), "vshift": self.v_vshift.get(),
             "bg_image": self.v_bgimage.get().strip(),
             "bar_h": self.v_barh.get(), "accel": self.v_accel.get(), "encoder": self.v_encoder.get(),
-            "auto_preview": self.v_autopv.get(), "preset": self.v_preset.get(),
+            "preset": self.v_preset.get(),
             "open_done": self.v_open_done.get(),
             "yt_auto": self.v_yt.get(), "yt_privacy": privacy_key(self.v_privacy.get()),
             "yt_shorts_tag": self.v_hashtag.get(), "yt_tags": self.v_tags.get(),
