@@ -31,4 +31,179 @@ env:
 jobs:
   build:
     name: Shortmaker.app + .dmg (arm64)
-    runs-on: macos-15            # Apple Silicon(arm64) 러
+    runs-on: macos-15            # Apple Silicon(arm64) 러너 — 맥미니 M4 와 같은 arm64 네이티브 빌드
+    timeout-minutes: 90
+
+    steps:
+      - name: 소스 받기
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 파이썬 3.11 (arm64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 라이브러리 설치
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip wheel setuptools
+          python -m pip install -r requirements.txt pyinstaller
+          python -c "import sys, platform; print('python', sys.version.split()[0], platform.machine())"
+
+      - name: 단위 검사 (맥 경로·MLX·MPS)
+        run: |
+          set -euo pipefail
+          python tests_mac_frozen.py
+
+      - name: ffmpeg · ffprobe (arm64 정적 빌드) 준비
+        run: |
+          set -euo pipefail
+          mkdir -p tools/ffmpeg
+          for t in ffmpeg ffprobe; do
+            url="https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_STATIC_TAG}/${t}-darwin-arm64.gz"
+            echo "내려받기: $url"
+            curl -L --fail --retry 3 --retry-delay 3 -o "tools/ffmpeg/${t}.gz" "$url"
+            gunzip -f "tools/ffmpeg/${t}.gz"
+            chmod +x "tools/ffmpeg/${t}"
+            file "tools/ffmpeg/${t}"
+            lipo -info "tools/ffmpeg/${t}" || true
+          done
+          curl -L --fail -o 오픈소스_라이선스/ffmpeg_LICENSE.txt \
+            "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_STATIC_TAG}/darwin-arm64.LICENSE" || true
+          tools/ffmpeg/ffmpeg -hide_banner -version | head -3
+          echo "--- 인코더 확인 (Apple GPU · CPU) ---"
+          tools/ffmpeg/ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "h264_videotoolbox|libx264" || true
+          echo "--- Apple GPU(VideoToolbox) 실제 인코딩 시험 ---"
+          tools/ffmpeg/ffmpeg -hide_banner -loglevel error -f lavfi -i "color=c=black:s=256x256:d=0.2" \
+            -frames:v 1 -c:v h264_videotoolbox -f null - && echo "videotoolbox OK" || echo "videotoolbox 사용 불가 — libx264 로 돕니다"
+
+      - name: 아이콘(.icns) 만들기
+        run: |
+          set -euo pipefail
+          rm -rf icon.iconset && mkdir icon.iconset
+          for s in 16 32 64 128 256 512 1024; do
+            sips -z $s $s 아이콘.png --out icon.iconset/icon_${s}x${s}.png >/dev/null
+          done
+          cp icon.iconset/icon_32x32.png   icon.iconset/icon_16x16@2x.png
+          cp icon.iconset/icon_64x64.png   icon.iconset/icon_32x32@2x.png
+          cp icon.iconset/icon_256x256.png icon.iconset/icon_128x128@2x.png
+          cp icon.iconset/icon_512x512.png icon.iconset/icon_256x256@2x.png
+          cp icon.iconset/icon_1024x1024.png icon.iconset/icon_512x512@2x.png
+          iconutil -c icns icon.iconset -o 아이콘.icns
+          ls -l 아이콘.icns
+
+      - name: Shortmaker.app 빌드 (PyInstaller)
+        run: |
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean ShortsMaker-mac.spec
+          echo "--- 결과 ---"
+          ls -la dist
+          test -d dist/Shortmaker.app
+          lipo -info dist/Shortmaker.app/Contents/MacOS/Shortmaker
+          chmod +x dist/Shortmaker.app/Contents/Frameworks/bin/* 2>/dev/null || true
+          ls -l dist/Shortmaker.app/Contents/Frameworks/bin || true
+          echo "--- 꾸러미 크기 ---"
+          du -sh dist/Shortmaker.app
+
+      - name: 앱이 실제로 뜨는지 검사 (창 없이 경로·ffmpeg·쓰기 확인)
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/fakehome"
+          rm -rf "$HOME" && mkdir -p "$HOME"
+          SHORTSMAKER_SELFTEST="$RUNNER_TEMP/selftest.json" dist/Shortmaker.app/Contents/MacOS/Shortmaker || true
+          echo "--- selftest.json ---"
+          cat "$RUNNER_TEMP/selftest.json"
+          python - "$RUNNER_TEMP/selftest.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          d = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print("검사 결과:", d)
+          problems = []
+          if not d.get("frozen"):
+              problems.append("묶인 앱이 아닙니다")
+          if d.get("platform") != "darwin":
+              problems.append(f"플랫폼이 맥이 아닙니다: {d.get('platform')}")
+          if not str(d.get("BASE", "")).endswith("Documents/Shortmaker"):
+              problems.append(f"쓰는 폴더가 ~/Documents/Shortmaker 가 아닙니다: {d.get('BASE')}")
+          if "/Shortmaker.app/" in str(d.get("BASE", "")):
+              problems.append(".app 안에 쓰려고 합니다")
+          if not d.get("writable"):
+              problems.append("쓰는 폴더에 쓸 수 없습니다")
+          if not d.get("settings"):
+              problems.append("설정.ini 가 만들어지지 않았습니다")
+          if not str(d.get("tk") or "")[:1].isdigit():
+              problems.append(f"tkinter(화면 도구)가 없습니다: {d.get('tk')}")
+          if d.get("fonts", 0) < 5:
+              problems.append(f"글꼴이 복사되지 않았습니다: {d.get('fonts')}")
+          for tool in ("ffmpeg", "ffprobe"):
+              p = str(d.get(tool) or "")
+              if not p:
+                  problems.append(f"{tool} 를 찾지 못했습니다")
+              elif "Contents/Frameworks/bin/" not in p:
+                  problems.append(f"{tool} 가 꾸러미 안 것이 아닙니다: {p}")
+          if problems:
+              print("✖ " + " / ".join(problems))
+              sys.exit(1)
+          print("✔ 앱이 뜨고, 쓰는 폴더·ffmpeg·글꼴·설정 모두 정상입니다.")
+          PY
+
+      - name: 임시 서명 (ad-hoc) — 서명 없이 두면 맥이 '손상된 앱'으로 막습니다
+        run: |
+          set -euo pipefail
+          codesign --force --deep --sign - dist/Shortmaker.app
+          codesign --verify --deep --strict --verbose=2 dist/Shortmaker.app
+
+      - name: .dmg 만들기
+        id: dmg
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          rm -rf dist_dmg && mkdir -p dist_dmg
+          cp -R dist/Shortmaker.app dist_dmg/
+          ln -s /Applications dist_dmg/Applications
+          DMG="Shortmaker-${VERSION}-macOS-arm64.dmg"
+          hdiutil create -volname "Shortmaker" -srcfolder dist_dmg -ov -format UDZO "$DMG"
+          hdiutil verify "$DMG"
+          ls -lh "$DMG"
+          shasum -a 256 "$DMG" | tee "${DMG}.sha256"
+          echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
+
+      - name: GitHub Release 에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.dmg.outputs.tag }}"
+          DMG="${{ steps.dmg.outputs.dmg }}"
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "릴리스 $TAG 이 없어 새로 만듭니다."
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "쇼츠 메이커 $TAG" \
+              --notes "쇼츠 메이커 $TAG — macOS(Apple Silicon) 설치 파일 자동 빌드" --verify-tag
+          fi
+          gh release upload "$TAG" "$DMG" "${DMG}.sha256" -R "$GITHUB_REPOSITORY" --clobber
+          echo "--- 릴리스 자산 확인 ---"
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | "\(.name)  \(.size) bytes"' || true
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/${TAG}/${DMG}"
+          code="$(curl -sL -o /dev/null -w '%{http_code}' "$url")"
+          echo "내려받기 주소: $url  (HTTP $code)"
+          test "$code" = "200"
+
+      - name: 빌드 요약
+        if: always()
+        run: |
+          {
+            echo "## 쇼츠 메이커 macOS .dmg"
+            echo ""
+            echo "- 실행 파일: \`Shortmaker-${{ steps.dmg.outputs.version || github.event.inputs.tag }}-macOS-arm64.dmg\`"
+            echo "- 릴리스: https://github.com/$GITHUB_REPOSITORY/releases/tag/${{ steps.dmg.outputs.tag || github.event.inputs.tag || github.ref_name }}"
+            echo "- 앱: Apple Silicon(arm64) 네이티브 · ffmpeg·ffprobe 포함"
+            echo "- 쓰는 폴더: ~/Documents/Shortmaker"
+            echo ""
+            echo "처음 열 때 '확인되지 않은 개발자' 안내가 나오면 앱을 우클릭 → [열기] 로 한 번 열어 주세요."
+          } >> "$GITHUB_STEP_SUMMARY"
