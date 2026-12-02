@@ -185,7 +185,12 @@ def main():
         if "_error" in d2:
             check("묶인 exe(윈도우식) 검사 실행", False, d2["_error"])
         else:
-            check("윈도우 exe 는 exe 옆 폴더 그대로", d2["BASE"] == str(win), d2["BASE"])
+            # 맥의 임시 폴더는 /var → /private/var 심볼릭 링크라, 프로그램이 resolve() 한
+            # 실제 경로(/private/var/...)와 검사 쪽 경로(/var/...)가 글자로는 달라집니다.
+            # 같은 폴더인지만 보도록 양쪽을 resolve 해서 견줍니다.
+            check("윈도우 exe 는 exe 옆 폴더 그대로",
+                  Path(d2["BASE"]).resolve() == win.resolve(),
+                  f'{d2["BASE"]} vs {win}')
             check("윈도우 exe 도 그대로 쓸 수 있음", d2.get("writable") is True, d2.get("write_error", ""))
 
     print()
