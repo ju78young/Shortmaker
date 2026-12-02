@@ -1,0 +1,86 @@
+name: macOS DMG 빌드
+
+# 쇼츠 메이커 — 맥(macOS Apple Silicon arm64) .app + .dmg 를 만들어 GitHub Release 에 올립니다.
+#
+#  · 맥미니 M4 처럼 Apple Silicon(arm64) 맥에서 그대로 뜨는 .app 을 만듭니다.
+#  · ffmpeg · ffprobe (arm64 정적 실행파일)를 앱 안에 함께 넣어, Homebrew 설치 없이 바로 영상 제작이 됩니다.
+#  · 쓰는 폴더는 ~/Documents/Shortmaker (앱 꾸러미 안은 읽기 전용이라 그곳에 쓰지 않습니다)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "릴리스 태그 (예: v1.2.0)"
+        required: true
+        default: "v1.2.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-dmg-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  FFMPEG_STATIC_TAG: b6.1.1      # eugeneware/ffmpeg-static 릴리스 (darwin-arm64 정적 빌드)
+  SHORTSMAKER_VERSION: ${{ github.event.inputs.tag || github.ref_name }}   # v1.2.0 → 앱 버전 1.2.0
+
+jobs:
+  build:
+    name: Shortmaker.app + .dmg (arm64)
+    runs-on: macos-14            # Apple Silicon(arm64) 러너 — 맥미니 M4 와 같은 arm64 네이티브 빌드
+    timeout-minutes: 90
+
+    steps:
+      - name: 소스 받기
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 파이썬 3.11 (arm64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 라이브러리 설치
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip wheel setuptools
+          python -m pip install -r requirements.txt pyinstaller
+          python -c "import sys, platform; print('python', sys.version.split()[0], platform.machine())"
+
+      - name: 단위 검사 (맥 경로·MLX·MPS)
+        run: |
+          set -euo pipefail
+          python tests_mac_frozen.py
+
+      - name: ffmpeg · ffprobe (arm64 정적 빌드) 준비
+        run: |
+          set -euo pipefail
+          mkdir -p tools/ffmpeg
+          for t in ffmpeg ffprobe; do
+            url="https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_STATIC_TAG}/${t}-darwin-arm64.gz"
+            echo "내려받기: $url"
+            curl -L --fail --retry 3 --retry-delay 3 -o "tools/ffmpeg/${t}.gz" "$url"
+            gunzip -f "tools/ffmpeg/${t}.gz"
+            chmod +x "tools/ffmpeg/${t}"
+            file "tools/ffmpeg/${t}"
+            lipo -info "tools/ffmpeg/${t}" || true
+          done
+          curl -L --fail -o 오픈소스_라이선스/ffmpeg_LICENSE.txt \
+            "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_STATIC_TAG}/darwin-arm64.LICENSE" || true
+          tools/ffmpeg/ffmpeg -hide_banner -version | head -3
+          echo "--- 인코더 확인 (Apple GPU · CPU) ---"
+          tools/ffmpeg/ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "h264_videotoolbox|libx264" || true
+          echo "--- Apple GPU(VideoToolbox) 실제 인코딩 시험 ---"
+          tools/ffmpeg/ffmpeg -hide_banner -loglevel error -f lavfi -i "color=c=black:s=256x256:d=0.2" \
+            -frames:v 1 -c:v h264_videotoolbox -f null - && echo "videotoolbox OK" || echo "videotoolbox 사용 불가 — libx264 로 돕니다"
+
+      - name: 아이콘(.icns) 만들기
+        run: |
+          set -euo pipefail
+          rm -rf icon.iconset && mkdir icon.iconset
+          s
