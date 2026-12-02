@@ -41,8 +41,6 @@ DEFAULT = {
     "구간2사용": False, "구간2시작": "", "구간2끝": "",
     "구간3사용": False, "구간3시작": "", "구간3끝": "",
     "구간4사용": False, "구간4시작": "", "구간4끝": "",
-    "자동감지최소": 4.0,       # 자동 찾기: 이보다 짧은 구간은 버림(초)
-    "자동감지파랑": 0.35,      # 자동 찾기: 파란 배경으로 볼 비율(0~1)
     "로고1사용": False, "로고1파일": "", "로고1크기": 100.0, "로고1위치": "우상단",
     "로고1가로": 0.0, "로고1세로": 0.0,
     "로고2사용": False, "로고2파일": "", "로고2크기": 100.0, "로고2위치": "좌상단",
@@ -111,8 +109,7 @@ def load_land_settings(path=None, base=None):
                 S[k] = cp.get(SECTION, k).strip().strip('"')
     S["출력크기"] = str(S.get("출력크기") or "1920x1080")
     for k in ("구간시작", "구간끝", "로고1크기", "로고1가로", "로고1세로",
-              "로고2크기", "로고2가로", "로고2세로", "자막여백",
-              "자동감지최소", "자동감지파랑"):
+              "로고2크기", "로고2가로", "로고2세로", "자막여백"):
         S[k] = _f(S.get(k), DEFAULT[k])
     # 4개 구간 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
     for i in range(1, 5):
@@ -128,8 +125,6 @@ def load_land_settings(path=None, base=None):
             S["구간1끝"] = (fmt_clock(_f(S.get("구간끝"), 0))
                            if _f(S.get("구간끝"), 0) > 0 else "")
             S["구간1사용"] = True
-    S["자동감지최소"] = max(1.0, min(120.0, S["자동감지최소"]))
-    S["자동감지파랑"] = max(0.05, min(0.95, S["자동감지파랑"]))
     S["로고1크기"] = max(10.0, min(300.0, S["로고1크기"]))
     S["로고2크기"] = max(10.0, min(300.0, S["로고2크기"]))
     S["자막여백"] = max(0.0, min(300.0, S["자막여백"]))
@@ -480,170 +475,6 @@ def make_landscape_segments(ffmpeg, ffprobe, video, out_dir, S, logos, segments=
             break
         made.append({"no": no, "path": Path(res), "start": s, "end": s + dur, "duration": dur})
     return made
-
-
-# ---------------------------------------------------------------- 파란 배경 자동 찾기
-# (뉴스 스튜디오의 파란 배경 대신 그림·영상이 나오는 구간을 찾습니다)
-BLUE_ROIS = ((0.55, 0.90, 0.10, 0.55),     # 오른쪽 위 — 앵커 뒤 배경
-             (0.05, 0.20, 0.10, 0.55))     # 왼쪽 위 — 앵커 뒤 배경
-
-
-def _blue_ratio(rgb, rois=BLUE_ROIS):
-    """프레임(높이×너비×3, 0~255) 에서 '진한 파랑' 픽셀 비율 (0~1)"""
-    import numpy as np
-    h, w = rgb.shape[:2]
-    hits = 0
-    area = 0
-    for x1, x2, y1, y2 in rois:
-        a = rgb[int(y1 * h):int(y2 * h), int(x1 * w):int(x2 * w)]
-        if a.size == 0:
-            continue
-        a = a.astype(np.float32) / 255.0
-        r, g, b = a[..., 0], a[..., 1], a[..., 2]
-        mx = a.max(-1)
-        mn = a.min(-1)
-        d = mx - mn
-        sat = np.where(mx > 0, d / np.maximum(mx, 1e-6), 0.0)
-        den = np.where(d > 0, d, 1.0)
-        hue = np.where(mx == r, 60.0 * (((g - b) / den) % 6.0),
-                       np.where(mx == g, 60.0 * (((b - r) / den) + 2.0),
-                                60.0 * (((r - g) / den) + 4.0)))
-        mask = (hue >= 195) & (hue <= 255) & (sat >= 0.40) & (mx >= 0.12)
-        hits += int(mask.sum())
-        area += int(mask.size)
-    return (hits / area) if area else 0.0
-
-
-def _non_blue_runs(flags, step, min_duration, hold, merge_gap):
-    """초당 판정(True=그림 배경) → [(시작, 끝)] — 잠깐 번쩍임은 무시, 짧은 구간은 버림"""
-    n = len(flags)
-    runs = []
-    i = 0
-    while i < n:
-        if not flags[i]:
-            i += 1
-            continue
-        s = i
-        last_true = i
-        blue_from = None
-        j = i
-        while j < n:
-            if flags[j]:
-                last_true = j
-                blue_from = None
-            else:
-                if blue_from is None:
-                    blue_from = j
-                if (j - blue_from + 1) * step >= hold:
-                    break
-            j += 1
-        dur = (last_true - s + 1) * step
-        if dur >= min_duration:
-            runs.append((s * step, (last_true + 1) * step))
-        i = max(j, i + 1)
-    merged = []
-    for a, b in runs:
-        if merged and a - merged[-1][1] <= merge_gap:
-            merged[-1] = (merged[-1][0], b)
-        else:
-            merged.append((a, b))
-    return merged
-
-
-def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=1.0,
-                             width=160, height=90, blue_thr=0.35, min_duration=4.0,
-                             hold=2.5, merge_gap=1.0, progress=None, should_stop=None,
-                             ffprobe=None):
-    """파란 스튜디오 배경이 아닌(그림·영상 배경) 구간을 찾습니다.
-
-    · 1초에 한 장(sample_fps)씩 작은 크기(160x90)로 받아, 화면 위쪽 좌·우 배경의
-      진한 파랑 비율을 봅니다. 파랑이 돌아오면 그 앞에서 구간이 끝난 것으로 봅니다.
-    · hold 초 넘게 파랑이 이어져야 구간을 닫고(번쩍임 무시), min_duration 보다 짧은 구간은 버립니다.
-    돌려주는 값: [{'start','end','duration','blue_ratio'}, …]"""
-    import numpy as np
-    video = Path(video).resolve()
-    total = (sm.video_duration(ffprobe, video) if ffprobe else 0.0) or _video_seconds(ffmpeg, video)
-    s0, dur = clamp_range(start, end, total)
-    if not dur or not total:
-        raise RuntimeError("영상 길이를 알 수 없어 구간을 찾지 못했습니다.")
-    step = 1.0 / max(0.1, float(sample_fps))
-    w, h = int(width), int(height)
-    frame_bytes = w * h * 3
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{s0:.3f}",
-           "-t", f"{dur:.3f}", "-i", str(video),
-           "-vf", f"fps={sample_fps:g},scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            creationflags=sm.NOWIN)
-    flags, ratios = [], []
-    n = 0
-    try:
-        while True:
-            if should_stop and should_stop():
-                break
-            buf = proc.stdout.read(frame_bytes)
-            if not buf or len(buf) < frame_bytes:
-                break
-            arr = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3))
-            bright = float(arr.mean()) / 255.0
-            ratio = _blue_ratio(arr)
-            # 아주 어두운 화면(검은 자막·페이드)은 파랑으로 봐서 잘못 자르지 않게 합니다
-            is_picture = (ratio < float(blue_thr)) and bright >= 0.05
-            flags.append(is_picture)
-            ratios.append(ratio)
-            n += 1
-            if progress and n % 10 == 0:
-                progress(f"그림 배경 찾는 중… {n * step:.0f}초 / {dur:.0f}초")
-    finally:
-        try:
-            proc.stdout.close()
-        except Exception:
-            pass
-        if proc.poll() is None:
-            proc.kill()
-        err = (proc.stderr.read() or b"").decode("utf-8", "replace")[-300:] if proc.stderr else ""
-        proc.wait()
-    if not flags:
-        raise RuntimeError("영상에서 장면을 읽지 못했습니다" + (f": {err}" if err else ""))
-    runs = _non_blue_runs(flags, step, float(min_duration), float(hold), float(merge_gap))
-    out = []
-    for a, b in runs:
-        a = min(dur, max(0.0, a))
-        b = min(dur, max(0.0, b))
-        if b - a < 1.0:
-            continue
-        idx = [i for i in range(len(flags)) if a - 0.01 <= i * step <= b]
-        mean_ratio = (sum(ratios[i] for i in idx) / len(idx)) if idx else 0.0
-        out.append({"start": round(s0 + a, 1), "end": round(s0 + b, 1),
-                    "duration": round(b - a, 1), "blue_ratio": round(mean_ratio, 3)})
-    if progress:
-        progress(f"그림 배경 구간 {len(out)}개를 찾았습니다")
-    return out
-
-
-def _video_seconds(ffmpeg, video):
-    """ffprobe 가 없어도 되는 영상 길이 — ffmpeg -i 로 읽습니다"""
-    try:
-        r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(video)],
-                           capture_output=True, text=True, creationflags=sm.NOWIN, timeout=60)
-        text = (r.stdout or "") + (r.stderr or "")
-        m = re.search(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)", text)
-        if m:
-            return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-    except Exception:
-        pass
-    return 0.0
-
-
-def detection_slots(segments, limit=SEGMENTS):
-    """찾은 구간 → 구간 1~4 에 넣을 값 [{'on','start','end'}] (MM:SS 글자)"""
-    slots = []
-    for i in range(limit):
-        if i < len(segments):
-            seg = segments[i]
-            slots.append({"on": True, "start": fmt_clock(seg["start"]), "end": fmt_clock(seg["end"])})
-        else:
-            slots.append({"on": False, "start": "", "end": ""})
-    return slots
 
 
 def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,

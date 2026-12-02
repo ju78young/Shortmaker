@@ -133,8 +133,6 @@ class LandscapePanel(tk.Frame):
         self.v["size_out"] = tk.StringVar(value=st.get("size_out", S["출력크기"]))
         self.status = tk.StringVar(value="영상을 고르고 구간을 정한 뒤 [16:9 제작 시작]을 누르세요.")
         self.seg_hint = tk.StringVar(value="구간을 켜고 시작·끝을 적으세요. 끝을 비우면 영상 끝까지입니다.")
-        self.found_text = tk.StringVar(value="")
-        self._found = []
         self._build()
         self._watch()
 
@@ -173,23 +171,17 @@ class LandscapePanel(tk.Frame):
             self.seg_labels[i] = lb
         tools = tk.Frame(b, bg=CARD)
         tools.grid(row=lm.SEGMENTS, column=0, columnspan=4, sticky="ew", pady=(7, 2))
-        ttk.Button(tools, text="🔍 그림 배경 구간 자동 찾기",
-                   command=self.auto_detect).pack(side="left")
-        ttk.Button(tools, text="전체 구간", command=self.reset_range).pack(side="left", padx=(8, 0))
+        ttk.Button(tools, text="전체 구간", command=self.reset_range).pack(side="left")
         ttk.Button(tools, text="✕ 지우기", command=self.clear_segments).pack(side="left", padx=(8, 0))
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left", wraplength=560).grid(row=lm.SEGMENTS + 1, column=0, columnspan=4,
                                                     sticky="ew", pady=(4, 0))
-        tk.Label(b, textvariable=self.found_text, bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 2, column=0, columnspan=4,
-                                                    sticky="ew")
         for i in range(1, lm.SEGMENTS + 1):
             for key in (f"s{i}_start", f"s{i}_end"):
                 v[key].trace_add("write", lambda *_a: self._update_seg_labels())
         self._update_seg_labels()
         hint(b, lm.SEGMENTS + 3,
-             "구간을 여러 개 켜면 파일이 구간마다 하나씩(_구간1.mp4 …) 만들어집니다."
-             " [🔍 자동 찾기]는 파란 스튜디오 배경이 아닌 그림·영상 구간을 찾아 채웁니다.")
+             "구간을 여러 개 켜면 파일이 구간마다 하나씩(_구간1.mp4 …) 만들어집니다.")
         hint(b, lm.SEGMENTS + 4, "말자막을 끄면 음성 인식 없이 훨씬 빨리 만듭니다.")
 
         for i in (1, 2):
@@ -321,7 +313,6 @@ class LandscapePanel(tk.Frame):
             self.v[f"s{i}_start"].set("")
             self.v[f"s{i}_end"].set("")
         self.pv_row.set(1)
-        self.found_text.set("")
         self._update_seg_labels()
 
     def clear_segments(self):
@@ -329,7 +320,6 @@ class LandscapePanel(tk.Frame):
             self.v[f"s{i}_on"].set(False)
             self.v[f"s{i}_start"].set("")
             self.v[f"s{i}_end"].set("")
-        self.found_text.set("")
         self._update_seg_labels()
 
     def segment_settings(self):
@@ -395,73 +385,6 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
         return 0.0
-
-    # ------------------------------------------------------------ 그림 배경 자동 찾기
-    def auto_detect(self):
-        video = self.video_path()
-        if video is None:
-            messagebox.showwarning("가로 영상", "먼저 원본 영상을 고르세요.")
-            return
-        if not self.app.ffmpeg:
-            messagebox.showwarning("가로 영상", "ffmpeg 가 없어 구간을 자동으로 찾지 못합니다.")
-            return
-        if getattr(self.app, "busy", False):
-            messagebox.showinfo("가로 영상", "지금 다른 작업이 돌고 있습니다 — 끝난 뒤에 눌러 주세요.")
-            return
-        S = self.settings()
-        thr = float(S.get("자동감지파랑") or 0.35)
-        mind = float(S.get("자동감지최소") or 4.0)
-        self._found = []
-        self.found_text.set("")
-        self.seg_hint.set("그림·영상 배경 구간을 찾는 중… (영상 길이에 따라 1~3분 걸립니다)")
-        self.status.set("파란 배경이 아닌 구간을 찾는 중…")
-        self.app.stop_flag.clear()
-        self.app.set_busy(True, "그림 배경 구간 찾는 중…")
-        self.app.log(f"━━ 그림 배경 구간 자동 찾기: {video.name} (파랑 비율 {thr:.2f}, 최소 {mind:g}초)")
-
-        def work():
-            try:
-                segs = lm.detect_non_blue_segments(
-                    self.app.ffmpeg, video, ffprobe=self.app.ffprobe, blue_thr=thr,
-                    min_duration=mind, progress=lambda m: self.app.q.put(f"  {m}"),
-                    should_stop=self.app.stop_flag.is_set)
-                self.app.q.put(("call", lambda: self.apply_detected(segs)))
-            except Exception as e:
-                self.app.q.put(f"✖ 구간 자동 찾기 실패: {e}")
-                self.app.q.put(("call", lambda: self._detect_failed(e)))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _detect_failed(self, e):
-        self.app.set_busy(False)
-        self.status.set(f"구간을 찾지 못했습니다: {e}")
-        self._update_seg_labels()
-
-    def apply_detected(self, segs):
-        self.app.set_busy(False)
-        self._found = list(segs)
-        slots = lm.detection_slots(segs)
-        for i, slot in enumerate(slots, 1):
-            self.v[f"s{i}_on"].set(slot["on"])
-            self.v[f"s{i}_start"].set(slot["start"])
-            self.v[f"s{i}_end"].set(slot["end"])
-        self.pv_row.set(1)
-        if not segs:
-            self.found_text.set("파란 배경이 아닌 구간을 찾지 못했습니다.")
-            self.status.set("찾은 구간이 없습니다 — 직접 시작·끝을 적어 주세요.")
-            self.app.log("  · 파란 배경이 아닌 구간이 없습니다 (스튜디오 화면만 있는 영상일 수 있습니다)")
-        else:
-            for n, s in enumerate(segs, 1):
-                self.app.log(f"  · 찾은 구간 {n}: {lm.fmt_clock(s['start'])} ~ {lm.fmt_clock(s['end'])}"
-                             f" ({s['duration']:.0f}초, 파랑 {s['blue_ratio']:.2f})")
-            text = " · ".join(f"{lm.fmt_clock(s['start'])}~{lm.fmt_clock(s['end'])}" for s in segs[:6])
-            more = f" … 외 {len(segs) - 6}개" if len(segs) > 6 else ""
-            extra = (" — 구간 4개까지만 넣었습니다. 나머지는 위 기록에서 확인하세요."
-                     if len(segs) > lm.SEGMENTS else "")
-            self.found_text.set(f"찾은 구간 {len(segs)}개: {text}{more}{extra}")
-            self.status.set(f"구간 {min(len(segs), lm.SEGMENTS)}개를 채웠습니다 — [16:9 제작 시작]을 누르세요.")
-        self._update_seg_labels()
-        self.app.schedule_preview()
 
     def show_duration(self):
         p = self.v["video"].get().strip()
