@@ -15,12 +15,15 @@
     · 아이콘은 .icns, 꾸러미 이름은 Shortmaker.app
 """
 
+import os
 import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
 
 APP_NAME = "Shortmaker"
+# 워크플로가 넘겨 주는 버전 (v1.2.0 → 1.2.0). 없으면 1.2.0
+APP_VERSION = (os.environ.get("SHORTSMAKER_VERSION") or "").strip().lstrip("v") or "1.2.0"
 BUNDLE_ID = "com.ju78young.shortmaker"
 PROJECT = Path(SPECPATH).resolve()
 
@@ -119,9 +122,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": APP_NAME,
         "CFBundleDisplayName": "쇼츠 메이커",
-        "CFBundleShortVersionString": (PROJECT / "VERSION").read_text(encoding="utf-8").strip()
-        if (PROJECT / "VERSION").exists() else "1.2.0",
-        "CFBundleVersion": "1.2.0",
+        "CFBundleShortVersionString": APP_VERSION,
+        "CFBundleVersion": APP_VERSION,
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "NSRequiresAquaSystemAppearance": False,
