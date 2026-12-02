@@ -56,7 +56,7 @@ MODELS = [
      "packages": ["rembg[cli]", "onnxruntime"]},
     {"key": "sdxl", "order": 2, "name": "로컬 이미지 생성 AI (SDXL-Turbo)",
      "size": "약 7GB (모델 포함)", "default": False,
-     "desc": "글(prompt)로 배경 그림을 이 PC 안에서 만듭니다. NVIDIA GPU 를 권장하며, 없으면 아주 느립니다.",
+     "desc": "글(prompt)로 배경 그림을 이 PC 안에서 만듭니다. NVIDIA GPU 또는 맥 Apple Silicon(Apple GPU·MPS)에서 빠르고, 그것도 없으면 아주 느립니다.",
      "packages": ["diffusers", "transformers", "accelerate", "safetensors", "torch"]},
     {"key": "none", "order": 3, "name": "기본 프레임 추출만 (추가 모델 없음)",
      "size": "0MB", "default": False,
@@ -880,18 +880,66 @@ def compose_cutout(image):
     return cutout_subject(image)
 
 
+def torch_device(torch=None):
+    """SDXL-Turbo 를 돌릴 장치와 정밀도 — NVIDIA CUDA → Apple GPU(MPS) → CPU
+
+    맥(맥미니 M4 같은 Apple Silicon)에는 CUDA 가 없지만 Metal(MPS)이 있어
+    torch.backends.mps.is_available() 가 True 입니다. 그때는 mps + fp16 으로 돌려
+    CPU 대비 몇 배 빠릅니다. (torch 를 아직 안 깔았으면 CPU 로 답합니다)"""
+    if torch is None:
+        try:
+            import torch  # noqa: F401
+        except Exception:
+            return "cpu", None
+    try:
+        if torch.cuda.is_available():
+            return "cuda", torch.float16
+    except Exception:
+        pass
+    try:
+        mps = getattr(getattr(torch, "backends", None), "mps", None)
+        if mps is not None and mps.is_available():
+            return "mps", torch.float16
+    except Exception:
+        pass
+    return "cpu", torch.float32
+
+
 def generate_background(prompt, out, steps=2, seed=0, size=(1024, 576)):
-    """SDXL-Turbo 로 배경 그림 만들기 (로컬). 모델이 없으면 안내 오류."""
+    """SDXL-Turbo 로 배경 그림 만들기 (로컬). 모델이 없으면 안내 오류.
+    장치는 NVIDIA GPU(CUDA) → Apple GPU(MPS) → CPU 순서로 고르고,
+    MPS 에서 실패하면 CPU(float32)로 한 번 더 시도합니다."""
     if not (_importable("diffusers") and _importable("torch")):
         raise RuntimeError("로컬 이미지 생성 AI(SDXL-Turbo)가 설치되어 있지 않습니다. "
                            "[모델 선택·설치]에서 2번을 골라 설치해 주세요.")
     import torch
+    device, dtype = torch_device(torch)
+    errors = []
+    for dev, dt in ([(device, dtype)] if device == "cpu"
+                    else [(device, dtype), ("cpu", torch.float32)]):
+        try:
+            return _generate_background_once(prompt, out, steps, seed, size, torch, dev, dt)
+        except Exception as e:                    # MPS/GPU 메모리·연산 미지원 등
+            errors.append(f"{dev}: {e}")
+            if dev != "cpu":
+                sm.log(f"  ※ SDXL-Turbo {dev} 실패 — CPU 로 다시 시도합니다: {e}")
+    raise RuntimeError("배경 그림을 만들지 못했습니다: " + " / ".join(errors))
+
+
+def _generate_background_once(prompt, out, steps, seed, size, torch, device, dtype):
     from diffusers import AutoPipelineForText2Image
-    pipe = AutoPipelineForText2Image.from_pretrained("stabilityai/sdxl-turbo",
-                                                     torch_dtype=torch.float16, variant="fp16")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    kwargs = {"torch_dtype": dtype}
+    if dtype == torch.float16:
+        kwargs["variant"] = "fp16"
+    pipe = AutoPipelineForText2Image.from_pretrained("stabilityai/sdxl-turbo", **kwargs)
+    try:
+        if device == "mps":
+            pipe.enable_attention_slicing()       # 맥 통합 메모리에서 한 번에 쓰는 양을 줄임
+    except Exception:
+        pass
     pipe = pipe.to(device)
-    gen = torch.Generator(device=device).manual_seed(int(seed))
+    # MPS 에서 torch.Generator(device="mps") 는 버전에 따라 실패하므로 CPU 생성기를 씀
+    gen = torch.Generator(device=("cpu" if device == "mps" else device)).manual_seed(int(seed))
     image = pipe(prompt=str(prompt), num_inference_steps=max(1, int(steps)), guidance_scale=0.0,
                  width=size[0], height=size[1], generator=gen).images[0]
     out = Path(out)

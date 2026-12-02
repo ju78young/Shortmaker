@@ -1,0 +1,131 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""쇼츠 메이커 — 맥(macOS) .app 빌드 설정 (Apple Silicon arm64)
+
+  .github/workflows/build-mac-dmg.yml 이 이 파일로 빌드합니다.
+    python -m PyInstaller --noconfirm --clean ShortsMaker-mac.spec
+
+  윈도우용 ShortsMaker.spec 과 다른 점
+    · 읽기 전용 자원(글꼴·배경·안내문)을 .app 꾸러미 안에 넣습니다.
+      (/Applications 안의 .app 은 읽기 전용이라 프로그램이 처음 켜질 때
+       ~/Documents/Shortmaker 로 복사해 그곳에 설정·프리셋·완성 영상을 씁니다)
+    · ffmpeg·ffprobe(arm64 정적 실행파일)를 bin/ 에 넣습니다.
+      → 맥에서 Homebrew 를 따로 깔지 않아도 영상 제작이 바로 됩니다.
+      (tools/ffmpeg/ 에 미리 받아 둔 파일을 씁니다. 없으면 넣지 않고
+       /opt/homebrew/bin 의 Homebrew ffmpeg 를 쓰게 됩니다)
+    · 아이콘은 .icns, 꾸러미 이름은 Shortmaker.app
+"""
+
+import sys
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_all
+
+APP_NAME = "Shortmaker"
+BUNDLE_ID = "com.ju78young.shortmaker"
+PROJECT = Path(SPECPATH).resolve()
+
+# ---------------------------------------------------------------- 묶을 라이브러리
+binaries, datas, hiddenimports = [], [], []
+
+# 프로그램 안에서 늦게(필요할 때) 불러오는 라이브러리들 — 정적 분석이 놓칠 수 있어 직접 모읍니다
+for pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers", "huggingface_hub",
+            "onnxruntime", "numpy", "yt_dlp", "googleapiclient", "google_auth_oauthlib",
+            "google_auth_httplib2", "httplib2"):
+    try:
+        d, b, h = collect_all(pkg)
+        datas += d
+        binaries += b
+        hiddenimports += h
+    except Exception as e:                      # 설치가 안 된 패키지는 건너뜀
+        print(f"[spec] {pkg}: 묶지 못했습니다 ({e})")
+
+hiddenimports += [
+    "license_manager", "license_ui", "bootstrap", "youtube_uploader",
+    "mode_ui", "landscape_maker", "thumbnail_maker",
+    "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",
+    "tkinter.messagebox", "tkinter.colorchooser", "tkinter.simpledialog",
+]
+
+# ---------------------------------------------------------------- 읽기 전용 자원
+# 꾸러미 안에 그대로 들어가고, 첫 실행 때 sm.seed_data_dir() 이 BASE 로 복사합니다.
+for name in ("글꼴", "배경", "오픈소스_라이선스"):
+    p = PROJECT / name
+    if p.is_dir():
+        datas.append((str(p), name))
+
+for name in ("사용법.txt", "맥_사용법.txt", "THIRD_PARTY_LICENSES.txt", "이용권_계약서.txt",
+             "license_config.json", "후원_QR.png", "아이콘.png", "설정.ini"):
+    p = PROJECT / name
+    if p.is_file():
+        datas.append((str(p), "."))
+
+# ---------------------------------------------------------------- ffmpeg (arm64)
+for tool in ("ffmpeg", "ffprobe"):
+    p = PROJECT / "tools" / "ffmpeg" / tool
+    if p.is_file():
+        binaries.append((str(p), "bin"))
+        print(f"[spec] {tool}: 꾸러미에 넣습니다 ({p.stat().st_size / 1048576:.0f}MB)")
+    else:
+        print(f"[spec] {tool}: 없음 — 넣지 않습니다 (Homebrew /opt/homebrew/bin 것을 찾습니다)")
+
+# ---------------------------------------------------------------- 빌드
+a = Analysis(
+    [str(PROJECT / "ShortsMaker.pyw")],
+    pathex=[str(PROJECT)],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["pytest", "IPython", "matplotlib", "scipy", "pandas", "torch", "diffusers"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+icon = PROJECT / "아이콘.icns"
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name=APP_NAME,
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,                 # 창 프로그램 (터미널 창 없이 실행)
+    disable_windowed_traceback=False,
+    argv_emulation=False,          # 파일을 끌어다 놓는 기능은 쓰지 않음
+    target_arch="arm64",           # 맥미니 M4 등 Apple Silicon 네이티브
+    codesign_identity=None,        # 서명 없음(무료 배포) — 워크플로에서 임시 서명(ad-hoc)을 합니다
+    entitlements_file=None,
+    icon=str(icon) if icon.exists() else None,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name=APP_NAME,
+)
+
+app = BUNDLE(
+    coll,
+    name=f"{APP_NAME}.app",
+    icon=str(icon) if icon.exists() else None,
+    bundle_identifier=BUNDLE_ID,
+    info_plist={
+        "CFBundleName": APP_NAME,
+        "CFBundleDisplayName": "쇼츠 메이커",
+        "CFBundleShortVersionString": (PROJECT / "VERSION").read_text(encoding="utf-8").strip()
+        if (PROJECT / "VERSION").exists() else "1.2.0",
+        "CFBundleVersion": "1.2.0",
+        "LSMinimumSystemVersion": "12.0",
+        "NSHighResolutionCapable": True,
+        "NSRequiresAquaSystemAppearance": False,
+        "LSApplicationCategoryType": "public.app-category.video",
+        "NSHumanReadableCopyright": "무료 배포 · 후원으로 만드는 프로그램",
+    },
+)

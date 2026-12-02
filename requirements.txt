@@ -13,6 +13,11 @@ Pillow>=10.0
 # 유튜브 링크로 영상 받기 (파일 카드의 [⬇️ 유튜브 받기])
 yt-dlp
 
+# 맥(Apple Silicon) 음성 인식 가속 — 선택 사항 (없으면 CPU int8 로 그대로 돕니다)
+#   맥미니 M4 같은 Apple Silicon 에서 자막을 Apple GPU(MLX)로 더 빠르게 돌립니다.
+#   pip install mlx-whisper
+#   (앱이 있으면 먼저 시도하고, 실패하면 faster-whisper CPU 로 자동으로 넘어갑니다)
+
 # 유튜브 자동 업로드 (쓰지 않으면 없어도 실행됩니다)
 google-api-python-client
 google-auth-oauthlib

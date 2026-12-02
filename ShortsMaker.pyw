@@ -17,20 +17,27 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
-HERE = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parent)
-# 창 프로그램(pythonw)은 콘솔이 없어 출력할 곳이 없음 → 오류기록.txt 로 보냄
-# (음성 인식 모델 다운로드 진행 표시 등이 출력할 곳이 없어 멈추는 것도 막음)
-if sys.stdout is None or sys.stderr is None:
-    _sink = open(HERE / "오류기록.txt", "a", encoding="utf-8", buffering=1)
-    sys.stdout = sys.stdout or _sink
-    sys.stderr = sys.stderr or _sink
-
+FROZEN = bool(getattr(sys, "frozen", False))
+HERE = (Path(getattr(sys, "_MEIPASS", "") or Path(sys.executable).resolve().parent)
+        if FROZEN else Path(__file__).resolve().parent)
 sys.path.insert(0, str(HERE))
 import shorts_maker as sm  # noqa: E402
 import license_manager as lic  # noqa: E402   정품 인증
 import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
 import mode_ui  # noqa: E402                  v1.2.0 — 구간 4개 · 그림 배경 자동 찾기 · 썸네일 17종
+
+# 창 프로그램(pythonw·.app)은 콘솔이 없어 출력할 곳이 없음 → 쓰는 폴더의 오류기록.txt 로 보냄
+# (음성 인식 모델 다운로드 진행 표시 등이 출력할 곳이 없어 멈추는 것도 막음)
+# 맥 .app 은 꾸러미 안이 읽기 전용이라 sm.BASE(~/Documents/Shortmaker)에 씁니다.
+if sys.stdout is None or sys.stderr is None:
+    try:
+        sm.BASE.mkdir(parents=True, exist_ok=True)
+        _sink = open(sm.BASE / "오류기록.txt", "a", encoding="utf-8", buffering=1)
+    except Exception:
+        _sink = None
+    if _sink is not None:
+        sys.stdout = sys.stdout or _sink
+        sys.stderr = sys.stderr or _sink
 
 STATE_FILE = sm.BASE / "창설정.json"
 # 글씨 크기 — 카드 제목 13pt, 항목 라벨 12pt(주요 라벨 굵게), 입력칸 12pt
@@ -1654,17 +1661,17 @@ class App:
         right = [("📁 완성 폴더", self.open_output_folder),
                  ("가이드", lambda: self.open_path(sm.배경폴더 / "가이드_1080x1920.png")),
                  ("설정.ini", lambda: self.open_path(sm.설정파일)),
-                 ("사용법", lambda: self.open_path(sm.BASE / "사용법.txt")),
+                 ("사용법", lambda: self.open_path(sm.res_path("사용법.txt"))),
                  ("프리셋", lambda: self.open_path(sm.프리셋폴더))]
         if self.mode == "land":
             right = [("🖼 썸네일 만들기", self.goto_thumb), ("📁 완성 폴더", self.open_output_folder),
                      ("설정.ini", lambda: self.open_path(sm.설정파일)),
-                     ("사용법", lambda: self.open_path(sm.BASE / "사용법.txt"))]
+                     ("사용법", lambda: self.open_path(sm.res_path("사용법.txt")))]
         elif self.mode == "thumb":
             right = [("📁 완성 폴더", self.open_output_folder),
                      ("🎬 쇼츠로", lambda: self.set_mode("shorts")),
                      ("설정.ini", lambda: self.open_path(sm.설정파일)),
-                     ("사용법", lambda: self.open_path(sm.BASE / "사용법.txt"))]
+                     ("사용법", lambda: self.open_path(sm.res_path("사용법.txt")))]
         for text, cmd in right:
             ttk.Button(bar, text=text, command=cmd).pack(side="right", padx=3)
 
@@ -1906,7 +1913,7 @@ class App:
             "※ 미검수 상태의 앱은 '비공개(private)'로만 올라갑니다.\n"
             "   공개로 올리려면 구글 검수가 필요합니다 — 사용법.txt [유튜브 자동 업로드]에 자세히 적어 두었습니다.")
         if messagebox.askyesno("인증키 발급 방법", steps + "\n\n사용법.txt 를 열어 볼까요?"):
-            self.open_path(sm.BASE / "사용법.txt")
+            self.open_path(sm.res_path("사용법.txt"))
 
     def install_youtube_libs(self):
         if not messagebox.askyesno("유튜브 업로드", "유튜브 업로드 라이브러리(약 30MB)를 지금 설치할까요?"):
@@ -3354,6 +3361,40 @@ class App:
         self.root.destroy()
 
 
+def _selftest(target):
+    """빌드 직후 '이 .app 이 실제로 뜨는지' 확인하는 검사 (창을 열지 않고 경로만 봅니다)
+
+    쓰는 법:  SHORTSMAKER_SELFTEST=/tmp/selftest.json Shortmaker.app/Contents/MacOS/Shortmaker
+    결과를 JSON 으로 적고 끝냅니다 — GitHub Actions 의 맥 빌드 검사에 씁니다."""
+    out = {"frozen": FROZEN, "platform": sys.platform,
+           "machine": sm.platform_machine(), "BASE": str(sm.BASE), "RES": str(sm.RES),
+           "ffmpeg": str(sm.find_tool("ffmpeg") or ""), "ffprobe": str(sm.find_tool("ffprobe") or ""),
+           "writable": False, "fonts": 0, "settings": False, "tk": "", "ok": False}
+    try:
+        import tkinter
+        out["tk"] = str(tkinter.TkVersion)
+    except Exception as e:
+        out["tk"] = f"없음: {e}"
+    try:
+        sm.ensure_dirs()
+        sm.load_settings()
+        probe = sm.BASE / ".쓰기확인"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        out["writable"] = True
+        out["fonts"] = len([p for p in sm.글꼴폴더.glob("*")
+                            if p.suffix.lower() in (".ttf", ".otf")])
+        out["settings"] = sm.설정파일.exists()
+    except Exception as e:
+        out["error"] = str(e)
+    out["ok"] = bool(out["writable"] and out["ffmpeg"] and out["ffprobe"] and out["settings"])
+    try:
+        Path(target).write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        print(json.dumps(out, ensure_ascii=False))
+    return 0 if out["ok"] else 1
+
+
 def main():
     dpi_aware()
     sm.ensure_dirs()
@@ -3372,4 +3413,7 @@ def main():
 
 
 if __name__ == "__main__":
+    _target = os.environ.get("SHORTSMAKER_SELFTEST")
+    if _target:
+        raise SystemExit(_selftest(_target))
     main()

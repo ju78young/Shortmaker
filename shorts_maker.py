@@ -38,10 +38,45 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-# .exe(PyInstaller)로 묶었을 때는 __file__ 이 임시 폴더를 가리키므로
-# 실행 파일이 있는 폴더를 프로그램 폴더로 씁니다.
-BASE = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parent)
+# ---------------------------------------------------------------- 폴더
+# .exe/.app(PyInstaller)로 묶었을 때는 __file__ 이 임시 폴더를 가리키므로 따로 계산합니다.
+#   RES  = 꾸러미 안 — 글꼴·배경·안내문처럼 '읽기만 하는' 것 (고칠 수 없음)
+#   BASE = 프로그램이 '쓰는' 폴더 — 설정.ini · 프리셋 · 완성 영상
+#          · 윈도우 exe : exe 옆 폴더 (지금까지와 같음)
+#          · 맥 .app    : ~/Documents/Shortmaker  ← /Applications 안의 .app 은
+#            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
+FROZEN = bool(getattr(sys, "frozen", False))
+SOURCE_DIR = Path(__file__).resolve().parent
+
+
+def _bundle_dir():
+    """묶인 앱 안의 읽기 전용 자원 폴더 (PyInstaller: Contents/Frameworks)"""
+    meipass = getattr(sys, "_MEIPASS", "")
+    return Path(meipass) if meipass else SOURCE_DIR
+
+
+def _data_dir():
+    """프로그램이 쓰는 파일을 둘 폴더 (쓸 수 있는지 확인하고 고름)"""
+    if not FROZEN:
+        return SOURCE_DIR
+    if sys.platform == "darwin":
+        home = Path.home()
+        for cand in (home / "Documents" / "Shortmaker",
+                     home / "Library" / "Application Support" / "Shortmaker"):
+            try:
+                cand.mkdir(parents=True, exist_ok=True)
+                probe = cand / ".쓰기확인"
+                probe.write_text("ok", encoding="utf-8")
+                probe.unlink()
+                return cand
+            except Exception:
+                continue
+        return home / "Documents" / "Shortmaker"
+    return Path(sys.executable).resolve().parent
+
+
+BASE = _data_dir()      # 쓰는 폴더 (설정·프리셋·완성)
+RES = _bundle_dir()     # 꾸러미 안 (읽기 전용 자원)
 입력 = BASE / "입력"
 완성 = BASE / "완성"
 처리완료 = BASE / "처리완료"
@@ -881,6 +916,78 @@ def whisper_attempts(S=None):
     return out + cpu
 
 
+# ---------------------------------------------------------------- 맥 MLX 음성 인식
+# 맥(Apple Silicon)은 ctranslate2 가 Metal 을 쓰지 못해 faster-whisper 는 CPU(int8)로 돕니다.
+# mlx-whisper 가 깔려 있으면 Apple GPU(MLX)로 훨씬 빠르게 돌릴 수 있어 먼저 시도합니다.
+# (없거나 실패하면 지금처럼 faster-whisper CPU int8 로 그대로 돌아갑니다)
+MLX_MODELS = {
+    "tiny": "mlx-community/whisper-tiny-mlx",
+    "base": "mlx-community/whisper-base-mlx",
+    "small": "mlx-community/whisper-small-mlx",
+    "medium": "mlx-community/whisper-medium-mlx",
+    "large-v3": "mlx-community/whisper-large-v3-mlx",
+    "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
+}
+_mlx_state = {}
+
+
+def mlx_available():
+    """맥(Apple Silicon)에서 MLX 음성 인식을 쓸 수 있는지 (선택 설치 — 없으면 CPU)"""
+    if sys.platform != "darwin":
+        return False
+    if "ok" not in _mlx_state:
+        ok = False
+        try:
+            import mlx_whisper  # noqa: F401
+            ok = True
+        except Exception:
+            ok = False
+        _mlx_state["ok"] = ok
+    return _mlx_state["ok"]
+
+
+def mlx_model_name(name):
+    """faster-whisper 모델 이름(small·large-v3-turbo…) → MLX 모델 이름
+    (모르는 이름이면 경로를 그대로 믿고 넘김)"""
+    n = str(name or "").strip()
+    if n in MLX_MODELS:
+        return MLX_MODELS[n]
+    if "/" in n:                      # Hugging Face 저장소 이름을 직접 적은 때
+        return n
+    return MLX_MODELS["large-v3-turbo"]
+
+
+def transcribe_mlx(wav, S):
+    """Apple GPU(MLX) 음성 인식 — 성공하면 단어 목록, 실패하면 None(→ faster-whisper 로 넘어감)"""
+    try:
+        import mlx_whisper
+    except Exception:
+        return None
+    name = mlx_model_name(S.get("모델"))
+    try:
+        log(f"  음성 인식 중... (Apple GPU MLX · {name.rsplit('/', 1)[-1]})")
+        t0 = time.time()
+        res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=name,
+                                     language=(S.get("언어") or None),
+                                     word_timestamps=True)
+        words = []
+        for seg in (res.get("segments") or []):
+            ws = seg.get("words") or []
+            if ws:
+                for w in ws:
+                    words.append((float(w.get("start", seg.get("start", 0.0))),
+                                  float(w.get("end", seg.get("end", 0.0))),
+                                  str(w.get("word", ""))))
+            elif str(seg.get("text", "")).strip():
+                words.append((float(seg.get("start", 0.0)), float(seg.get("end", 0.0)),
+                              str(seg["text"])))
+        log(f"  음성 인식 완료 ({time.time() - t0:.0f}초, Apple GPU MLX)")
+        return words
+    except Exception as e:
+        log(f"  ※ MLX 음성 인식 실패 — CPU 로 이어서 합니다: {e}")
+        return None
+
+
 def videotoolbox_works(ffmpeg):
     """맥(macOS)의 h264_videotoolbox 로 실제 인코딩이 되는지 아주 짧게 확인"""
     if not ffmpeg:
@@ -957,17 +1064,31 @@ def gpu_status(ffmpeg=None, S=None):
 
 
 def _mac_status(ffmpeg=None, S=None):
-    """맥 — 음성 인식은 CPU(int8), 영상 인코딩은 Apple GPU(VideoToolbox)가 되면 그것을 씁니다"""
+    """맥 — 음성 인식은 Apple GPU(MLX, 있으면) 아니면 CPU(int8),
+    영상 인코딩은 Apple GPU(VideoToolbox)가 되면 그것을 씁니다."""
     encoder = video_encoder(ffmpeg, S) if ffmpeg else "libx264"
-    accelerated = encoder == "h264_videotoolbox"
+    machine = platform_machine()
+    chip = "Apple Silicon (arm64)" if machine in ("arm64", "aarch64") else f"Mac ({machine or 'Intel'})"
+    use_gpu = _mode(S.get("가속")) != "cpu"
+    mlx = use_gpu and mlx_available()
+    whisper = "mlx" if mlx else "cpu"
+    accelerated = encoder == "h264_videotoolbox" or mlx
     head = "GPU 가속" if accelerated else "CPU 모드"
-    note = ("음성 인식은 CPU(int8)로 하고, 영상 인코딩은 Apple GPU(VideoToolbox)로 합니다."
-            if accelerated else
-            "영상 인코딩도 CPU(libx264)로 합니다 — ffmpeg 에 h264_videotoolbox 가 없거나 막혀 있습니다.")
-    return {"cuda": False, "names": ["Apple Silicon / Mac"] if platform_machine() else [],
-            "whisper": "cpu", "encoder": encoder, "compute": "int8",
+    if mlx:
+        note = ("음성 인식은 Apple GPU(MLX)로, 영상 인코딩은 "
+                + ("Apple GPU(VideoToolbox)로 합니다." if encoder == "h264_videotoolbox"
+                   else "CPU(libx264)로 합니다 — ffmpeg 에 h264_videotoolbox 가 없습니다."))
+    elif encoder == "h264_videotoolbox":
+        note = ("영상 인코딩은 Apple GPU(VideoToolbox)로 합니다. 음성 인식은 CPU(int8)입니다."
+                " (터미널에서 pip install mlx-whisper 하면 Apple GPU(MLX)로 더 빨라집니다)")
+    else:
+        note = ("영상 인코딩도 CPU(libx264)로 합니다 — ffmpeg 에 h264_videotoolbox 가 없거나 막혀 있습니다."
+                " (ffmpeg 는 프로그램에 들어 있거나 Homebrew 것으로 씁니다)")
+    return {"cuda": False, "names": [chip], "whisper": whisper, "encoder": encoder,
+            "compute": "mlx" if mlx else "int8",
             "accelerated": accelerated, "head": head, "note": note,
-            "summary": f"{head} · Mac · 음성 cpu(int8) · 인코딩 {encoder_label(encoder)}"}
+            "summary": f"{head} · {chip} · 음성 {whisper}"
+                       f"({('mlx' if mlx else 'int8')}) · 인코딩 {encoder_label(encoder)}"}
 
 
 def platform_machine():
@@ -980,6 +1101,16 @@ def platform_machine():
 
 # ---------------------------------------------------------------- 도구
 def find_tool(name):
+    """ffmpeg·ffprobe 를 찾습니다.
+    맥 .app 은 Finder 로 열면 터미널의 PATH 를 물려받지 못해 Homebrew ffmpeg
+    (/opt/homebrew/bin)를 못 찾는 일이 흔합니다. 그래서
+      1) 꾸러미에 함께 넣은 것(bin/) → 2) PATH → 3) ffmpeg 폴더 → 4) Homebrew·MacPorts
+    순서로 찾습니다. 꾸러미 안에 넣어 두면 맥에서는 따로 설치할 것이 없습니다."""
+    bundled = [RES / "bin" / name, RES / "bin" / f"{name}.exe",
+               RES / "ffmpeg" / name, RES / "ffmpeg" / f"{name}.exe"]
+    for c in bundled:
+        if c.exists():
+            return str(c)
     p = shutil.which(name)
     if p:
         return p
@@ -1770,10 +1901,17 @@ def get_model(name, S=None):
 
 
 def transcribe(ffmpeg, video, start, dur, tmp, S):
-    """잘라낸 구간의 음성 -> [(시작, 끝, 글자), ...] (구간 기준 시간)"""
+    """잘라낸 구간의 음성 -> [(시작, 끝, 글자), ...] (구간 기준 시간)
+
+    맥(Apple Silicon)에서 mlx-whisper 가 깔려 있으면 Apple GPU(MLX)로 먼저 해 보고,
+    안 되면 지금처럼 faster-whisper CPU(int8)로 합니다."""
     try:
         import faster_whisper  # noqa: F401
+        have_fw = True
     except ImportError:
+        have_fw = False
+    use_mlx = (sys.platform == "darwin" and _mode(S.get("가속")) != "cpu" and mlx_available())
+    if not have_fw and not use_mlx:
         log("  ※ 음성 인식 라이브러리가 없어 자막 없이 만듭니다. '실행.bat'을 실행하면 자동으로 설치됩니다.")
         return []
     wav = tmp / "audio.wav"
@@ -1785,6 +1923,12 @@ def transcribe(ffmpeg, video, start, dur, tmp, S):
     )
     if r.returncode != 0 or not wav.exists():
         log("  소리가 없는 영상이라 자막을 건너뜁니다.")
+        return []
+    if use_mlx:
+        words = transcribe_mlx(wav, S)
+        if words is not None:
+            return words
+    if not have_fw:
         return []
     # wav를 직접 읽어 넘김 (faster-whisper 내부의 av 디코더는 버전 호환 문제가 있어 쓰지 않음)
     import wave
@@ -2625,8 +2769,63 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
 
 
 def ensure_dirs():
+    seed_data_dir()
     for d in (입력, 완성, 처리완료, 배경폴더, 프리셋폴더):
-        d.mkdir(exist_ok=True)
+        d.mkdir(parents=True, exist_ok=True)
+
+
+# 꾸러미 안에 들어 있는 안내문·그림 — 첫 실행 때 쓰는 폴더로 복사해 둔다
+SEED_FILES = ("사용법.txt", "맥_사용법.txt", "THIRD_PARTY_LICENSES.txt", "이용권_계약서.txt",
+              "license_config.json", "후원_QR.png", "아이콘.png")
+
+
+def seed_data_dir():
+    """처음 실행 때 꾸러미 안의 글꼴·배경·안내문을 쓰는 폴더(BASE)로 한 번 복사합니다.
+    이미 있는 파일은 건드리지 않습니다(사용자가 넣은 글꼴·안내문을 덮어쓰지 않음).
+    맥 .app 처럼 꾸러미가 읽기 전용인 때만 동작합니다."""
+    if not FROZEN or RES.resolve() == BASE.resolve():
+        return []
+    made = []
+    try:
+        BASE.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        log(f"※ 프로그램 폴더를 만들지 못했습니다({BASE}): {e}")
+        return made
+    for name in ("글꼴", "배경"):
+        src, dst = RES / name, BASE / name
+        if not src.is_dir():
+            continue
+        try:
+            dst.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            continue
+        for f in src.iterdir():
+            if f.is_file() and not (dst / f.name).exists():
+                try:
+                    shutil.copy2(f, dst / f.name)
+                    made.append(f"{name}/{f.name}")
+                except Exception:
+                    pass
+    for name in SEED_FILES:
+        src, dst = RES / name, BASE / name
+        if src.is_file() and not dst.exists():
+            try:
+                shutil.copy2(src, dst)
+                made.append(name)
+            except Exception:
+                pass
+    if made:
+        log(f"처음 실행 준비: {BASE} 에 글꼴·배경·안내문 {len(made)}개를 복사했습니다.")
+    return made
+
+
+def res_path(name):
+    """안내문·그림 같은 읽기 전용 파일 — 쓰는 폴더에 있으면 그것, 없으면 꾸러미 안"""
+    p = BASE / name
+    if p.exists():
+        return p
+    q = RES / name
+    return q if q.exists() else p
 
 
 def main():

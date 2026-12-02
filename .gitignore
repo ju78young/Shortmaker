@@ -12,6 +12,7 @@ build/
 dist/
 *.spec
 !ShortsMaker.spec
+!ShortsMaker-mac.spec
 *.exe
 *.zip
 *.7z
@@ -29,6 +30,11 @@ youtube_token*.json
 *.key
 *.pem
 *.p12
+
+# ---- 빌드 도구 (워크플로가 내려받음) ----
+tools/
+icon.iconset/
+아이콘.icns
 
 # ---- 실행 중 생기는 것 ----
 ffmpeg/
