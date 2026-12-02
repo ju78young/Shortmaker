@@ -3263,9 +3263,17 @@ class App:
             self.v_status.set("대기 중")
 
     # ------------------------------------------------------------ 기록
+    LOG_MAX_LINES = 3000          # 기록 창이 끝없이 커지지 않게 — 넘으면 오래된 줄부터 지움
+
     def log(self, line):
         self.logbox.configure(state="normal")
         self.logbox.insert("end", line + "\n")
+        try:
+            extra = int(self.logbox.index("end-1c").split(".")[0]) - self.LOG_MAX_LINES
+            if extra > 0:
+                self.logbox.delete("1.0", f"{extra + 1}.0")
+        except Exception:
+            pass
         self.logbox.see("end")
         self.logbox.configure(state="disabled")
 
@@ -3274,9 +3282,12 @@ class App:
         self.logbox.delete("1.0", "end")
         self.logbox.configure(state="disabled")
 
+    PUMP_BATCH = 40               # 한 번에 처리할 최대 개수 — 몰려도 화면이 멈추지 않게
+
     def pump(self):
+        again = 100
         try:
-            while True:
+            for _n in range(self.PUMP_BATCH):
                 item = self.q.get_nowait()
                 if isinstance(item, tuple):
                     kind, val = item
@@ -3328,6 +3339,8 @@ class App:
                             self.log(f"※ 화면 갱신 중 오류: {e}")
                 else:
                     self.log(item)
+            else:
+                again = 15            # 아직 처리할 게 남았을 수 있으니 곧바로 다시 돎(그 사이 화면은 반응함)
         except queue.Empty:
             pass
         except Exception as e:
@@ -3337,7 +3350,7 @@ class App:
                 pass
         finally:
             try:
-                self.root.after(100, self.pump)     # 어떤 경우에도 다시 돎
+                self.root.after(again, self.pump)     # 어떤 경우에도 다시 돎
             except Exception:
                 pass
 

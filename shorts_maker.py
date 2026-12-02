@@ -456,6 +456,19 @@ def _px(v):
         return 0.0
 
 
+_DEFAULT_CP = None
+
+
+def _default_cp():
+    """DEFAULT_INI 를 한 번만 읽어 둔다 (숫자 칸마다 다시 읽던 낭비 제거)"""
+    global _DEFAULT_CP
+    if _DEFAULT_CP is None:
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read_string(DEFAULT_INI)
+        _DEFAULT_CP = cp
+    return _DEFAULT_CP
+
+
 def load_settings():
     if not 설정파일.exists():
         설정파일.write_text(DEFAULT_INI, encoding="utf-8")
@@ -470,13 +483,11 @@ def load_settings():
         return cp.get(sec, key, fallback="").strip().strip('"')
 
     def n(sec, key, typ=int):
-        default = configparser.ConfigParser(interpolation=None)
-        default.read_string(DEFAULT_INI)
         try:
             return typ(s(sec, key))
         except ValueError:
             log(f"설정.ini [{sec}] {key} 값이 숫자가 아닙니다 — 기본값 사용")
-            return typ(default.get(sec, key))
+            return typ(_default_cp().get(sec, key))
 
     def yes(sec, key):
         return s(sec, key).lower() in ("예", "네", "yes", "y", "true", "1", "on", "켜기")
@@ -1617,10 +1628,23 @@ def font_name_for(file_key, name_key, S, fallback="Malgun Gothic"):
     return (font_family_name(f) if f and f.exists() else None) or fallback
 
 
+_probe_cache = {}
+
+
 def probe_size(ffprobe, path):
-    """영상/이미지의 (가로, 세로). 실패하면 None"""
+    """영상/이미지의 (가로, 세로). 실패하면 None
+    같은 파일(경로·크기·수정시간이 그대로)이면 ffprobe 를 다시 띄우지 않고 이전 값을 씁니다
+    — 미리보기를 그릴 때마다 외부 프로그램을 실행하던 것을 줄입니다."""
     if not path:
         return None
+    key = None
+    try:
+        st = os.stat(path)
+        key = (str(path), st.st_size, st.st_mtime_ns)
+        if key in _probe_cache:
+            return _probe_cache[key]
+    except OSError:
+        key = None
     try:
         out = subprocess.run(
             [ffprobe, "-v", "error", "-select_streams", "v:0",
@@ -1628,9 +1652,14 @@ def probe_size(ffprobe, path):
             capture_output=True, text=True, check=True, creationflags=NOWIN,
         ).stdout.strip().splitlines()[0]
         w, h = out.split("x")[:2]
-        return int(w), int(h)
+        size = int(w), int(h)
     except Exception:
         return pil_size(path)
+    if key is not None:
+        if len(_probe_cache) > 64:
+            _probe_cache.clear()
+        _probe_cache[key] = size
+    return size
 
 
 def pil_size(path):
