@@ -25,6 +25,7 @@ import shorts_maker as sm  # noqa: E402
 import license_manager as lic  # noqa: E402   정품 인증
 import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
 import mode_ui  # noqa: E402                  v1.2.0 — 구간 4개 · 그림 배경 자동 찾기 · 썸네일 17종
+import ui_widgets as uw  # noqa: E402         v1.2.1 — 큰 체크·라디오 · 창 크기 맞춤
 
 # 창 프로그램(pythonw·.app)은 콘솔이 없어 출력할 곳이 없음 → 쓰는 폴더의 오류기록.txt 로 보냄
 # (음성 인식 모델 다운로드 진행 표시 등이 출력할 곳이 없어 멈추는 것도 막음)
@@ -145,6 +146,12 @@ def dpi_aware():
         import ctypes
     except Exception:
         return
+    # 1) 화면마다 배율이 다른 모니터(4K 노트북 + 외부 모니터)에도 선명하게
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        return
+    except Exception:
+        pass
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
         return
@@ -155,6 +162,20 @@ def dpi_aware():
     except Exception:
         pass
 
+
+def ui_scale(root) -> float:
+    """화면 배율 (96dpi = 1.0) — 4K 16인치(250%) 화면이면 2.5
+
+    Tk 는 글자 크기(포인트)만 화면 배율을 따르고 창 크기·여백·그림은 픽셀 고정이라,
+    배율이 높은 화면에서는 글자만 커지고 칸이 모자라 잘립니다. 그 둘을 같은
+    비율로 키우려고 이 값을 씨서 창 크기·최소 폭·미리보기 크기를 함께 늘립니다.
+    """
+    try:
+        s = float(root.winfo_fpixels("1i")) / 96.0
+    except Exception:
+        s = 1.0
+    return max(1.0, min(2.6, s))
+
 class SubtitleEditor(tk.Toplevel):
     """음성 인식 결과를 확인·수정하는 창. on_done(결과): 고친 목록 / [] / 'retry' / None"""
 
@@ -163,8 +184,8 @@ class SubtitleEditor(tk.Toplevel):
         idx, n, label, start, dur = info
         self.on_done, self.dur, self.finished = on_done, dur, False
         self.title(f"자막 확인·수정  ({idx}/{n})  {label.replace('|', ' ')}")
-        self.geometry("940x680+80+40")
-        self.minsize(720, 420)
+        uw.size_dialog(self, parent=master, base_w=940, base_h=680)
+        self.minsize(int(720 * uw.ui_scale(self)), int(420 * uw.ui_scale(self)))
         self.configure(bg=BG)
         self.transient(master)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
@@ -299,16 +320,19 @@ class App:
         sm.LOG_HOOK = lambda line: self.q.put(line)
         self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
 
-        root.title("쇼츠 메이커 v1.2.0 · 제작자 Jang Juyoung")
+        root.title("쇼츠 메이커 v1.2.1 · 제작자 Jang Juyoung")
         try:
             sw, sh = int(root.winfo_screenwidth()), int(root.winfo_screenheight())
         except Exception:
             sw, sh = 1920, 1080
         if sw <= 0 or sh <= 0:
             sw, sh = 1920, 1080
+        # 화면 배율 — 4K 16인치처럼 배율이 높은 화면에서는 창도 같은 비율로 키운다
+        self.ui = ui_scale(root)
+        lw, lh = sw / self.ui, sh / self.ui          # 배율을 벗긴 '논리' 화면 크기
         st = self.load_state()
         # 레이아웃 — 화면이 크면(32인치 등) 처음부터 3단, 좁으면 2단. 지난번에 고른 값이 먼저다.
-        big = sw >= LAYOUT3_SCREEN[0] and sh >= LAYOUT3_SCREEN[1]
+        big = lw >= LAYOUT3_SCREEN[0] and lh >= LAYOUT3_SCREEN[1]
         self.layout = str(st.get("layout") or ("3" if big else "2"))
         if self.layout not in ("2", "3"):
             self.layout = "2"
@@ -321,16 +345,18 @@ class App:
         self.thumb_file = str(st.get("thumb_for_upload") or "")
         self.land_panel = None
         self.thumb_panel = None
-        # 창 크기 — 화면에 맞춰 여유 있게 열되, 사용자가 마음대로 줄이고 늘릴 수 있게
+        # 창 크기 — 논리 크기로 계산한 뒤 화면 배율을 곱해 연다 (4K 250% 화면에서도
+        #  화면을 거의 채우므로 처음 열 때 글자·칸이 모자라지 않는다)
         if self.layout == "3":
-            win_w = min(max(1280, sw - 40), 2400)
-            win_h = min(max(780, sh - 60), 1400)
-            root.minsize(min(1150, win_w), min(720, win_h))
+            win_w = min(max(1280, lw - 20), 2400)
+            win_h = min(max(780, lh - 30), 1400)
+            root.minsize(min(int(1150 * self.ui), int(win_w)), min(int(720 * self.ui), int(win_h)))
         else:
-            win_w = min(max(1000, sw - 40), 1560)
-            win_h = min(max(680, sh - 90), 1040)
-            root.minsize(min(960, win_w), min(640, win_h))
-        win_w, win_h = min(win_w, sw), min(win_h, sh)
+            win_w = min(max(1000, lw - 20), 1560)
+            win_h = min(max(680, lh - 55), 1040)
+            root.minsize(min(int(960 * self.ui), int(win_w)), min(int(640 * self.ui), int(win_h)))
+        win_w = int(min(win_w * self.ui, sw))
+        win_h = int(min(win_h * self.ui, sh))
         root.geometry(f"{win_w}x{win_h}+{max(0, (sw - win_w) // 2)}+{max(0, (sh - win_h) // 3)}")
         root.resizable(True, True)
         # 좌우 분할(설정 : 미리보기) 상태 — 지난번에 맞춰 둔 비율을 기억한다
@@ -346,7 +372,7 @@ class App:
         self._pv_err_last = ""
         self.setup_running = False
         # 오른쪽 미리보기 크기 — 처음엔 여유 있게 잡고, 창이 뜨면 실제 칸 크기로 다시 계산
-        self.pv_h = max(320, min(PV_H + 120, win_h - 560))
+        self.pv_h = int(max(320 * self.ui, min((PV_H + 120) * self.ui, win_h - 560 * self.ui)))
         self.pv_w = int(self.pv_h * 9 / 16)
         root.configure(bg=BG)
         root.option_add("*Font", F_BODY)
@@ -549,6 +575,13 @@ class App:
         style.configure("Treeview", font=(FONT_NAME, 12), rowheight=30, background="#ffffff",
                         fieldbackground="#ffffff", foreground=TEXT)
         style.configure("Treeview.Heading", font=(FONT_NAME, 12, "bold"), padding=(6, 6))
+
+    def px(self, value):
+        """96dpi 기준으로 적은 픽셀 값을 지금 화면 배율에 맞춰 키운다 (4K 화면 대비)"""
+        try:
+            return int(round(float(value) * getattr(self, "ui", 1.0)))
+        except Exception:
+            return int(value)
 
     def card(self, parent, title, hint=None):
         """설정 한 묶음 — 제목 띠를 가진 뚜렷한 박스 안에 항목을 담는다"""
@@ -823,7 +856,7 @@ class App:
         if self.layout == "3":
             # ---- 1단 — 영상·유튜브 입력, 로고, 제목, 말자막
             h1, self.lcanvas, self.left = self._scroll_pane()
-            self.pw.add(h1, minsize=LEFT_MIN3, stretch="always", sticky="nsew")
+            self.pw.add(h1, minsize=self.px(LEFT_MIN3), stretch="always", sticky="nsew")
             self._wrap_cur = self._wrap_left
             self._card_files()
             self._card_logo()
@@ -835,7 +868,7 @@ class App:
                               self._on_pane_configure(e, c, w, wraps))
             # ---- 2단 — 구간·제작 목록·유튜브 발행·완성 목록·배경·성능
             h2, self.mcanvas, self.mid = self._scroll_pane()
-            self.pw.add(h2, minsize=MID_MIN3, stretch="always", sticky="nsew")
+            self.pw.add(h2, minsize=self.px(MID_MIN3), stretch="always", sticky="nsew")
             self._wrap_cur = self._wrap_mid
             self._card_jobs()
             self._card_jobs_list(self.mid)
@@ -850,14 +883,14 @@ class App:
             # ---- 3단 — 미리보기(고정) + 진행 기록 (스크롤 없이 한눈에)
             self.right = tk.Frame(self.pw, bg=BG)
             self.right.bind("<Configure>", self._on_col3_configure)
-            self.pw.add(self.right, minsize=RIGHT_MIN3, stretch="always", sticky="nsew")
+            self.pw.add(self.right, minsize=self.px(RIGHT_MIN3), stretch="always", sticky="nsew")
             self._wrap_cur = self._wrap_right
             self._card_preview(self.right)
             self._card_log(self.right)
         else:
             # ---------------- 왼쪽 (스크롤) — 카드가 폭을 꽉 채움
             h1, self.lcanvas, self.left = self._scroll_pane()
-            self.pw.add(h1, minsize=LEFT_MIN, stretch="always", sticky="nsew")
+            self.pw.add(h1, minsize=self.px(LEFT_MIN), stretch="always", sticky="nsew")
             self._wrap_cur = self._wrap_left
             self._card_files()
             self._card_logo()
@@ -872,7 +905,7 @@ class App:
                               self._on_pane_configure(e, c, w, wraps))
             # ---------------- 오른쪽 (스크롤) — 작은 화면에서도 잘리지 않게
             h2, self.rcanvas, self.right = self._scroll_pane()
-            self.pw.add(h2, minsize=RIGHT_MIN, stretch="always", sticky="nsew")
+            self.pw.add(h2, minsize=self.px(RIGHT_MIN), stretch="always", sticky="nsew")
             self._wrap_cur = self._wrap_right
             self._card_preview(self.right)
             self._card_jobs_list(self.right)
@@ -900,7 +933,7 @@ class App:
         self.pw.bind("<Configure>", self._on_pw_configure)
         self.pw.bind("<ButtonRelease-1>", self._on_sash_release)
         h1, self.lcanvas, self.left = self._scroll_pane()
-        self.pw.add(h1, minsize=LEFT_MIN, stretch="always", sticky="nsew")
+        self.pw.add(h1, minsize=self.px(LEFT_MIN), stretch="always", sticky="nsew")
         self._wrap_cur = self._wrap_left
         state = self._mode_state.get(self.mode) if isinstance(self._mode_state, dict) else None
         if self.mode == "land":
@@ -914,7 +947,7 @@ class App:
         self.lcanvas.bind("<Configure>", lambda e, c=self.lcanvas, w=self.left, wraps=self._wrap_left:
                           self._on_pane_configure(e, c, w, wraps))
         h2, self.rcanvas, self.right = self._scroll_pane()
-        self.pw.add(h2, minsize=RIGHT_MIN, stretch="always", sticky="nsew")
+        self.pw.add(h2, minsize=self.px(RIGHT_MIN), stretch="always", sticky="nsew")
         self._wrap_cur = self._wrap_right
         self._card_preview(self.right)
         self._card_log(self.right)
@@ -945,14 +978,16 @@ class App:
                 if self.layout == "3" and self.mode == "shorts":
                     a, b = self.split3
                     x1 = int(total * a)
-                    x1 = max(LEFT_MIN3, min(x1, total - MID_MIN3 - RIGHT_MIN3 - 2 * SASH_W))
+                    x1 = max(self.px(LEFT_MIN3),
+                             min(x1, total - self.px(MID_MIN3 + RIGHT_MIN3) - 2 * SASH_W))
                     x2 = int(total * b)
-                    x2 = max(x1 + MID_MIN3 + SASH_W, min(x2, total - RIGHT_MIN3 - SASH_W))
+                    x2 = max(x1 + self.px(MID_MIN3) + SASH_W,
+                             min(x2, total - self.px(RIGHT_MIN3) - SASH_W))
                     self.pw.sash_place(0, x1, 0)
                     self.pw.sash_place(1, x2, 0)
                 else:
                     x = int(total * self.split_ratio)
-                    x = max(LEFT_MIN, min(x, total - RIGHT_MIN - SASH_W))
+                    x = max(self.px(LEFT_MIN), min(x, total - self.px(RIGHT_MIN) - SASH_W))
                     self.pw.sash_place(0, x, 0)
                 ok = True
         except Exception:
@@ -1087,7 +1122,7 @@ class App:
         left.pack(side="left", padx=(14, 6), pady=9)
         self.tb_left = left
         tk.Label(left, text="🎬 쇼츠 메이커", bg=CARD, fg=HEAD, font=F_APP).pack(side="left")
-        tk.Label(left, text="v1.2.0", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
+        tk.Label(left, text="v1.2.1", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
             side="left", padx=(6, 10), pady=(9, 0))
         self.l_credit = tk.Label(left, text="제작자 Jang Juyoung", bg=CARD, fg="#5b6b7c",
                                  font=(FONT_NAME, 10, "bold"))
@@ -1107,7 +1142,7 @@ class App:
 
         # 오른쪽 — 1줄: GPU 배지(+받기 버튼), 2줄: 장치·음성·인코딩 상태 (좁아도 찌그러지지 않게 두 줄)
         right = tk.Frame(bar, bg=CARD)
-        right.pack(side="right", padx=(6, 12), pady=7)
+        right.pack(side="right", padx=(6, self.px(14)), pady=7)
         self.tb_right = right
         row1 = tk.Frame(right, bg=CARD)
         row1.pack(side="top", fill="x")
@@ -1132,22 +1167,22 @@ class App:
         self.l_lay.pack(side="left", padx=(0, 6))
         self.rb_layout = {}
         for val, text in (("2", "2단"), ("3", "3단")):
-            rb = tk.Radiobutton(lay, text=text, variable=self.v_layout, value=val,
-                                command=lambda m=val: self.set_layout(m),
-                                bg=CARD, fg=TEXT, font=F_BODY, activebackground=CARD,
-                                selectcolor=CARD, highlightthickness=0, bd=0)
+            rb = uw.BigRadio(lay, text=text, variable=self.v_layout, value=val,
+                             command=lambda m=val: self.set_layout(m),
+                             bg=CARD, fg=TEXT, font=F_BODY)
             rb.pack(side="left", padx=(0, 10))
             self.rb_layout[val] = rb
         self.l_gpu_note = tk.Label(row2, textvariable=self.v_gpu_note, bg=CARD, fg=MUTED, font=F_SMALL,
-                                   anchor="e", justify="right", wraplength=330)
-        self.l_gpu_note.pack(side="right")
+                                   anchor="e", justify="right", wraplength=self.px(300))
+        self.l_gpu_note.pack(side="right", padx=(0, self.px(4)))
 
     def _on_topbar_configure(self, e):
         """창이 좁아지면 제작자·인증 배지와 상세 상태를 잠시 감춰 자리를 비켜 준다"""
         w = getattr(e, "width", 0)
-        compact = w < 1400          # 제작자·인증 배지 감춤
-        tight = w < 1240            # 상세 상태·후원 버튼도 감춤
-        ultra = w < 1080            # '레이아웃' 글자도 감춤 (2단/3단 단추만 남김)
+        u = getattr(self, "ui", 1.0)
+        compact = w < 1400 * u       # 제작자·인증 배지 감춤
+        tight = w < 1240 * u         # 상세 상태·후원 버튼도 감춤
+        ultra = w < 1080 * u         # '레이아웃' 글자도 감춤 (2단/3단 단추만 남김)
         if getattr(self, "_tb_compact", None) != compact:
             self._tb_compact = compact
             for wdg in (getattr(self, "l_credit", None), getattr(self, "l_license", None)):
@@ -1202,9 +1237,10 @@ class App:
             self.log("레이아웃 3단 — 미리보기와 진행 기록이 오른쪽에 고정됩니다 (스크롤 없이 한눈에).")
             try:                       # 좁은 창이면 3단이 들어가게 한 번 넓혀 준다
                 sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-                if self.root.winfo_width() < 1500:
-                    w = min(max(1500, sw - 40), 2400, sw)
-                    h = min(max(880, sh - 60), 1400, sh)
+                u = getattr(self, "ui", 1.0)
+                if self.root.winfo_width() < 1500 * u:
+                    w = min(max(int(1500 * u), sw - 40), int(2400 * u), sw)
+                    h = min(max(int(880 * u), sh - 60), int(1400 * u), sh)
                     self.root.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
             except Exception:
                 pass
@@ -1397,27 +1433,26 @@ class App:
         c = self.cell(row0, 0, 0, "화면 모드")
         modes = tk.Frame(c, bg=CARD)
         modes.pack(fill="x")
+        # 화면 모드 — 고해상도(배율 250%)에서도 글자가 겹치지 않게 한 줄에 하나씩
         for i, key in enumerate(("black", "blur", "crop", "image")):
-            tk.Radiobutton(modes, text=MODE_LABELS[key], variable=self.v_mode, value=key,
-                           bg=CARD, fg=TEXT, font=F_BODY, activebackground=CARD,
-                           selectcolor=CARD, highlightthickness=0, bd=0, anchor="w").grid(
-                row=i // 2, column=i % 2, sticky="w", padx=(0, 8), pady=(0, 1))
-        c = self.cell(row0, 0, 1, "배경색 (black 모드)", pad=(0, 0))
+            uw.BigRadio(modes, text=MODE_LABELS[key], variable=self.v_mode, value=key,
+                        bg=CARD, fg=TEXT, font=F_BODY).grid(row=i, column=0, sticky="w",
+                                                           pady=(0, 3))
+        c = self.cell(row0, 0, 1, "배경색", pad=(0, 0))
         self.btn_bg = self.color_button(c, self.v_bgcolor, "배경색", "000000")
+        tk.Label(c, text="(black 모드에서 보임)", bg=CARD, fg=MUTED, font=(FONT_NAME, 10)).pack(
+            side="left", padx=(8, 0))
 
         row1 = self.orow(body, 1, 3, key="bg1")
         c = self.cell(row1, 0, 0, "원본 확대 (%)")
         ttk.Spinbox(c, from_=100, to=300, increment=10, width=6, textvariable=self.v_zoom,
                     font=F_INPUT).pack(side="left")
-        tk.Label(c, text="100 = 원본", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
         c = self.cell(row1, 0, 1, "가로 이동 (%)")
         ttk.Spinbox(c, from_=-100, to=100, increment=5, width=6, textvariable=self.v_hpan,
                     font=F_INPUT).pack(side="left")
-        tk.Label(c, text="- 왼쪽 · + 오른쪽", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
         c = self.cell(row1, 0, 2, "원본 세로 이동 (%)", pad=(0, 0))
         ttk.Spinbox(c, from_=-100, to=100, increment=5, width=6, textvariable=self.v_vpan,
                     font=F_INPUT).pack(side="left")
-        tk.Label(c, text="- 위 · + 아래", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
 
         row2 = self.orow(body, 2, 3, key="bg2")
         c = self.cell(row2, 0, 0, "위 자르기 (%)")
@@ -1429,7 +1464,6 @@ class App:
         c = self.cell(row2, 0, 2, "영상 위치 (px)", pad=(0, 0))
         ttk.Spinbox(c, from_=-900, to=900, increment=10, width=7, textvariable=self.v_vshift,
                     font=F_INPUT).pack(side="left")
-        tk.Label(c, text="0 = 가운데", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 0))
 
         row3 = self.orow(body, 3, 1, key="bg3")
         c = self.cell(row3, 0, 0, "배경 사진 (사진 배경)", pad=(0, 0))
@@ -1439,7 +1473,8 @@ class App:
         ttk.Button(line, text="사진 선택", command=self.pick_bg_image).pack(side="left", padx=(6, 0))
         ttk.Button(line, text="✕", width=3, command=lambda: self.v_bgimage.set("")).pack(side="left", padx=(4, 0))
 
-        self.hint(body, 4, "확대·이동은 상·하단 로고 자리를 그대로 두고 영상 안쪽만 당깁니다 — 16:9 원본의 가운데나 끝부분을 골라 확대할 때 쓰세요 · 자르기는 원본에 박힌 뉴스 자막 띠 등을 덜어냅니다\n"
+        self.hint(body, 4, "원본 확대 100 = 원본 그대로 · 가로 - 왼쪽/+ 오른쪽 · 세로 - 위/+ 아래 · 영상 위치 0 = 가운데\n"
+                           "확대·이동은 상·하단 로고 자리를 그대로 두고 영상 안쪽만 당깁니다 — 16:9 원본의 가운데나 끝부분을 골라 확대할 때 쓰세요 · 자르기는 원본에 박힌 뉴스 자막 띠 등을 덜어냅니다\n"
                            "배경 사진 = PNG·JPG·WEBP·BMP 아무 비율이나 — 1080x1920 을 비율 그대로 꽉 채우고(늘어나지 않음) 넘치는 부분만 가운데 기준으로 잘라 냅니다 · 비우면 '배경' 폴더의 배경.jpg 를 씁니다")
 
     def _card_title(self):
@@ -1447,7 +1482,8 @@ class App:
         # 제목 글자 + 제목 넣기 칸을 한 줄에 (구간 카드에서 [+ 추가] 하면 이 제목이 함께 들어감)
         top = tk.Frame(body, bg=CARD)
         top.grid(row=0, column=0, columnspan=8, sticky="ew", pady=(0, 8))
-        ttk.Checkbutton(top, text="제목 넣기", variable=self.v_title).pack(side="left")
+        uw.BigCheck(top, text="제목 넣기", variable=self.v_title, bg=CARD, fg=TEXT,
+                    font=F_BODY).pack(side="left")
         tk.Label(top, text="제목", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left", padx=(14, 6))
         self.e_title = ttk.Entry(top, textvariable=self.v_job_title, font=F_BIG)
         self.e_title.pack(side="left", fill="x", expand=True)
@@ -1487,9 +1523,11 @@ class App:
         body = self.card(self.left, "말자막 모양")
         top = tk.Frame(body, bg=CARD)
         top.grid(row=0, column=0, columnspan=8, sticky="w", pady=(0, 8))
-        ttk.Checkbutton(top, text="말자막 넣기 (끄면 음성 인식 없이 빠르게 제작)",
-                        variable=self.v_sub).pack(side="left", padx=(0, 18))
-        ttk.Checkbutton(top, text="반응형 (말하는 단어 강조 + 톡 나타나기)", variable=self.v_react).pack(side="left")
+        # 긴 글씨 두 개는 줄을 나눠 놓는다 — 좁은 칸에서도 글자가 잘리지 않게
+        uw.BigCheck(top, text="말자막 넣기 (끄면 음성 인식 없이 빠르게 제작)",
+                    variable=self.v_sub, bg=CARD, fg=TEXT, font=F_BODY).pack(side="top", anchor="w")
+        uw.BigCheck(top, text="반응형 (말하는 단어 강조 + 톡 나타나기)", variable=self.v_react,
+                    bg=CARD, fg=TEXT, font=F_BODY).pack(side="top", anchor="w", pady=(0, 2))
 
         row1 = self.orow(body, 1, 2, key="s1")
         c = self.cell(row1, 0, 0, "모양")
@@ -1547,19 +1585,19 @@ class App:
         cb2.bind("<<ComboboxSelected>>", lambda _e: self.refresh_gpu())
 
         row1 = self.orow(body, 1, 3, key="o1")
-        ttk.Checkbutton(row1, text="제작 전 자막 확인·수정", variable=self.v_edit).grid(
-            row=0, column=0, sticky="w", padx=(0, 12))
-        ttk.Checkbutton(row1, text=".srt 저장", variable=self.v_srt).grid(
-            row=0, column=1, sticky="w", padx=(0, 12))
-        ttk.Checkbutton(row1, text="'입력' 폴더 자동 감시", variable=self.v_watch,
-                        command=self.toggle_watch).grid(row=0, column=2, sticky="w")
+        uw.BigCheck(row1, text="제작 전 자막 확인·수정", variable=self.v_edit, bg=CARD, fg=TEXT,
+                    font=F_BODY).grid(row=0, column=0, columnspan=3, sticky="w")
+        uw.BigCheck(row1, text=".srt 저장", variable=self.v_srt, bg=CARD, fg=TEXT,
+                    font=F_BODY).grid(row=1, column=0, columnspan=3, sticky="w")
+        uw.BigCheck(row1, text="'입력' 폴더 자동 감시", variable=self.v_watch, bg=CARD, fg=TEXT,
+                    font=F_BODY, command=self.toggle_watch).grid(row=2, column=0, columnspan=3,
+                                                                 sticky="w")
 
         row2 = tk.Frame(body, bg=CARD)
         row2.grid(row=2, column=0, columnspan=8, sticky="ew")
         ttk.Button(row2, text="구성요소 설치", command=lambda: self.check_setup(ask=False)).pack(side="left")
-        self.chk_open = tk.Checkbutton(row2, text="완료되면 완성 폴더 열기", variable=self.v_open_done,
-                                       bg=CARD, activebackground=CARD, fg=TEXT, font=F_BODY,
-                                       highlightthickness=0, bd=0, selectcolor="#ffffff")
+        self.chk_open = uw.BigCheck(row2, text="완료되면 완성 폴더 열기", variable=self.v_open_done,
+                                    bg=CARD, fg=TEXT, font=F_BODY)
         self.chk_open.pack(side="left", padx=(16, 0))
         self.hint(body, 3, "가속 '자동' = NVIDIA GPU가 잡히면 GPU, 아니면 CPU. 실패하면 CPU로 알아서 넘어갑니다.")
 
@@ -1590,7 +1628,8 @@ class App:
 
         foot = tk.Frame(outer, bg=CARD)
         foot.pack(fill="x", padx=14, pady=(8, 12))
-        ttk.Checkbutton(foot, text="자동 미리보기", variable=self.v_autopv).pack(side="left")
+        uw.BigCheck(foot, text="자동 미리보기", variable=self.v_autopv, bg=CARD, fg=TEXT,
+                    font=F_BODY).pack(side="left")
         ttk.Button(foot, text="지금 그리기", command=lambda: self.schedule_preview(force=True)).pack(
             side="left", padx=(10, 0))
         ttk.Button(foot, text="🖼 썸네일", command=self.goto_thumb).pack(side="left", padx=(8, 0))
@@ -1714,11 +1753,10 @@ class App:
         row0.pack(fill="x", padx=14, pady=(9, 0))
         self.ub_paint += [outer, row0]
 
-        self.chk_upload = tk.Checkbutton(
+        self.chk_upload = uw.BigCheck(
             row0, text="📺 제작 완료 후 유튜브 자동 업로드", variable=self.v_yt,
-            command=self.on_upload_toggle, bg=UB_BG_OFF, activebackground=UB_BG_OFF,
-            fg=TEXT, selectcolor="#ffffff", font=(FONT_NAME, 12, "bold"),
-            highlightthickness=0, bd=0, anchor="w")
+            command=self.on_upload_toggle, bg=UB_BG_OFF, fg=TEXT,
+            font=(FONT_NAME, 12, "bold"))
         self.chk_upload.pack(side="left")
         self.ub_paint.append(self.chk_upload)
 
@@ -1732,7 +1770,8 @@ class App:
         self.cb_privacy = ttk.Combobox(row0, textvariable=self.v_privacy, width=14, state="readonly",
                                        font=F_BODY, values=list(PRIVACY_LABELS.values()))
         self.cb_privacy.pack(side="left", padx=(7, 14))
-        ttk.Checkbutton(row0, text="#Shorts 태그 자동 추가", variable=self.v_hashtag).pack(side="left")
+        uw.BigCheck(row0, text="#Shorts 태그 자동 추가", variable=self.v_hashtag, bg=UB_BG_OFF,
+                    fg=TEXT, font=F_BODY).pack(side="left")
 
         # 오른쪽 — 연결 상태 배지와 버튼
         ttk.Button(row0, text="인증키 발급 방법", command=self.youtube_help).pack(side="right", padx=(6, 0))
@@ -1781,10 +1820,9 @@ class App:
 
         row0 = tk.Frame(body, bg=CARD)
         row0.grid(row=0, column=0, columnspan=8, sticky="ew")
-        self.chk_upload = tk.Checkbutton(
+        self.chk_upload = uw.BigCheck(
             row0, text="📺 제작 완료 후 자동 업로드", variable=self.v_yt, command=self.on_upload_toggle,
-            bg=CARD, activebackground=CARD, fg=TEXT, selectcolor="#ffffff",
-            font=(FONT_NAME, 12, "bold"), highlightthickness=0, bd=0, anchor="w")
+            bg=CARD, fg=TEXT, font=(FONT_NAME, 12, "bold"))
         self.chk_upload.pack(side="left")
         self.l_ub_state = tk.Label(row0, textvariable=self.v_yt_state, bg=UB_LINE_OFF, fg="#ffffff",
                                    font=(FONT_NAME, 10, "bold"), padx=9, pady=3)
@@ -1797,7 +1835,8 @@ class App:
         self.cb_privacy = ttk.Combobox(row1, textvariable=self.v_privacy, width=14, state="readonly",
                                        font=F_BODY, values=list(PRIVACY_LABELS.values()))
         self.cb_privacy.pack(side="left", padx=(7, 12))
-        ttk.Checkbutton(row1, text="#Shorts 태그", variable=self.v_hashtag).pack(side="left")
+        uw.BigCheck(row1, text="#Shorts 태그", variable=self.v_hashtag, bg=CARD, fg=TEXT,
+                    font=F_BODY).pack(side="left")
 
         row2 = tk.Frame(body, bg=CARD)
         row2.grid(row=2, column=0, columnspan=8, sticky="ew", pady=(9, 0))
@@ -2387,6 +2426,14 @@ class App:
             tk.Label(win, image=img, bg=PREVIEW_BG).pack(padx=6, pady=6)
             tk.Label(win, text=self.summary_text(),
                      bg=PREVIEW_BG, fg="#c9d2dc", font=F_SMALL).pack(pady=(0, 6))
+            try:                       # 그림 크기대로 열되 화면 밖으로 나가지 않게 가운데로
+                win.update_idletasks()
+                aw, ah = uw.screen_workarea(win)
+                ww = min(win.winfo_reqwidth(), int(aw * 0.96))
+                wh = min(win.winfo_reqheight(), int(ah * 0.96))
+                win.geometry(f"{ww}x{wh}+{max(0, (aw - ww) // 2)}+{max(0, (ah - wh) // 2)}")
+            except Exception:
+                pass
         else:
             self.preview_img = img
             # 그려진 그림 크기에 맞춰 자리도 정확히 맞춘다(비율 유지·빈 곳 없음)

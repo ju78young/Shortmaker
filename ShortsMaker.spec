@@ -37,7 +37,7 @@ for pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers", "huggingface_hu
 
 hiddenimports += [
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
-    "mode_ui", "landscape_maker", "thumbnail_maker",
+    "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets",
     "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",
     "tkinter.messagebox", "tkinter.colorchooser", "tkinter.simpledialog",
 ]

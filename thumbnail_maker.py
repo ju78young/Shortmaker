@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""로컬 자동 썸네일 만들기 — 쇼츠 메이커 v1.2.0
+"""로컬 자동 썸네일 만들기 — 쇼츠 메이커 v1.2.1
 
 외부 AI API 없이, 이 PC 안에서만 썸네일을 만듭니다.
   · 영상에서 흐릿하지 않은 장면(프레임)을 골라 뽑기 (ffmpeg + Pillow 선명도 점수)
@@ -47,6 +47,129 @@ TEMPLATES = [
 TEMPLATE_IDS = [t["id"] for t in TEMPLATES]
 DEFAULT_TEMPLATE = TEMPLATE_IDS[0]
 ACCENTS = ["FF2B2B", "FFD400", "00D1FF", "7C4DFF", "19C37D", "FF6B00", "FFFFFF"]
+
+# ---------------------------------------------------------------- 내 썸네일 템플릿 (v1.2.1)
+# 지금 화면의 템플릿·글꼴·크기·색·배지·누끼 같은 '모양 설정'을 이름 붙여 저장해 두고,
+# 다음에 템플릿 칸에서 ⭐ 이름을 누르면 그대로 다시 적용합니다.
+# 윈도우 exe 폴더와 맥 ~/Documents/Shortmaker 둘 다 같은 BASE 아래에 쌓입니다.
+CUSTOM_FILE = "내_썸네일_템플릿.json"
+CUSTOM_STYLE_KEYS = ("template", "fontkey", "tsize", "tcol1", "tcol2", "ocol", "owidth",
+                     "pip", "cutout", "format", "accent", "badge",
+                     "l1_on", "l1_path", "l1_scale", "l1_pos", "l1_x", "l1_y",
+                     "l2_on", "l2_path", "l2_scale", "l2_pos", "l2_x", "l2_y")
+CUSTOM_MAX = 60            # 너무 많이 쌓이지 않게
+CUSTOM_NAME_MAX = 40
+
+
+def custom_path(base=None):
+    return Path(base or sm.BASE) / CUSTOM_FILE
+
+
+def clean_custom_name(name):
+    """이름 다듬기 — 줄바꿈·탭 없애고 앞뒤 공백을 지우고 40자로 자름"""
+    s = str(name or "").replace("\r", " ").replace("\n", " ").replace("\t", " ").strip()
+    s = re.sub(r"\s+", " ", s)
+    return s[:CUSTOM_NAME_MAX]
+
+
+def _flag(value):
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on", "y")
+
+
+def _text(value, limit=120):
+    return str(value if value is not None else "").strip()[:limit]
+
+
+def normalize_custom_settings(settings):
+    """저장된 설정을 지금 판에 맞게 다듬기 (없는 템플릿·깨진 값은 기본값으로)"""
+    s = settings if isinstance(settings, dict) else {}
+    tpl = str(s.get("template") or DEFAULT_TEMPLATE)
+    out = {
+        "template": tpl if tpl in TEMPLATE_IDS else DEFAULT_TEMPLATE,
+        "fontkey": _text(s.get("fontkey"), 80),
+        "tsize": _text(s.get("tsize"), 12),
+        "tcol1": _text(s.get("tcol1"), 12).lstrip("#"),
+        "tcol2": _text(s.get("tcol2"), 12).lstrip("#"),
+        "ocol": _text(s.get("ocol"), 12).lstrip("#"),
+        "owidth": _text(s.get("owidth"), 6),
+        "pip": _flag(s.get("pip", True)),
+        "cutout": _flag(s.get("cutout", False)),
+        "format": ("JPG" if _text(s.get("format"), 6).upper() == "JPG" else "PNG"),
+        "accent": (_text(s.get("accent"), 12).lstrip("#") or "FF2B2B"),
+        "badge": _text(s.get("badge"), 40),
+    }
+    for i in (1, 2):
+        lg = logo_settings(i, s.get(f"l{i}_on"), s.get(f"l{i}_path"), s.get(f"l{i}_scale"),
+                           s.get(f"l{i}_pos"), s.get(f"l{i}_x"), s.get(f"l{i}_y"))
+        out.update({f"l{i}_on": lg["on"], f"l{i}_path": lg["path"],
+                    f"l{i}_scale": ("%g" % lg["scale"]), f"l{i}_pos": lg["pos"],
+                    f"l{i}_x": ("%g" % lg["dx"]), f"l{i}_y": ("%g" % lg["dy"])})
+    return out
+
+
+def load_custom_templates(base=None):
+    """저장해 둔 내 템플릿 목록 — [{'name','saved','settings'}] (깨진 파일이면 빈 목록)"""
+    p = custom_path(base)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    items = data.get("items") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return []
+    out, seen = [], set()
+    for e in items:
+        if not isinstance(e, dict):
+            continue
+        name = clean_custom_name(e.get("name"))
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append({"name": name, "saved": _text(e.get("saved"), 20),
+                    "settings": normalize_custom_settings(e.get("settings"))})
+        if len(out) >= CUSTOM_MAX:
+            break
+    return out
+
+
+def _write_custom(items, base=None):
+    p = custom_path(base)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 1, "items": items}
+    p.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def custom_by_name(name, base=None):
+    want = clean_custom_name(name)
+    return next((e for e in load_custom_templates(base) if e["name"] == want), None)
+
+
+def save_custom_template(name, settings, base=None):
+    """이름 붙여 저장 — 같은 이름이면 덮어씁니다. 저장한 항목을 돌려줍니다."""
+    name = clean_custom_name(name)
+    if not name:
+        raise ValueError("템플릿 이름을 적어 주세요.")
+    items = load_custom_templates(base)
+    entry = {"name": name, "saved": time.strftime("%Y-%m-%d %H:%M"),
+             "settings": normalize_custom_settings(settings)}
+    items = [e for e in items if e["name"] != name]
+    items.insert(0, entry)
+    _write_custom(items[:CUSTOM_MAX], base)
+    return entry
+
+
+def delete_custom_template(name, base=None):
+    """저장한 내 템플릿 지우기 — 지웠으면 True"""
+    want = clean_custom_name(name)
+    items = load_custom_templates(base)
+    left = [e for e in items if e["name"] != want]
+    if len(left) == len(items):
+        return False
+    _write_custom(left, base)
+    return True
 
 # ---------------------------------------------------------------- 모델
 MODELS = [
@@ -829,17 +952,129 @@ BUILDERS = {
 }
 
 
+# ---------------------------------------------------------------- 썸네일 로고 2개 (v1.2.1)
+LOGO_POSITIONS = ("좌상단", "우상단", "좌하단", "우하단", "중앙 상단", "중앙 하단")
+LOGO_DEFAULT_POS = ("우상단", "좌상단")
+LOGO_DEFAULT_SCALE = (120.0, 100.0)
+
+
+def _clamp_num(v, lo, hi, default=0.0):
+    try:
+        n = _num(v, default)
+    except Exception:
+        n = float(default)
+    return max(lo, min(hi, n))
+
+
+def logo_settings(i, on=False, path="", scale=None, pos=None, dx=0.0, dy=0.0):
+    """로고 한 개의 설정 — 가로 영상(16:9) 탭과 같은 항목·같은 기본값"""
+    i = 1 if int(i) <= 1 else 2
+    return {"on": bool(on), "path": str(path or ""),
+            "scale": float(_clamp_num(scale, 10, 300, LOGO_DEFAULT_SCALE[i - 1])),
+            "pos": (pos if pos in LOGO_POSITIONS else LOGO_DEFAULT_POS[i - 1]),
+            "dx": float(_clamp_num(dx, -2000, 2000, 0.0)),
+            "dy": float(_clamp_num(dy, -2000, 2000, 0.0))}
+
+
+def normalize_logos(logos):
+    """[{'on','path','scale','pos','dx','dy'}] → 항상 2개짜리로 다듬기"""
+    items = list(logos or [])
+    out = []
+    for i in (1, 2):
+        src = items[i - 1] if len(items) >= i and isinstance(items[i - 1], dict) else {}
+        out.append(logo_settings(i, src.get("on"), src.get("path"), src.get("scale"),
+                                 src.get("pos"), src.get("dx"), src.get("dy")))
+    return out
+
+
+def logos_from_ui(values):
+    """화면 값(l1_on·l1_path …) → render 에 넘길 로고 목록"""
+    v = values or {}
+    out = []
+    for i in (1, 2):
+        out.append(logo_settings(i, v.get(f"l{i}_on"), v.get(f"l{i}_path"), v.get(f"l{i}_scale"),
+                                 v.get(f"l{i}_pos"), v.get(f"l{i}_x"), v.get(f"l{i}_y")))
+    return out
+
+
+def paste_logos(canvas, logos, canvas_size=None):
+    """템플릿 위에 로고를 얹는다 — 자리·크기 규칙은 landscape_maker.logo_box 와 같다.
+
+    (가로 30% · 세로 22% 안에 비율을 지켜 맞춘 뒤 크기%, 여섯 자리 + px 미세 이동)
+    """
+    from PIL import Image
+    items = list(logos or [])[:2]
+    if not items:
+        return canvas
+    try:
+        import landscape_maker as lm
+    except Exception:                     # 아주 드문 경우 — 자리 계산을 직접 한다
+        lm = None
+    base = canvas.convert("RGBA")
+    W, H = canvas_size or base.size
+    W, H = int(W), int(H)
+    for i, lg in enumerate(items):
+        if not isinstance(lg, dict) or not lg.get("on"):
+            continue
+        p = Path(str(lg.get("path") or ""))
+        if not p.is_file():
+            continue
+        try:
+            with Image.open(p) as im:
+                im = im.convert("RGBA")
+                iw, ih = im.size
+                if lm is not None:
+                    box = lm.logo_box((iw, ih), lg.get("scale", 100), lg.get("pos"),
+                                      lg.get("dx", 0), lg.get("dy", 0), (W, H))
+                else:
+                    box = _logo_box_fallback((iw, ih), lg, (W, H))
+                if not box:
+                    continue
+                x, y, w, h = box
+                small = im.resize((max(1, int(w)), max(1, int(h))), Image.LANCZOS)
+                left, top = max(0, x), max(0, y)
+                right, bottom = min(W, x + small.width), min(H, y + small.height)
+                if right <= left or bottom <= top:
+                    continue
+                if (left, top, right, bottom) != (x, y, x + small.width, y + small.height):
+                    small = small.crop((left - x, top - y, right - x, bottom - y))
+                base.alpha_composite(small, (left, top))
+        except Exception:
+            continue
+    return base.convert("RGB")
+
+
+def _logo_box_fallback(size, lg, canvas):
+    """landscape_maker 를 못 불러올 때의 같은 계산 (가로 30% · 세로 22% 틀)"""
+    iw, ih = int(size[0]), int(size[1])
+    W, H = int(canvas[0]), int(canvas[1])
+    if iw <= 0 or ih <= 0:
+        return None
+    scale = _clamp_num(lg.get("scale"), 10, 300, 100)
+    k = min(W * 0.30 / iw, H * 0.22 / ih)
+    w = max(2, int(round(iw * k * scale / 100.0)))
+    h = max(2, int(round(ih * k * scale / 100.0)))
+    m = max(8, int(round(H * 0.045)))
+    pos = lg.get("pos") if lg.get("pos") in LOGO_POSITIONS else LOGO_POSITIONS[0]
+    x = m if pos in ("좌상단", "좌하단") else (W - m - w if pos in ("우상단", "우하단") else (W - w) // 2)
+    y = m if pos in ("좌상단", "우상단", "중앙 상단") else H - m - h
+    x += int(round(_clamp_num(lg.get("dx"), -2000, 2000, 0)))
+    y += int(round(_clamp_num(lg.get("dy"), -2000, 2000, 0)))
+    return (int(x), int(y), int(w), int(h))
+
+
 def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="",
            accent="FF2B2B", font_path=None, cutout=None, out=None, size=SIZE,
            title_color="", title_color2="", stroke_color="", stroke_width=None,
-           title_scale=100, pip=True):
+           title_scale=100, pip=True, logos=None):
     """썸네일 한 장 그리기 (PNG/JPG). out 을 주면 파일로 저장하고 경로를 돌려줍니다.
     템플릿은 1280x720 기준으로 그린 뒤, 다른 크기를 원하면 비율 그대로 줄입니다
     (작은 미리보기에서도 글자·여백 비율이 같게).
 
     title_color / title_color2 — 1줄·2줄 글자 색('00F0FF' 또는 '#00F0FF', 빈 값 = 템플릿 기본)
     stroke_color — 제목 외곽선 색, stroke_width — 외곽선 두께(0 = 없음, None = 템플릿 기본)
-    title_scale — 제목 크기 %(100 = 템플릿 기본), pip — 핫이슈 PIP형의 화면 상자 표시"""
+    title_scale — 제목 크기 %(100 = 템플릿 기본), pip — 핫이슈 PIP형의 화면 상자 표시
+    logos — 로고 최대 2개 [{'on','path','scale','pos','dx','dy'}] (v1.2.1, 16:9와 같은 자리 규칙)"""
     from PIL import Image
     W, H = int(size[0]), int(size[1])
     full_w, full_h = SIZE
@@ -862,6 +1097,8 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
                            if str(stroke_color or "").strip() else None)}
     builder = BUILDERS.get(str(template), _t_news)
     builder(canvas, ctx)
+    if logos:
+        canvas = paste_logos(canvas, logos)
     if scale_down:
         canvas = canvas.resize((W, H), Image.LANCZOS)
     if out:

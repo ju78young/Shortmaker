@@ -22,8 +22,8 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
 APP_NAME = "Shortmaker"
-# 워크플로가 넘겨 주는 버전 (v1.2.0 → 1.2.0). 없으면 1.2.0
-APP_VERSION = (os.environ.get("SHORTSMAKER_VERSION") or "").strip().lstrip("v") or "1.2.0"
+# 워크플로가 넘겨 주는 버전 (v1.2.1 → 1.2.1). 없으면 1.2.1
+APP_VERSION = (os.environ.get("SHORTSMAKER_VERSION") or "").strip().lstrip("v") or "1.2.1"
 BUNDLE_ID = "com.ju78young.shortmaker"
 PROJECT = Path(SPECPATH).resolve()
 
@@ -44,7 +44,7 @@ for pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers", "huggingface_hu
 
 hiddenimports += [
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
-    "mode_ui", "landscape_maker", "thumbnail_maker",
+    "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets",
     "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",
     "tkinter.messagebox", "tkinter.colorchooser", "tkinter.simpledialog",
 ]
