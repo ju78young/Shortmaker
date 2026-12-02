@@ -86,22 +86,3 @@
   이용 조건은 '이용권_계약서.txt' 를 보세요.
 
 문의: 프로그램을 받으신 곳의 판매자에게 연락해 주세요.
-
-
-──────────────────────────────────────────────────────────────
-v1.1.0 — 선택 설치 모델 (프로그램에 미리 넣지 않고, 쓰실 때 [모델 선택·설치]로 받는 것)
-
-  · rembg (https://github.com/danielgatis/rembg) — MIT License
-      사람·사물 배경 지우기(누끼). onnxruntime 위에서 동작합니다.
-  · onnxruntime (https://github.com/microsoft/onnxruntime) — MIT License
-  · U²-Net / IS-Net 모델 가중치 — 원 저작자의 라이선스를 따릅니다 (rembg 가 내려받습니다).
-  · diffusers (https://github.com/huggingface/diffusers) — Apache License 2.0
-  · SDXL-Turbo 모델 가중치 (stabilityai/sdxl-turbo) — Stability AI Community License,
-      매출 100만 달러 미만 개인·소규모 사용은 무료입니다. 자세한 조건은 모델 카드 참고.
-  · PyTorch (https://pytorch.org) — BSD-3-Clause
-  · transformers (https://github.com/huggingface/transformers) — Apache License 2.0
-  · accelerate (https://github.com/huggingface/accelerate) — Apache License 2.0
-  · safetensors (https://github.com/huggingface/safetensors) — Apache License 2.0
-
-  위 모델들은 사용자가 직접 설치·선택할 때만 내려받으며, 설치하지 않아도
-  기본 프레임 추출과 템플릿 17종은 그대로 동작합니다.

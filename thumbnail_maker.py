@@ -3,10 +3,8 @@
 
 외부 AI API 없이, 이 PC 안에서만 썸네일을 만듭니다.
   · 영상에서 흐릿하지 않은 장면(프레임)을 골라 뽑기 (ffmpeg + Pillow 선명도 점수)
-  · 템플릿 17종 (뉴스 속보형 · 좌우 분할형 · 다크 그라데이션 …)
+  · 템플릿 16종 (뉴스 속보형 · 좌우 분할형 · 다크 그라데이션 …)
   · 제목·부제·배지 글자, 강조색, 글꼴을 바꿔 1280x720 PNG/JPG 로 저장
-  · 모델 3가지 (기본 = 누끼 rembg · 선택 = 로컬 생성 AI SDXL-Turbo · 프레임만)
-    — 모델은 [모델 설치] 로 이 PC 에 받습니다. 설치 전에도 프레임 추출·템플릿은 바로 됩니다.
 """
 import json
 import math
@@ -29,7 +27,6 @@ TEMPLATES = [
     {"id": "neon_yellow", "name": "형광 노랑 강조", "desc": "검정 바탕 + 큰 노란 글씨"},
     {"id": "clean_white", "name": "화이트 클린", "desc": "흰 바탕 + 사진 액자 + 검정 글씨"},
     {"id": "neon_glow", "name": "네온 글로우", "desc": "남색 바탕 + 빛 번지는 제목"},
-    {"id": "cutout_pop", "name": "인물 누끼 팝업", "desc": "배경을 지운 인물을 흰 테두리로"},
     {"id": "two_split", "name": "2분할 비교", "desc": "좌우를 나눠 VS 배지"},
     {"id": "timestamp", "name": "방송 타임스탬프", "desc": "아래 흰 자막 띠 + LIVE 시각"},
     {"id": "vlog_soft", "name": "감성 브이로그", "desc": "크림색 카드 + 부드러운 글씨"},
@@ -49,12 +46,12 @@ DEFAULT_TEMPLATE = TEMPLATE_IDS[0]
 ACCENTS = ["FF2B2B", "FFD400", "00D1FF", "7C4DFF", "19C37D", "FF6B00", "FFFFFF"]
 
 # ---------------------------------------------------------------- 내 썸네일 템플릿 (v1.2.1)
-# 지금 화면의 템플릿·글꼴·크기·색·배지·누끼 같은 '모양 설정'을 이름 붙여 저장해 두고,
+# 지금 화면의 템플릿·글꼴·크기·색·배지 같은 '모양 설정'을 이름 붙여 저장해 두고,
 # 다음에 템플릿 칸에서 ⭐ 이름을 누르면 그대로 다시 적용합니다.
 # 윈도우 exe 폴더와 맥 ~/Documents/Shortmaker 둘 다 같은 BASE 아래에 쌓입니다.
 CUSTOM_FILE = "내_썸네일_템플릿.json"
 CUSTOM_STYLE_KEYS = ("template", "fontkey", "tsize", "tcol1", "tcol2", "ocol", "owidth",
-                     "pip", "cutout", "format", "accent", "badge",
+                     "pip", "format", "accent", "badge",
                      "l1_on", "l1_path", "l1_scale", "l1_pos", "l1_x", "l1_y",
                      "l2_on", "l2_path", "l2_scale", "l2_pos", "l2_x", "l2_y")
 CUSTOM_MAX = 60            # 너무 많이 쌓이지 않게
@@ -95,7 +92,6 @@ def normalize_custom_settings(settings):
         "ocol": _text(s.get("ocol"), 12).lstrip("#"),
         "owidth": _text(s.get("owidth"), 6),
         "pip": _flag(s.get("pip", True)),
-        "cutout": _flag(s.get("cutout", False)),
         "format": ("JPG" if _text(s.get("format"), 6).upper() == "JPG" else "PNG"),
         "accent": (_text(s.get("accent"), 12).lstrip("#") or "FF2B2B"),
         "badge": _text(s.get("badge"), 40),
@@ -170,105 +166,6 @@ def delete_custom_template(name, base=None):
         return False
     _write_custom(left, base)
     return True
-
-# ---------------------------------------------------------------- 모델
-MODELS = [
-    {"key": "rembg", "order": 1, "name": "누끼 모델 (rembg · ONNX u2net/isnet)",
-     "size": "약 170MB", "default": True,
-     "desc": "사람·사물의 배경을 지워 썸네일에 붙입니다. 설치 전에도 프레임 추출과 템플릿 17종은 바로 됩니다.",
-     "packages": ["rembg[cli]", "onnxruntime"]},
-    {"key": "sdxl", "order": 2, "name": "로컬 이미지 생성 AI (SDXL-Turbo)",
-     "size": "약 7GB (모델 포함)", "default": False,
-     "desc": "글(prompt)로 배경 그림을 이 PC 안에서 만듭니다. NVIDIA GPU 또는 맥 Apple Silicon(Apple GPU·MPS)에서 빠르고, 그것도 없으면 아주 느립니다.",
-     "packages": ["diffusers", "transformers", "accelerate", "safetensors", "torch"]},
-    {"key": "none", "order": 3, "name": "기본 프레임 추출만 (추가 모델 없음)",
-     "size": "0MB", "default": False,
-     "desc": "영상에서 장면만 골라 씁니다. 설치할 것이 없습니다.",
-     "packages": []},
-]
-MODEL_KEYS = [m["key"] for m in MODELS]
-
-
-def model_by_key(key):
-    return next((m for m in MODELS if m["key"] == key), MODELS[0])
-
-
-def model_dir(base=None):
-    return Path(base or sm.BASE) / "모델"
-
-
-def model_config_path(base=None):
-    return model_dir(base) / "설정.json"
-
-
-def read_model_config(base=None):
-    p = model_config_path(base)
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        key = str(data.get("모델") or "rembg")
-    except Exception:
-        key = str(sm.load_settings().get("썸네일모델") or "rembg")
-    return key if key in MODEL_KEYS else "rembg"
-
-
-def save_model_choice(key, base=None):
-    key = key if key in MODEL_KEYS else "rembg"
-    d = model_dir(base)
-    d.mkdir(parents=True, exist_ok=True)
-    p = model_config_path(base)
-    try:
-        data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-    except Exception:
-        data = {}
-    data.update({"모델": key, "고른때": time.strftime("%Y-%m-%d %H:%M")})
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return key
-
-
-def _importable(mod):
-    import importlib.util
-    try:
-        return importlib.util.find_spec(mod) is not None
-    except Exception:
-        return False
-
-
-def model_status():
-    """{'rembg': bool, 'sdxl': bool, 'none': True, 'selected': key}"""
-    return {"rembg": _importable("rembg"), "sdxl": _importable("diffusers") and _importable("torch"),
-            "none": True, "selected": read_model_config()}
-
-
-def install_command(key):
-    """[모델 설치] 가 실행할 명령 (pip install …) — 테스트·안내에 같이 씁니다"""
-    m = model_by_key(key)
-    if not m["packages"]:
-        return []
-    return [sys.executable or "python", "-m", "pip", "install", *m["packages"]]
-
-
-def install_model(key, runner=None, progress=None, base=None):
-    """이 PC 에 모델을 받습니다. runner(명령, ...) 로 실제 실행을 바꿔 끼울 수 있습니다.
-    돌려주는 값 {'ok', 'key', 'code', 'output', 'error'}"""
-    cmd = install_command(key)
-    if not cmd:
-        return {"ok": True, "key": key, "code": 0, "output": "설치할 것이 없습니다.", "error": ""}
-    if progress:
-        progress(f"설치 명령: {' '.join(cmd)}")
-    runner = runner or subprocess.run
-    try:
-        r = runner(cmd, capture_output=True, text=True, timeout=60 * 60)
-        out = ((r.stdout or "") + (r.stderr or ""))[-4000:]
-        ok = getattr(r, "returncode", 1) == 0
-        if progress:
-            progress("설치 완료" if ok else f"설치 실패 (종료 코드 {getattr(r, 'returncode', '?')})")
-        if ok:
-            save_model_choice(key, base)
-        return {"ok": ok, "key": key, "code": getattr(r, "returncode", 1), "output": out,
-                "error": "" if ok else out[-800:]}
-    except Exception as e:
-        return {"ok": False, "key": key, "code": -1, "output": "", "error": str(e)}
-
 
 # ---------------------------------------------------------------- 프레임 추출
 def _score(im):
@@ -476,11 +373,9 @@ def _diag_stripes(canvas, height, color_a, color_b, step=48):
         d.polygon([(x, height), (x + step, height), (x + step + height, 0), (x + height, 0)], fill=color_b)
 
 
-def _photo(image, cutout=None, tie="right"):
-    """사진(또는 누끼) — 없으면 색 그라데이션 바탕"""
+def _photo(image, tie="right"):
+    """사진 — 없으면 색 그라데이션 바탕"""
     from PIL import Image
-    if cutout is not None:
-        return cutout.convert("RGBA")
     if image is None:
         return None
     if isinstance(image, Image.Image):
@@ -489,35 +384,7 @@ def _photo(image, cutout=None, tie="right"):
         return im.convert("RGB")
 
 
-def cutout_subject(image, base=None):
-    """rembg 로 인물·사물 배경 지우기. 모델이 없으면 None"""
-    if not _importable("rembg"):
-        return None
-    try:
-        from rembg import remove
-        from PIL import Image
-        im = image if isinstance(image, Image.Image) else Image.open(image)
-        out = remove(im.convert("RGBA"))
-        return out if isinstance(out, Image.Image) else None
-    except Exception as e:
-        sm.log(f"  누끼를 따지 못했습니다: {e}")
-        return None
-
-
-def _cutout_white_edge(cut, width=8):
-    """누끼 인물 둘레에 흰 테두리 (테두리 안쪽만 남겨 사진과 자연스럽게)"""
-    from PIL import Image, ImageFilter
-    a = cut.split()[-1]
-    grown = a.filter(ImageFilter.MaxFilter(width * 2 + 1))
-    edge = Image.new("RGBA", cut.size, (255, 255, 255, 255))
-    edge.putalpha(grown)
-    out = Image.new("RGBA", cut.size, (0, 0, 0, 0))
-    out.alpha_composite(edge)
-    out.alpha_composite(cut)
-    return out
-
-
-# ---------------------------------------------------------------- 템플릿 17종
+# ---------------------------------------------------------------- 템플릿 16종
 def _t_news(canvas, ctx):
     from PIL import ImageDraw
     w, h = canvas.size
@@ -635,41 +502,6 @@ def _t_neon_glow(canvas, ctx):
                 anchor_left=False, stroke=0, max_lines=3)
     if ctx["subtitle"]:
         d.text((w // 2, h - 96), ctx["subtitle"], font=_font(ctx["font"], 38), fill=acc, anchor="ma")
-
-
-def _t_cutout(canvas, ctx):
-    from PIL import Image, ImageDraw, ImageFilter
-    w, h = canvas.size
-    acc = _hex(ctx["accent"], (255, 212, 0))
-    canvas.paste(_gradient((w, h), tuple(min(255, c + 40) for c in acc), tuple(max(0, c - 80) for c in acc)), (0, 0))
-    burst = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(burst)
-    cx, cy = int(w * 0.70), int(h * 0.55)
-    for i in range(18):
-        import math as _m
-        a1 = i * (2 * _m.pi / 18)
-        a2 = a1 + 0.09
-        r = max(w, h)
-        bd.polygon([(cx, cy), (cx + r * _m.cos(a1), cy + r * _m.sin(a1)),
-                    (cx + r * _m.cos(a2), cy + r * _m.sin(a2))], fill=(255, 255, 255, 38))
-    canvas.paste(burst, (0, 0), burst)
-    if ctx["cutout"] is not None:
-        cut = ctx["cutout"].convert("RGBA")
-        scale = min((h * 0.94) / cut.height, (w * 0.56) / cut.width)
-        cut = cut.resize((max(2, int(cut.width * scale)), max(2, int(cut.height * scale))), Image.LANCZOS)
-        cut = _cutout_white_edge(cut, max(4, int(8 * scale)))
-        canvas.paste(cut, (int(w * 0.98) - cut.width, h - cut.height), cut)
-    elif ctx["photo"]:
-        pw = int(w * 0.46)
-        canvas.paste(_cover(ctx["photo"], pw, pw), (w - pw - 70, (h - pw) // 2))
-    d = ImageDraw.Draw(canvas)
-    d.rounded_rectangle([60, 56, 60 + 210, 56 + 72], radius=16, fill=(0, 0, 0))
-    d.text((72, 66), ctx["badge"] or "인물", font=_font(ctx["font"], 44), fill=(255, 255, 255))
-    _title(d, ctx, (58, 190), int(w * 0.46), 104, (255, 255, 255),
-                stroke=8, max_lines=3)
-    if ctx["subtitle"]:
-        _text_block(d, ctx["subtitle"], ctx["font"], (62, h - 118), int(w * 0.48), 38, (20, 20, 20),
-                    max_lines=2)
 
 
 def _t_two_split(canvas, ctx):
@@ -945,7 +777,7 @@ def _t_radio(canvas, ctx):
 BUILDERS = {
     "news_breaking": _t_news, "split_diag": _t_split, "dark_gradient": _t_dark,
     "neon_yellow": _t_neon_yellow, "clean_white": _t_clean_white, "neon_glow": _t_neon_glow,
-    "cutout_pop": _t_cutout, "two_split": _t_two_split, "timestamp": _t_timestamp,
+    "two_split": _t_two_split, "timestamp": _t_timestamp,
     "vlog_soft": _t_vlog, "warning_stripes": _t_warning, "badge_question": _t_question,
     "big_number": _t_number, "minimal_center": _t_minimal,
     "news_mint_2line": _t_news_mint, "hot_issue_pip": _t_hot_pip, "radio_bubble": _t_radio,
@@ -1064,7 +896,7 @@ def _logo_box_fallback(size, lg, canvas):
 
 
 def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="",
-           accent="FF2B2B", font_path=None, cutout=None, out=None, size=SIZE,
+           accent="FF2B2B", font_path=None, out=None, size=SIZE,
            title_color="", title_color2="", stroke_color="", stroke_width=None,
            title_scale=100, pip=True, logos=None):
     """썸네일 한 장 그리기 (PNG/JPG). out 을 주면 파일로 저장하고 경로를 돌려줍니다.
@@ -1082,11 +914,7 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
     draw_w, draw_h = (full_w, full_h) if scale_down else (W, H)
     canvas = Image.new("RGB", (draw_w, draw_h), (18, 20, 26))
     photo = _photo(image)
-    cut = cutout if cutout is not None else None
-    if isinstance(cut, (str, Path)):
-        with Image.open(cut) as im:
-            cut = im.convert("RGBA")
-    ctx = {"photo": photo, "cutout": cut, "title": str(title or ""), "subtitle": str(subtitle or ""),
+    ctx = {"photo": photo, "title": str(title or ""), "subtitle": str(subtitle or ""),
            "badge": str(badge or ""), "accent": str(accent or "FF2B2B").lstrip("#"),
            "font": font_path, "accent_yellow": True, "pip": bool(pip),
            "tscale": max(0.4, min(2.5, float(_num(title_scale, 100)) / 100.0)),
@@ -1110,76 +938,3 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
             canvas.save(out)
         return out
     return canvas
-
-
-def compose_cutout(image):
-    """미리보기·템플릿에 쓸 누끼 이미지 (모델이 있을 때만)"""
-    return cutout_subject(image)
-
-
-def torch_device(torch=None):
-    """SDXL-Turbo 를 돌릴 장치와 정밀도 — NVIDIA CUDA → Apple GPU(MPS) → CPU
-
-    맥(맥미니 M4 같은 Apple Silicon)에는 CUDA 가 없지만 Metal(MPS)이 있어
-    torch.backends.mps.is_available() 가 True 입니다. 그때는 mps + fp16 으로 돌려
-    CPU 대비 몇 배 빠릅니다. (torch 를 아직 안 깔았으면 CPU 로 답합니다)"""
-    if torch is None:
-        try:
-            import torch  # noqa: F401
-        except Exception:
-            return "cpu", None
-    try:
-        if torch.cuda.is_available():
-            return "cuda", torch.float16
-    except Exception:
-        pass
-    try:
-        mps = getattr(getattr(torch, "backends", None), "mps", None)
-        if mps is not None and mps.is_available():
-            return "mps", torch.float16
-    except Exception:
-        pass
-    return "cpu", torch.float32
-
-
-def generate_background(prompt, out, steps=2, seed=0, size=(1024, 576)):
-    """SDXL-Turbo 로 배경 그림 만들기 (로컬). 모델이 없으면 안내 오류.
-    장치는 NVIDIA GPU(CUDA) → Apple GPU(MPS) → CPU 순서로 고르고,
-    MPS 에서 실패하면 CPU(float32)로 한 번 더 시도합니다."""
-    if not (_importable("diffusers") and _importable("torch")):
-        raise RuntimeError("로컬 이미지 생성 AI(SDXL-Turbo)가 설치되어 있지 않습니다. "
-                           "[모델 선택·설치]에서 2번을 골라 설치해 주세요.")
-    import torch
-    device, dtype = torch_device(torch)
-    errors = []
-    for dev, dt in ([(device, dtype)] if device == "cpu"
-                    else [(device, dtype), ("cpu", torch.float32)]):
-        try:
-            return _generate_background_once(prompt, out, steps, seed, size, torch, dev, dt)
-        except Exception as e:                    # MPS/GPU 메모리·연산 미지원 등
-            errors.append(f"{dev}: {e}")
-            if dev != "cpu":
-                sm.log(f"  ※ SDXL-Turbo {dev} 실패 — CPU 로 다시 시도합니다: {e}")
-    raise RuntimeError("배경 그림을 만들지 못했습니다: " + " / ".join(errors))
-
-
-def _generate_background_once(prompt, out, steps, seed, size, torch, device, dtype):
-    from diffusers import AutoPipelineForText2Image
-    kwargs = {"torch_dtype": dtype}
-    if dtype == torch.float16:
-        kwargs["variant"] = "fp16"
-    pipe = AutoPipelineForText2Image.from_pretrained("stabilityai/sdxl-turbo", **kwargs)
-    try:
-        if device == "mps":
-            pipe.enable_attention_slicing()       # 맥 통합 메모리에서 한 번에 쓰는 양을 줄임
-    except Exception:
-        pass
-    pipe = pipe.to(device)
-    # MPS 에서 torch.Generator(device="mps") 는 버전에 따라 실패하므로 CPU 생성기를 씀
-    gen = torch.Generator(device=("cpu" if device == "mps" else device)).manual_seed(int(seed))
-    image = pipe(prompt=str(prompt), num_inference_steps=max(1, int(steps)), guidance_scale=0.0,
-                 width=size[0], height=size[1], generator=gen).images[0]
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    image.save(out)
-    return out

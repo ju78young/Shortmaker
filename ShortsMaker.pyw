@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 import shorts_maker as sm  # noqa: E402
 import license_manager as lic  # noqa: E402   정품 인증
 import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
-import mode_ui  # noqa: E402                  v1.2.0 — 구간 4개 · 그림 배경 자동 찾기 · 썸네일 17종
+import mode_ui  # noqa: E402                  v1.2.0 — 구간 4개 · 썸네일
 import ui_widgets as uw  # noqa: E402         v1.2.1 — 큰 체크·라디오 · 창 크기 맞춤
 
 # 창 프로그램(pythonw·.app)은 콘솔이 없어 출력할 곳이 없음 → 쓰는 폴더의 오류기록.txt 로 보냄
@@ -669,7 +669,7 @@ class App:
         self.mode_buttons = {}
         for key, text, hint in (("shorts", "🎬 쇼츠 제작 (9:16)", "세로 1080x1920"),
                                 ("land", "🖥 가로 영상 편집 (16:9)", "자르기 · 로고 2개"),
-                                ("thumb", "🖼 썸네일 제작", "1280x720 · 템플릿 17종")):
+                                ("thumb", "🖼 썸네일 제작", "1280x720 · 템플릿 16종")):
             b = tk.Button(inner, text=text, font=(FONT_NAME, 13, "bold"), bd=0,
                           highlightthickness=0, padx=16, pady=8, cursor="hand2",
                           command=lambda k=key: self.set_mode(k))

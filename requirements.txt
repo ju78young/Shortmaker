@@ -23,15 +23,5 @@ google-api-python-client
 google-auth-oauthlib
 google-auth-httplib2
 
-# 썸네일 — 누끼(배경 지우기) 모델. [모델 선택·설치] 로 받으면 자동 설치됩니다.
-#   rembg[cli]
-#   onnxruntime
-# 썸네일 — 로컬 이미지 생성 AI(SDXL-Turbo). NVIDIA GPU 권장(없으면 아주 느림).
-#   diffusers
-#   transformers
-#   accelerate
-#   safetensors
-#   torch
-
 # .exe 만들기 (build_exe.bat 이 자동 설치하므로 직접 쓰는 경우만)
 # pyinstaller

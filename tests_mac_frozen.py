@@ -9,7 +9,6 @@
     2) 꾸러미 안의 ffmpeg·ffprobe(bin/)를 가장 먼저 찾는지
     3) 첫 실행 때 글꼴·배경·안내문을 쓰는 폴더로 복사하는지
     4) Apple Silicon 음성 인식 — mlx-whisper 가 있으면 MLX 로, 없으면 faster-whisper CPU 로
-    5) SDXL-Turbo 장치 고르기 — CUDA → MPS(Apple GPU) → CPU 순서인지
     6) 윈도우 exe 로 묶였을 때는 exe 옆 폴더를 그대로 쓰는지 (예전 동작 유지)
 """
 import json
@@ -77,42 +76,6 @@ if out["RES"]:
     fake.transcribe = _boom
     out["mlx_broken"] = sm.transcribe_mlx(wav, {"모델": "small"})
 
-    # --- SDXL-Turbo 장치 고르기
-    import thumbnail_maker as tm
-    class _Cuda:
-        @staticmethod
-        def is_available():
-            return False
-    class _Mps:
-        @staticmethod
-        def is_available():
-            return True
-    class _Backends:
-        mps = _Mps()
-    class FakeTorch:
-        float16, float32 = "f16", "f32"
-        cuda = _Cuda()
-        backends = _Backends()
-    out["dev_mps"] = [str(x) for x in tm.torch_device(FakeTorch())]
-
-    class _CudaOn(_Cuda):
-        @staticmethod
-        def is_available():
-            return True
-    class _TorchCuda(FakeTorch):
-        cuda = _CudaOn()
-    out["dev_cuda"] = [str(x) for x in tm.torch_device(_TorchCuda())]
-
-    class _MpsOff(_Mps):
-        @staticmethod
-        def is_available():
-            return False
-    class _BackendsOff:
-        mps = _MpsOff()
-    class _TorchCpu(FakeTorch):
-        backends = _BackendsOff()
-    out["dev_cpu"] = [str(x) for x in tm.torch_device(_TorchCpu())]
-
 print(json.dumps(out, ensure_ascii=False))
 '''
 
@@ -170,9 +133,6 @@ def main():
             check("MLX 모델 이름", d.get("mlx_model") == "mlx-community/whisper-small-mlx", d.get("mlx_model"))
             check("MLX 단어 추출", d.get("mlx_words") == [[0.1, 0.9, "안녕"]], d.get("mlx_words"))
             check("MLX 실패 → None(CPU 로 넘어감)", d.get("mlx_broken", "?") is None, d.get("mlx_broken"))
-            check("SDXL 장치 MPS(Apple GPU)", d.get("dev_mps") == ["mps", "f16"], d.get("dev_mps"))
-            check("SDXL 장치 CUDA 우선", d.get("dev_cuda") == ["cuda", "f16"], d.get("dev_cuda"))
-            check("SDXL 장치 CPU 대체", d.get("dev_cpu") == ["cpu", "f32"], d.get("dev_cpu"))
 
         # 윈도우 exe — 예전처럼 exe 옆 폴더를 써야 한다 (회귀 검사)
         #  (윈도우에서는 sys.platform 만 다르고 '묶인 exe 옆 폴더' 규칙은 같아서

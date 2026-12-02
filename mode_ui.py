@@ -3,8 +3,7 @@
 
 ShortsMaker.pyw 가 이 파일의 두 패널을 불러 씁니다.
   · LandscapePanel — 16:9 가로 영상 편집 (구간·로고 2개·말자막·유튜브)
-  · ThumbnailPanel — 썸네일 제작 (장면 뽑기·템플릿 17종·내 템플릿 저장·글자·모델·저장)
-  · ModelDialog    — 로컬 모델 선택·설치 (rembg / SDXL-Turbo / 프레임만)
+  · ThumbnailPanel — 썸네일 제작 (장면 뽑기·템플릿 16종·내 템플릿 저장·글자·저장)
 
 v1.2.1 — 체크·라디오는 모두 ui_widgets 의 큰 단추(BigCheck · BigRadio)를 씁니다.
 """
@@ -552,7 +551,7 @@ class LandscapePanel(tk.Frame):
 
 
 class ThumbnailPanel(tk.Frame):
-    """썸네일 제작 탭 — 장면 고르기 · 템플릿 17종 · 글자 · 모델 · 저장"""
+    """썸네일 제작 탭 — 장면 고르기 · 템플릿 16종 · 글자 · 저장"""
 
     def __init__(self, master, app, state=None):
         super().__init__(master, bg=BG)
@@ -563,7 +562,8 @@ class ThumbnailPanel(tk.Frame):
             "kind": tk.StringVar(value=st.get("kind", "video")),
             "source": tk.StringVar(value=st.get("source", app.v_video.get() or "")),
             "frame": tk.StringVar(value=st.get("frame", "")),
-            "template": tk.StringVar(value=st.get("template", tm.DEFAULT_TEMPLATE)),
+            "template": tk.StringVar(value=(st.get("template") if st.get("template") in tm.TEMPLATE_IDS
+                                            else tm.DEFAULT_TEMPLATE)),     # 지워진 템플릿(인물 누끼 팝업)이면 기본으로
             "title": tk.StringVar(value=st.get("title", "제목을 적어 주세요")),
             "subtitle": tk.StringVar(value=st.get("subtitle", "")),
             "badge": tk.StringVar(value=st.get("badge", "속보")),
@@ -575,7 +575,6 @@ class ThumbnailPanel(tk.Frame):
             "ocol": tk.StringVar(value=st.get("ocol", "")),
             "owidth": tk.StringVar(value=st.get("owidth", "")),
             "pip": tk.BooleanVar(value=bool(st.get("pip", True))),
-            "cutout": tk.BooleanVar(value=bool(st.get("cutout", False))),
             "format": tk.StringVar(value=st.get("format", "PNG")),
             "custom": tk.StringVar(value=st.get("custom", "")),
         }
@@ -589,7 +588,6 @@ class ThumbnailPanel(tk.Frame):
             self.v[f"l{i}_y"] = tk.StringVar(value=st.get(f"l{i}_y", "0"))
         self.cands = []
         self.cand_imgs = []
-        self.cut_img = None
         self.status = tk.StringVar(value="영상이나 사진을 고르고 [장면 뽑기] → 템플릿을 고르세요.")
         self._tpl_imgs = {}
         fonts = getattr(app, "fonts", {}) or {}
@@ -727,18 +725,6 @@ class ThumbnailPanel(tk.Frame):
         hint(b, 6, "로고는 1280x720 썸네일 위에 얹혀 저장 파일에도 그대로 들어갑니다. "
                    "‘사용’을 켜고 그림을 골라야 보입니다(가로 30%·세로 22% 틀 안에 비율 그대로).")
 
-        b = card(self, "모델", "기본은 누끼(rembg) — 설치 전에도 프레임·템플릿은 바로")
-        row = tk.Frame(b, bg=CARD)
-        row.grid(row=0, column=0, columnspan=3, sticky="ew", pady=2)
-        self.l_model = tk.Label(row, text="", bg=CARD, fg=TEXT, font=F_BODY, anchor="w")
-        self.l_model.pack(side="left")
-        ttk.Button(row, text="모델 선택·설치", command=self.open_models).pack(side="right")
-        uw.BigCheck(b, text="누끼 따기 (인물 배경 지우기 — rembg 설치 필요)", variable=v["cutout"],
-                    bg=CARD, fg=TEXT, font=F_BODY).grid(row=1, column=0, columnspan=3, sticky="w",
-                                                       pady=(6, 0))
-        hint(b, 2, "누끼는 [인물 누끼 팝업] 템플릿에서 크게 보입니다. 설치가 안 되어 있으면 사진을 그대로 씁니다.")
-        self.refresh_model()
-
         b = card(self, "저장", "1280x720 · 유튜브 썸네일 규격")
         row = tk.Frame(b, bg=CARD)
         row.grid(row=0, column=0, columnspan=3, sticky="ew", pady=2)
@@ -767,7 +753,7 @@ class ThumbnailPanel(tk.Frame):
             pass
 
     def _fill_templates(self):
-        """템플릿 17종 + ⭐ 내 템플릿 — 누르면 바로 적용"""
+        """템플릿 16종 + ⭐ 내 템플릿 — 누르면 바로 적용"""
         for w in self.tpl_holder.winfo_children():
             w.destroy()
         for w in self.custom_holder.winfo_children():
@@ -1111,17 +1097,6 @@ class ThumbnailPanel(tk.Frame):
         fonts = getattr(self.app, "fonts", {}) or {}
         return fonts.get(self.v["fontkey"].get()) or next(iter(fonts.values()), None)
 
-    # ------------------------------------------------------------ 모델
-    def refresh_model(self):
-        key = tm.read_model_config()
-        st = tm.model_status()
-        m = tm.model_by_key(key)
-        mark = "설치됨" if st.get(key) else ("설치 안 됨" if key != "none" else "기본")
-        self.l_model.configure(text=f"{m['order']}. {m['name']} — {mark}")
-
-    def open_models(self):
-        ModelDialog(self, self.app)
-
     # ------------------------------------------------------------ 미리보기·저장
     def summary(self):
         t = next((x for x in tm.TEMPLATES if x["id"] == self.v["template"].get()), tm.TEMPLATES[0])
@@ -1139,20 +1114,10 @@ class ThumbnailPanel(tk.Frame):
 
     def render_big(self, out):
         img = self.current_image()
-        cut = None
-        if self.v["cutout"].get() and img is not None:
-            if getattr(self, "_cut_src", "") == str(img) and self.cut_img is not None:
-                cut = self.cut_img
-            else:
-                cut = tm.cutout_subject(img)
-                self.cut_img = cut
-                self._cut_src = str(img)
-                if cut is None:
-                    self.app.log("  ※ 누끼(rembg)가 없어 사진을 그대로 씁니다 — [모델 선택·설치]에서 받을 수 있습니다.")
         return tm.render(self.v["template"].get(), img, title=self.v["title"].get(),
                          subtitle=self.v["subtitle"].get(), badge=self.v["badge"].get(),
                          accent=self.v["accent"].get(), font_path=self.font_path(),
-                         cutout=cut, out=out,
+                         out=out,
                          title_color=self.v["tcol1"].get().strip(),
                          title_color2=self.v["tcol2"].get().strip(),
                          stroke_color=self.v["ocol"].get().strip(),
@@ -1198,242 +1163,3 @@ class ThumbnailPanel(tk.Frame):
             pass
         self.status.set("유튜브 썸네일로 지정했습니다 — 16:9·9:16 업로드 때 함께 올라갑니다.")
         self.app.log(f"  ✔ 유튜브 썸네일 지정: {p}")
-
-
-class ModelDialog(tk.Toplevel):
-    """로컬 모델 선택·설치 — 1 rembg(기본) · 2 SDXL-Turbo · 3 프레임만
-
-    v1.2.1 — 모델마다 큰 카드(24px 라디오 + 카드 어디를 눌러도 골라짐),
-             내용에 맞춰 창 크기를 잡고 화면 가운데로 (글자·아래 단추가 잘리지 않게),
-             설치가 끝났을 때 창을 이미 닫았다면 화면을 건드리지 않음
-             (예전에는 닫힌 뒤 진행 막대에 손대 'invalid command name … progressbar' 오류).
-    """
-
-    def __init__(self, panel, app):
-        super().__init__(panel)
-        self.panel = panel
-        self.app = app
-        self.ui = float(getattr(app, "ui", 1.0) or 1.0)
-        self._closed = False
-        self._after = set()
-        self.title("로컬 모델 선택·설치")
-        self.configure(bg=BG)
-        self.resizable(True, True)
-        self.choice = tk.StringVar(value=tm.read_model_config())
-        self.state_text = tk.StringVar(value="")
-        self.build()
-        self.refresh()
-        self.transient(app.root)
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        self.bind("<Destroy>", self._on_destroy, add="+")
-        try:
-            uw.fit_window(self, parent=panel.winfo_toplevel(), min_w=int(780 * self.ui),
-                          min_h=int(420 * self.ui), pad_w=int(28 * self.ui),
-                          pad_h=int(28 * self.ui), max_frac=0.94)
-            self.minsize(int(560 * self.ui), int(360 * self.ui))
-        except Exception:
-            self.geometry(f"{int(780 * self.ui)}x{int(560 * self.ui)}")
-
-    # ------------------------------------------------------------ 살아 있는지
-    def alive(self):
-        if self._closed:
-            return False
-        try:
-            return bool(self.winfo_exists())
-        except Exception:
-            return False
-
-    def _ui(self, fn, *a, **kw):
-        """닫힌 뒤에 부르면 조용히 넘어가는 화면 갱신 (TclError 도 삼킨다)"""
-        if not self.alive():
-            return None
-        try:
-            return fn(*a, **kw)
-        except tk.TclError:
-            return None
-        except Exception:
-            return None
-
-    def after(self, ms, fn=None, *a):
-        if fn is None:
-            return super().after(ms)
-        job = {}
-
-        def run():
-            self._after.discard(job.get("id"))
-            self._ui(fn, *a)
-
-        try:
-            job["id"] = super().after(ms, run)
-            self._after.add(job["id"])
-            return job["id"]
-        except Exception:
-            return None
-
-    def _on_destroy(self, event=None):
-        if event is not None and getattr(event, "widget", self) is not self:
-            return
-        self._closed = True
-        for jid in list(self._after):
-            try:
-                self.after_cancel(jid)
-            except Exception:
-                pass
-        self._after.clear()
-        try:
-            self.pb.stop()
-        except Exception:
-            pass
-
-    def close(self):
-        self._closed = True
-        try:
-            self.destroy()
-        except Exception:
-            pass
-
-    # ------------------------------------------------------------ 화면
-    def build(self):
-        top = tk.Frame(self, bg=CARD, highlightbackground=LINE, highlightthickness=1)
-        top.pack(fill="x", padx=12, pady=(12, 8))
-        tk.Label(top, text="썸네일 모델", bg=CARD, fg=HEAD, font=(FONT_NAME, 17, "bold")).pack(
-            side="left", padx=14, pady=10)
-        sub = tk.Label(top, text="모두 이 PC 안에서만 동작합니다 (외부 AI API 없음)", bg=CARD,
-                       fg=MUTED, font=F_SMALL, anchor="w", justify="left")
-        sub.pack(side="left", fill="x", expand=True, pady=(14, 0), padx=(0, 12))
-
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True, padx=12)
-        self.rows = {}
-        for m in tm.MODELS:
-            box = tk.Frame(body, bg=CARD, highlightbackground=CARD_LINE, highlightthickness=2,
-                           cursor="hand2")
-            box.pack(fill="x", pady=6)
-            head = tk.Frame(box, bg=CARD, cursor="hand2")
-            head.pack(fill="x", padx=12, pady=(12, 2))
-            rb = uw.BigRadio(head, text=f"{m['order']}. {m['name']}", variable=self.choice,
-                             value=m["key"], command=self.pick, bg=CARD, fg=TEXT,
-                             font=(FONT_NAME, 15, "bold"), size=26)
-            rb.pack(side="left")
-            size_lb = tk.Label(head, text=m["size"], bg=CARD, fg=MUTED, font=F_SMALL,
-                               cursor="hand2")
-            size_lb.pack(side="right")
-            desc = tk.Label(box, text=m["desc"], bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                            justify="left", cursor="hand2")
-            desc.pack(fill="x", padx=(52, 16), pady=(2, 2))
-            st = tk.Label(box, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
-                          justify="left", cursor="hand2")
-            st.pack(fill="x", padx=(52, 16), pady=(2, 12))
-            self.rows[m["key"]] = (box, st, rb, desc)
-            for w in (box, head, size_lb, desc, st):
-                w.bind("<Button-1>", lambda _e, k=m["key"]: self.select(k))
-            box.bind("<Configure>", lambda e, d=desc, s2=st: self._wrap(d, s2, e.width))
-
-        foot = tk.Frame(self, bg=BG)
-        foot.pack(fill="x", padx=12, pady=(10, 2))
-        self.b_install = ttk.Button(foot, text="⬇ 모델 설치", command=self.install)
-        self.b_install.pack(side="left")
-        self.pb = ttk.Progressbar(foot, mode="indeterminate", length=180)
-        self.pb.pack(side="left", padx=(10, 0))
-        ttk.Button(foot, text="닫기", command=self.close).pack(side="right")
-
-        self.l_state = tk.Label(self, textvariable=self.state_text, bg=BG, fg=MUTED,
-                                font=F_SMALL, anchor="w", justify="left")
-        self.l_state.pack(fill="x", padx=16, pady=(4, 10))
-        self.bind("<Configure>", lambda e: self._wrap(self.l_state, None, e.width - 20), add="+")
-
-    @staticmethod
-    def _wrap(desc, st, width):
-        wrap = max(240, int(width) - 80)
-        for w in (desc, st):
-            if w is None:
-                continue
-            try:
-                w.configure(wraplength=wrap)
-            except Exception:
-                pass
-
-    def select(self, key):
-        """카드 어디를 눌러도 그 모델이 골라진다"""
-        if not self.alive():
-            return
-        try:
-            self.choice.set(key)
-        except Exception:
-            return
-        self.pick()
-
-    # ------------------------------------------------------------ 상태
-    def refresh(self):
-        if not self.alive():
-            return
-        st = tm.model_status()
-        for key, (box, label, rb, desc) in self.rows.items():
-            ok = bool(st.get(key))
-            if key == "none":
-                self._ui(label.configure, text="✔ 바로 쓸 수 있습니다 (설치 없음)", fg=GO)
-            elif ok:
-                self._ui(label.configure, text="✔ 이 PC에 설치되어 있습니다", fg=GO)
-            else:
-                self._ui(label.configure,
-                         text="○ 아직 설치되지 않았습니다 — [모델 설치]를 누르세요", fg=MUTED)
-        self.pick()
-
-    def pick(self):
-        if not self.alive():
-            return
-        key = self.choice.get()
-        pkgs = tm.model_by_key(key).get("packages") or []
-        cmd = tm.install_command(key)
-        self._ui(self.state_text.set,
-                 ("설치 명령: pip install " + " ".join(pkgs)) if pkgs else "설치할 것이 없습니다.")
-        try:
-            installed = bool(tm.model_status().get(key))
-        except Exception:
-            installed = False
-        self._ui(self.b_install.configure,
-                 state=("disabled" if (not cmd or installed) else "normal"))
-        for k, (box, _st, rb, _d) in self.rows.items():
-            on = (k == key)
-            self._ui(box.configure, highlightbackground=(ACCENT if on else CARD_LINE),
-                     highlightthickness=(2 if on else 1))
-
-    # ------------------------------------------------------------ 설치
-    def install(self):
-        if not self.alive():
-            return
-        key = self.choice.get()
-        m = tm.model_by_key(key)
-        if not tm.install_command(key):
-            self._ui(self.state_text.set, f"{m['name']} — 설치할 것이 없습니다.")
-            return
-        if not messagebox.askyesno("모델 설치",
-                                   f"{m['name']} ({m['size']}) 을(를) 이 PC에 받을까요?\n"
-                                   "인터넷에서 내려받으며, 잠시 걸립니다.", parent=self):
-            return
-        self._ui(self.b_install.configure, state="disabled")
-        self._ui(self.pb.start, 12)
-        self._ui(self.state_text.set, "설치 중… 창을 닫지 말고 기다려 주세요.")
-
-        def work():
-            res = tm.install_model(key, progress=lambda msg: self.app.q.put(f"  {msg}"))
-
-            def fin():
-                # 창을 이미 닫았으면 아무것도 건드리지 않는다 (닫힌 진행 막대 오류 방지)
-                if not self.alive():
-                    try:
-                        self.app.log(f"  ※ {m['name']} 설치 작업이 끝났습니다 (창은 닫힘).")
-                    except Exception:
-                        pass
-                    return
-                self._ui(self.pb.stop)
-                self.refresh()
-                self._ui(self.state_text.set,
-                         "설치 완료 — 이제 고른 모델로 썸네일을 만들 수 있습니다." if res.get("ok")
-                         else "설치하지 못했습니다: " + str(res.get("error") or "")[-300:])
-                try:
-                    self.panel.refresh_model()
-                except Exception:
-                    pass
-            self.app.q.put(("call", fin))
-        threading.Thread(target=work, daemon=True).start()
