@@ -57,6 +57,8 @@ DEFAULT = {
 }
 
 SECTION = "가로영상"
+# 같은 설정.ini 를 여러 번 읽지 않게 — (경로, 크기, 수정시각)이 그대로면 지난 결과를 씁니다
+_LAND_CACHE = {}
 
 
 def _f(v, default=0.0):
@@ -93,9 +95,25 @@ def output_size(S):
 
 
 def load_land_settings(path=None, base=None):
-    """설정.ini [가로영상] → dict. 없는 항목은 기본값(예전 설정.ini 그대로 써도 됨)"""
+    """설정.ini [가로영상] → dict. 없는 항목은 기본값(예전 설정.ini 그대로 써도 됨)
+
+    v1.2.2 — 기본 설정(sm.DEFAULT_INI) 파서를 한 번만 읽고, 설정.ini 도 (크기·수정시각)이
+    그대로면 다시 읽지 않습니다. 칸을 바꿀 때마다 이 함수가 불려도 부담이 없습니다.
+    """
     import configparser
     p = Path(path or sm.설정파일)
+    same_file = p == Path(sm.설정파일)
+    key = None
+    fresh = True
+    try:
+        st = p.stat()
+        key = (str(p), int(st.st_size), int(st.st_mtime_ns))
+        fresh = (time.time() - st.st_mtime) < 2.0     # 방금 쓴 파일은 다시 읽음
+    except OSError:
+        key = None
+    cache = _LAND_CACHE if same_file else None
+    if cache is not None and (not fresh) and key is not None and cache.get("key") == key and cache.get("S"):
+        return dict(cache["S"])
     cp = configparser.ConfigParser(interpolation=None)
     cp.read_string(sm.DEFAULT_INI)
     try:
@@ -142,6 +160,9 @@ def load_land_settings(path=None, base=None):
         S[k] = _b(S.get(k), DEFAULT[k])
     if str(S.get("자막스타일")) not in ("박스", "바", "테두리"):
         S["자막스타일"] = "박스"
+    if cache is not None and key is not None:
+        cache.clear()
+        cache.update({"key": key, "S": dict(S)})
     return S
 
 
@@ -157,6 +178,8 @@ def save_land_settings(values, path=None):
             vals[k] = str(v)
     text = sm._ini_set_section(text, SECTION, vals)
     p.write_text(text, encoding="utf-8")
+    _LAND_CACHE.clear()
+    sm.invalidate_settings_cache()
     return p
 
 

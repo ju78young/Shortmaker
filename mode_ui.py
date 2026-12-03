@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""쇼츠 메이커 v1.2.1 — 새 탭 화면 (가로 16:9 · 썸네일 제작)
+"""쇼츠 메이커 v1.2.2 — 새 탭 화면 (가로 16:9 · 썸네일 제작)
 
 ShortsMaker.pyw 가 이 파일의 두 패널을 불러 씁니다.
-  · LandscapePanel — 16:9 가로 영상 편집 (구간·로고 2개·말자막·유튜브)
+  · LandscapePanel — 16:9 가로 영상 편집 (구간·로고 2개·말자막·유튜브·유튜브 링크 받기)
   · ThumbnailPanel — 썸네일 제작 (장면 뽑기·템플릿 17종·내 템플릿 저장·글자·모델·저장)
   · ModelDialog    — 로컬 모델 선택·설치 (rembg / SDXL-Turbo / 프레임만)
 
 v1.2.1 — 체크·라디오는 모두 ui_widgets 의 큰 단추(BigCheck · BigRadio)를 씁니다.
+v1.2.2 — 16:9 탭 유튜브 링크 받기 · 분할화면 템플릿 안내 · 썸네일 미리보기 백그라운드
+         · AI 배경 그림 단추 · 모델 창 앞으로 올리기
 """
 import json
 import os
@@ -35,6 +37,8 @@ GO, GO_HOVER, PREVIEW_BG = "#17803d", "#0f6a30", "#12161c"
 STYLE_LABELS = {"박스": "박스 (글자 길이에 맞춤)", "바": "바 (화면 폭 전체)", "테두리": "테두리만"}
 PRIVACY_LABELS = {"private": "비공개 (private)", "unlisted": "일부공개 (unlisted)",
                   "public": "공개 (public)"}
+# 모델 키 → 짧은 이름 (화면에 보여 줄 때)
+MODEL_SHORT = {"rembg": "누끼 (rembg)", "sdxl": "AI 배경 (SDXL-Turbo)", "none": "프레임 추출만"}
 
 
 def card(parent, title, hint=None):
@@ -79,6 +83,14 @@ def ask_color(parent, var, title):
         var.set("%02X%02X%02X" % tuple(int(c) for c in rgb))
 
 
+def top_window(widget):
+    """대화상자 부모 창 — 위젯이 아니면 None(검사·특수 상황에서도 안전하게)"""
+    try:
+        return widget.winfo_toplevel()
+    except Exception:
+        return None
+
+
 class LandscapePanel(tk.Frame):
     """16:9 가로 영상 편집 탭"""
     POSITIONS = lm.POSITIONS
@@ -100,6 +112,7 @@ class LandscapePanel(tk.Frame):
 
         video = st.get("video") or app.v_video.get()
         self.v["video"] = sv("video", video)
+        self.v["url"] = sv("url", st.get("url", ""))
         for row in lm.segment_rows(S):
             i = row["no"]
             self.v[f"s{i}_on"] = bv(f"s{i}_on", row["on"])
@@ -150,6 +163,22 @@ class LandscapePanel(tk.Frame):
         self.l_dur.grid(row=1, column=1, sticky="w")
         if v["video"].get():
             self.show_duration()
+        # v1.2.2 — 쇼츠 탭과 똑같이 유튜브 주소로 바로 받아 원본 영상으로 쓴다
+        tk.Label(b, text="유튜브 링크", bg=CARD, fg=TEXT, font=F_BOLD, anchor="w").grid(
+            row=2, column=0, sticky="w", padx=(0, 12), pady=5)
+        uf = tk.Frame(b, bg=CARD)
+        uf.grid(row=2, column=1, sticky="ew", pady=5)
+        ttk.Entry(uf, textvariable=v["url"], font=F_INPUT).pack(side="left", fill="x", expand=True)
+        self.b_ytdl = ttk.Button(uf, text="⬇️ 유튜브 받기", command=self.download_youtube)
+        self.b_ytdl.pack(side="left", padx=(8, 0))
+        self.dl_text = tk.StringVar(value="")
+        self.l_dl = tk.Label(b, textvariable=self.dl_text, bg=CARD, fg=ACCENT, font=F_SMALL,
+                             anchor="w", justify="left", wraplength=430)
+        self.l_dl.grid(row=3, column=1, sticky="ew")
+        tk.Label(b, text="유튜브 주소를 붙여넣고 [⬇️ 유튜브 받기]를 누르면 1080p 이하 mp4 로 받아 "
+                         "위 '원본 영상'에 바로 잡힙니다.",
+                 bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left", wraplength=430).grid(
+            row=4, column=0, columnspan=2, sticky="ew", pady=(2, 0))
 
         b = card(self, "구간 자르기 (한 번에 4개)", "20:10(분:초) · 1:05:10(시:분:초) · 1200(초)")
         self.seg_labels = {}
@@ -292,9 +321,10 @@ class LandscapePanel(tk.Frame):
             pass
 
     def _watch(self):
-        for var in self.v.values():
+        for key, var in self.v.items():
+            if key == "url":          # 주소를 칠 때마다 미리보기를 다시 그리지 않게 (v1.2.2)
+                continue
             var.trace_add("write", lambda *_a: self.app.schedule_preview())
-
     # ------------------------------------------------------------ 값
     def pick_video(self):
         p = filedialog.askopenfilename(title="가로 영상 고르기", filetypes=[
@@ -309,6 +339,44 @@ class LandscapePanel(tk.Frame):
         if p:
             self.v[f"l{i}_path"].set(p)
             self.v[f"l{i}_on"].set(True)
+
+    # ------------------------------------------------------------ 유튜브 링크 받기 (v1.2.2)
+    def download_youtube(self):
+        """[⬇️ 유튜브 받기] — 받은 영상을 이 탭의 '원본 영상'으로 바로 잡습니다"""
+        url = self.v["url"].get().strip()
+        if not url:
+            messagebox.showinfo("16:9 가로 영상", "유튜브 주소를 먼저 붙여넣어 주세요.\n"
+                                            "예) https://youtu.be/abcd1234",
+                                parent=top_window(self))
+            return
+        self.app.begin_youtube(url, target="land")
+
+    def set_download_state(self, text, busy=None, error=False):
+        """받는 중 진행 문구 — 단추를 잠그고 상태 줄에 보여 줌"""
+        try:
+            self.dl_text.set(text)
+            self.status.set(text)
+            self.l_dl.configure(fg=("#c62828" if error else ACCENT))
+        except Exception:
+            pass
+        if busy is not None:
+            try:
+                self.b_ytdl.configure(state=("disabled" if busy else "normal"))
+            except Exception:
+                pass
+
+    def take_downloaded(self, path, title=""):
+        """받은 영상을 원본 영상으로 잡고 미리보기·길이까지 갱신"""
+        self.v["video"].set(str(path))
+        self.dl_text.set(f"✔ 받음 — {Path(path).name}")
+        self.status.set("유튜브 영상 준비 완료 — 구간을 정하고 [16:9 제작 시작]을 누르세요.")
+        self.show_duration()
+        if title:
+            self.seg_hint.set(f"받은 영상: {title[:80]}")
+        try:
+            self.app.log(f"  · 16:9 원본 영상으로 잡음: {Path(path).name}")
+        except Exception:
+            pass
 
     def pick_out(self):
         p = filedialog.askdirectory(title="저장 폴더")
@@ -428,7 +496,7 @@ class LandscapePanel(tk.Frame):
                 self.app.q.put(("call", lambda: self.apply_detected(segs)))
             except Exception as e:
                 self.app.q.put(f"✖ 구간 자동 찾기 실패: {e}")
-                self.app.q.put(("call", lambda: self._detect_failed(e)))
+                self.app.q.put(("call", lambda err=e: self._detect_failed(err)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -655,7 +723,9 @@ class ThumbnailPanel(tk.Frame):
             "cutout": tk.BooleanVar(value=bool(st.get("cutout", False))),
             "format": tk.StringVar(value=st.get("format", "PNG")),
             "custom": tk.StringVar(value=st.get("custom", "")),
+            "aiprompt": tk.StringVar(value=st.get("aiprompt", "")),
         }
+        self.ai_status = tk.StringVar(value="")
         for i in (1, 2):
             self.v[f"l{i}_on"] = tk.BooleanVar(value=bool(st.get(f"l{i}_on", False)))
             self.v[f"l{i}_path"] = tk.StringVar(value=st.get(f"l{i}_path", ""))
@@ -673,6 +743,7 @@ class ThumbnailPanel(tk.Frame):
         if not self.v["fontkey"].get() and fonts:
             self.v["fontkey"].set(next(iter(fonts)))
         self._custom_items = []
+        self._render_busy = False
         self._build()
         self._watch()
         self._restore_custom()
@@ -710,6 +781,10 @@ class ThumbnailPanel(tk.Frame):
         self.l_custom_state = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                                        justify="left", wraplength=440)
         self.l_custom_state.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        # 지금 고른 템플릿에 '어느 칸에 무엇을 적는지' 안내 — v1.2.2
+        self.l_tpl_hint = tk.Label(b, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
+                                   justify="left", wraplength=440)
+        self.l_tpl_hint.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         self._fill_templates()
         self.tpl_holder.bind("<Configure>", lambda _e: self._grid_cells(), add="+")
 
@@ -804,17 +879,35 @@ class ThumbnailPanel(tk.Frame):
         hint(b, 6, "로고는 1280x720 썸네일 위에 얹혀 저장 파일에도 그대로 들어갑니다. "
                    "‘사용’을 켜고 그림을 골라야 보입니다(가로 30%·세로 22% 틀 안에 비율 그대로).")
 
-        b = card(self, "모델", "기본은 누끼(rembg) — 설치 전에도 프레임·템플릿은 바로")
+        b = card(self, "모델", "누끼·AI 배경은 이 PC 안에서만 — 설치 전에도 프레임·템플릿은 바로")
+        self.l_model = tk.Label(b, text="", bg=CARD, fg=HEAD, font=F_BOLD, anchor="w",
+                                justify="left", wraplength=430)
+        self.l_model.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 2))
         row = tk.Frame(b, bg=CARD)
-        row.grid(row=0, column=0, columnspan=3, sticky="ew", pady=2)
-        self.l_model = tk.Label(row, text="", bg=CARD, fg=TEXT, font=F_BODY, anchor="w")
-        self.l_model.pack(side="left")
-        ttk.Button(row, text="모델 선택·설치", command=self.open_models).pack(side="right")
+        row.grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 4))
+        ttk.Button(row, text="🔧 모델 선택·설치 (누끼 · AI 배경)", command=self.open_models).pack(side="left")
+        tk.Label(row, text="← 지금 쓰는 모델을 바꾸는 곳", bg=CARD, fg=MUTED,
+                 font=F_SMALL).pack(side="left", padx=(8, 0))
         uw.BigCheck(b, text="누끼 따기 (인물 배경 지우기 — rembg 설치 필요)", variable=v["cutout"],
-                    bg=CARD, fg=TEXT, font=F_BODY).grid(row=1, column=0, columnspan=3, sticky="w",
+                    bg=CARD, fg=TEXT, font=F_BODY).grid(row=2, column=0, columnspan=3, sticky="w",
                                                        pady=(6, 0))
-        hint(b, 2, "누끼는 [인물 누끼 팝업] 템플릿에서 크게 보입니다. 설치가 안 되어 있으면 사진을 그대로 씁니다.")
+        hint(b, 3, "누끼는 [인물 누끼 팝업] 템플릿에서 크게 보입니다. 설치가 안 되어 있으면 사진을 그대로 씁니다. "
+                   "누끼는 미리보기를 그리는 동안에만(백그라운드에서) 따므로 화면이 멈추지 않습니다.")
         self.refresh_model()
+
+        b = card(self, "AI 배경 그림", "SDXL-Turbo — 글(prompt)로 배경 그림을 만듭니다")
+        label(b, 0, "그림 설명")
+        ttk.Entry(b, textvariable=v["aiprompt"], font=F_INPUT).grid(row=0, column=1, columnspan=2,
+                                                                    sticky="ew", pady=4)
+        row = tk.Frame(b, bg=CARD)
+        row.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(2, 2))
+        self.b_ai = ttk.Button(row, text="🎨 배경 그림 만들기", command=self.make_ai_background)
+        self.b_ai.pack(side="left")
+        tk.Label(row, textvariable=self.ai_status, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                 justify="left", wraplength=300).pack(side="left", padx=(10, 0))
+        hint(b, 2, "만든 그림은 썸네일 사진으로 바로 들어갑니다(영상 위에 놓을 배경으로도 쓸 수 있습니다). "
+                   "처음에는 [모델 선택·설치]에서 2번(SDXL-Turbo, 약 7GB)을 받아야 하고, NVIDIA GPU나 "
+                   "맥(Apple Silicon)에서 빠릅니다. 예) 비 오는 밤 도시 거리, 파란 네온")
 
         b = card(self, "저장", "1280x720 · 유튜브 썸네일 규격")
         row = tk.Frame(b, bg=CARD)
@@ -834,7 +927,6 @@ class ThumbnailPanel(tk.Frame):
             self.sw.configure(bg="#" + (self.v["accent"].get().strip().lstrip("#") or "FF2B2B"))
         except Exception:
             pass
-
     def _swatch2(self, sw, value):
         """빈 값이면 '기본' 표시(희색), 아니면 그 색"""
         try:
@@ -911,6 +1003,8 @@ class ThumbnailPanel(tk.Frame):
             self._tpl_cells[("custom", e["name"])] = cell
             self._custom_list.append(cell)
         self._grid_cells()
+        if hasattr(self, "l_tpl_hint"):
+            self._show_hint()
 
     def _grid_cells(self):
         """칸 폭에 맞춰 템플릿 칸의 열 수를 다시 잡는다 (고해상도·좁은 창 모두)"""
@@ -954,7 +1048,8 @@ class ThumbnailPanel(tk.Frame):
                       pip=bool(s.get("pip", True)))
             self._tpl_imgs[f"custom:{entry['name']}"] = tk.PhotoImage(file=p)
             return self._tpl_imgs[f"custom:{entry['name']}"]
-        except Exception:
+        except Exception as e:
+            self.app.log(f"  ※ 내 템플릿 '{entry.get('name')}' 미리보기를 그리지 못했습니다: {e}")
             return None
 
     def _mark_cells(self):
@@ -973,10 +1068,30 @@ class ThumbnailPanel(tk.Frame):
             self.l_custom_state.configure(text="")
 
     def pick_template(self, tid, cell):
+        prev = self.v["template"].get()
         self.v["custom"].set("")
         self.v["template"].set(tid)
+        self._match_accent(prev, tid)
         self._mark_cells()
+        self._show_hint()
         self.app.schedule_preview()
+
+    def _match_accent(self, prev, new):
+        """템플릿을 고를 때 그 템플릿의 기본 강조색으로 맞춰 줌
+        (직접 고른 색은 두 번 고치지 않게 — 앞 템플릿 기본색과 같을 때만 바꿈)
+        """
+        cur = (self.v["accent"].get() or "").strip().lstrip("#").upper()
+        if cur in ("", "FF2B2B", tm.template_accent(prev)):
+            self.v["accent"].set(tm.template_accent(new))
+
+    def _show_hint(self):
+        """지금 고른 템플릿에 어느 칸에 무엇을 적는지"""
+        tid = self.v["template"].get()
+        tip = tm.template_hint(tid)
+        try:
+            self.l_tpl_hint.configure(text=("💡 " + tip) if tip else "")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 내 템플릿 (v1.2.1)
     def style_settings(self):
@@ -1026,6 +1141,7 @@ class ThumbnailPanel(tk.Frame):
             return
         self._apply_settings(e["settings"])
         self._mark_cells()
+        self._show_hint()
 
     def save_custom(self):
         base = next((t for t in tm.TEMPLATES if t["id"] == self.v["template"].get()), tm.TEMPLATES[0])
@@ -1137,7 +1253,7 @@ class ThumbnailPanel(tk.Frame):
                 self.app.q.put(("call", lambda: self.show_candidates(cands)))
             except Exception as e:
                 self.app.q.put(f"✖ 장면 뽑기 실패: {e}")
-                self.app.q.put(("call", lambda: self.status.set(f"장면을 뽑지 못했습니다: {e}")))
+                self.app.q.put(("call", lambda err=e: self.status.set(f"장면을 뽑지 못했습니다: {err}")))
         threading.Thread(target=work, daemon=True).start()
 
     def show_candidates(self, cands):
@@ -1192,9 +1308,8 @@ class ThumbnailPanel(tk.Frame):
     def refresh_model(self):
         key = tm.read_model_config()
         st = tm.model_status()
-        m = tm.model_by_key(key)
         mark = "설치됨" if st.get(key) else ("설치 안 됨" if key != "none" else "기본")
-        self.l_model.configure(text=f"{m['order']}. {m['name']} — {mark}")
+        self.l_model.configure(text=f"지금 쓰는 모델: {MODEL_SHORT.get(key, key)} — {mark}")
 
     def open_models(self):
         ModelDialog(self, self.app)
@@ -1238,16 +1353,81 @@ class ThumbnailPanel(tk.Frame):
                          title_scale=num(self.v["tsize"].get(), 60, 160, 100),
                          pip=bool(self.v["pip"].get()), logos=self.logo_values())
 
-    def render_preview(self, out, size):
-        tmp = sm.BASE / "썸네일_미리보기.png"
-        self.render_big(tmp)
+    # ------------------------------------------------------------ 미리보기 (v1.2.2 — 백그라운드)
+    def snapshot(self):
+        """미리보기 스레드에 넘길 값 — Tk 변수는 화면 스레드에서만 읽습니다"""
+        img = self.current_image()
+        return {"template": self.v["template"].get(), "image": str(img) if img else "",
+                "cutout": bool(self.v["cutout"].get()),
+                "title": self.v["title"].get(), "subtitle": self.v["subtitle"].get(),
+                "badge": self.v["badge"].get(), "accent": self.v["accent"].get(),
+                "font": self.font_path(),
+                "tcol1": self.v["tcol1"].get().strip(), "tcol2": self.v["tcol2"].get().strip(),
+                "ocol": self.v["ocol"].get().strip(), "owidth": self.v["owidth"].get().strip(),
+                "tsize": self.v["tsize"].get(), "pip": bool(self.v["pip"].get()),
+                "logos": self.logo_values()}
+
+    @staticmethod
+    def render_from(snap, out):
+        """스냅숏만으로 썸네일 한 장 (화면을 건드리지 않음 — 백그라운드 스레드에서 부름)"""
+        img = snap.get("image") or None
+        cut = tm.cutout_subject(img) if (snap.get("cutout") and img) else None
+        w = str(snap.get("owidth") or "").strip()
+        return tm.render(snap.get("template") or tm.DEFAULT_TEMPLATE, img,
+                         title=snap.get("title") or "", subtitle=snap.get("subtitle") or "",
+                         badge=snap.get("badge") or "", accent=snap.get("accent") or "FF2B2B",
+                         font_path=snap.get("font"), cutout=cut, out=out,
+                         title_color=snap.get("tcol1") or "", title_color2=snap.get("tcol2") or "",
+                         stroke_color=snap.get("ocol") or "",
+                         stroke_width=(num(w, 0, 40, 0) if w else None),
+                         title_scale=num(snap.get("tsize"), 60, 160, 100),
+                         pip=bool(snap.get("pip")), logos=snap.get("logos"))
+
+    def render_snapshot(self, snap, out, size):
+        """미리보기 크기로 — 1280x720 으로 그린 뒤 줄여서 글자·여백 비율을 저장 결과와 같게"""
+        full = sm.BASE / "썸네일_미리보기.png"
+        self.render_from(snap, full)
         from PIL import Image
-        with Image.open(tmp) as im:
-            im.convert("RGB").resize((max(1, size[0]), max(1, size[1])), Image.LANCZOS).save(out)
+        with Image.open(full) as im:
+            im.convert("RGB").resize((max(1, int(size[0])), max(1, int(size[1]))), Image.LANCZOS).save(out)
         return out
 
+    def render_preview(self, out, size):
+        return self.render_snapshot(self.snapshot(), out, size)
+
+    def _render_then(self, busy_text, done):
+        """썸네일을 백그라운드에서 그린 뒤 done(임시 그림 경로) 를 화면 스레드에서 부릅니다"""
+        if getattr(self, "_render_busy", False):
+            self.status.set("지금 썸네일을 그리고 있습니다 — 잠시만 기다려 주세요.")
+            return
+        self._render_busy = True
+        self.status.set(busy_text)
+        snap = self.snapshot()
+        tmp = sm.BASE / "썸네일_작업.png"
+
+        def work():
+            try:
+                self.render_from(snap, tmp)
+                self.app.q.put(("call", lambda: self._render_done(done, tmp, None)))
+            except Exception as e:
+                self.app.q.put(("call", lambda err=e: self._render_done(done, None, err)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _render_done(self, done, path, err):
+        self._render_busy = False
+        if err is not None or path is None:
+            self.status.set("썸네일을 그리지 못했습니다 — 진행 기록을 확인하세요.")
+            self.app.log(f"✖ 썸네일 그리기 실패: {err}")
+            messagebox.showerror("썸네일", f"썸네일을 그리지 못했습니다:\n{err}", parent=top_window(self))
+            return
+        try:
+            done(path)
+        except Exception as e:
+            self.status.set("썸네일을 저장하지 못했습니다.")
+            self.app.log(f"✖ 썸네일 저장 실패: {e}")
+            messagebox.showerror("썸네일", f"저장하지 못했습니다:\n{e}", parent=top_window(self))
+
     def save(self):
-        frame = self.render_big(sm.BASE / "썸네일_저장.png")
         ext = ".jpg" if self.v["format"].get().upper() == "JPG" else ".png"
         default = sm.완성 / ("썸네일" + ext)
         p = filedialog.asksaveasfilename(title="썸네일 저장", defaultextension=ext,
@@ -1257,24 +1437,84 @@ class ThumbnailPanel(tk.Frame):
                                                     ("모든 파일", "*.*")])
         if not p:
             return
+        self._render_then("썸네일 저장 중…", lambda src: self._save_to(src, p))
+
+    def _save_to(self, src, p):
+        """그린 그림을 고른 파일로 저장 (누끼 포함 — 화면은 멈추지 않음)"""
         from PIL import Image
-        with Image.open(frame) as im:
-            im.convert("RGB").save(p, quality=92) if p.lower().endswith((".jpg", ".jpeg")) else im.save(p)
+        with Image.open(src) as im:
+            if p.lower().endswith((".jpg", ".jpeg")):
+                im.convert("RGB").save(p, quality=92)
+            else:
+                im.save(p)
         self.status.set(f"저장했습니다: {p}")
         self.app.log(f"  ✔ 썸네일 저장: {p}")
-        messagebox.showinfo("썸네일", f"저장했습니다.\n{p}")
+        messagebox.showinfo("썸네일", f"저장했습니다.\n{p}", parent=top_window(self))
 
     def set_for_upload(self):
         p = sm.BASE / "썸네일.png"
-        self.render_big(p)
-        self.app.thumb_file = str(p)
-        self.app.save_state()
+
+        def done(src):
+            from PIL import Image
+            with Image.open(src) as im:
+                im.convert("RGB").save(p)
+            self.app.thumb_file = str(p)
+            self.app.save_state()
+            try:
+                self.app.land_panel.refresh_thumb()
+            except Exception:
+                pass
+            self.status.set("유튜브 썸네일로 지정했습니다 — 16:9·9:16 업로드 때 함께 올라갑니다.")
+            self.app.log(f"  ✔ 유튜브 썸네일 지정: {p}")
+        self._render_then("유튜브 썸네일로 지정하는 중…", done)
+
+    # ------------------------------------------------------------ AI 배경 그림
+    def make_ai_background(self):
+        """[🎨 배경 그림 만들기] — 글(prompt)로 배경을 만들어 사진으로 바로 씁니다"""
+        prompt = self.v["aiprompt"].get().strip()
+        if not prompt:
+            messagebox.showinfo("AI 배경", "만들고 싶은 그림을 글로 적어 주세요.\n"
+                                        "예) 비 오는 밤 도시 거리, 파란 네온", parent=top_window(self))
+            return
+        st = tm.model_status()
+        if not st.get("sdxl"):
+            if messagebox.askyesno("AI 배경",
+                                   "로컬 이미지 생성 AI(SDXL-Turbo, 약 7GB)가 아직 설치되어 있지 않습니다.\n"
+                                   "지금 [모델 선택·설치] 창을 열까요?", parent=top_window(self)):
+                self.open_models()
+            return
+        out = sm.BASE / "썸네일_AI" / f"배경_{time.strftime('%Y%m%d_%H%M%S')}.png"
         try:
-            self.app.land_panel.refresh_thumb()
+            self.b_ai.configure(state="disabled")
         except Exception:
             pass
-        self.status.set("유튜브 썸네일로 지정했습니다 — 16:9·9:16 업로드 때 함께 올라갑니다.")
-        self.app.log(f"  ✔ 유튜브 썸네일 지정: {p}")
+        self.ai_status.set("배경 그림을 만드는 중… (처음 한 번은 모델을 읽느라 오래 걸립니다)")
+        self.app.log(f"━━ AI 배경 그림 만들기: {prompt}")
+
+        def work():
+            try:
+                p = tm.generate_background(prompt, out)
+                self.app.q.put(("call", lambda: self._ai_done(p, None)))
+            except Exception as e:
+                self.app.q.put(("call", lambda err=e: self._ai_done(None, err)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ai_done(self, path, err):
+        try:
+            self.b_ai.configure(state="normal")
+        except Exception:
+            pass
+        if err or not path:
+            self.ai_status.set("배경 그림을 만들지 못했습니다 — 진행 기록을 확인하세요.")
+            self.app.log(f"✖ AI 배경 그림 실패: {err}")
+            return
+        self.v["kind"].set("image")
+        self.v["source"].set(str(path))
+        self.v["frame"].set("")
+        self.clear_candidates()
+        self.ai_status.set(f"✔ 배경 그림 완성 — {Path(path).name}")
+        self.app.log(f"  ✔ AI 배경 그림: {path}")
+        self.app.schedule_preview(force=True)
 
 
 class ModelDialog(tk.Toplevel):
@@ -1308,8 +1548,18 @@ class ModelDialog(tk.Toplevel):
                           min_h=int(420 * self.ui), pad_w=int(28 * self.ui),
                           pad_h=int(28 * self.ui), max_frac=0.94)
             self.minsize(int(560 * self.ui), int(360 * self.ui))
-        except Exception:
+        except Exception as e:
+            self.app.log(f"  ※ 모델 창 크기를 맞추지 못했습니다: {e}")
             self.geometry(f"{int(780 * self.ui)}x{int(560 * self.ui)}")
+        # v1.2.2 — 창이 본 창 뒤로 숨어 '안 열린 것처럼' 보이지 않게 앞으로 올린다
+        try:
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(600, lambda: self._ui(self.attributes, "-topmost", False))
+            self.focus_force()
+        except Exception as e:
+            self.app.log(f"  ※ 모델 창을 앞으로 올리지 못했습니다: {e}")
 
     # ------------------------------------------------------------ 살아 있는지
     def alive(self):
@@ -1373,11 +1623,13 @@ class ModelDialog(tk.Toplevel):
     def build(self):
         top = tk.Frame(self, bg=CARD, highlightbackground=LINE, highlightthickness=1)
         top.pack(fill="x", padx=12, pady=(12, 8))
-        tk.Label(top, text="썸네일 모델", bg=CARD, fg=HEAD, font=(FONT_NAME, 17, "bold")).pack(
+        tk.Label(top, text="썸네일 모델 선택", bg=CARD, fg=HEAD, font=(FONT_NAME, 17, "bold")).pack(
             side="left", padx=14, pady=10)
-        sub = tk.Label(top, text="모두 이 PC 안에서만 동작합니다 (외부 AI API 없음)", bg=CARD,
-                       fg=MUTED, font=F_SMALL, anchor="w", justify="left")
-        sub.pack(side="left", fill="x", expand=True, pady=(14, 0), padx=(0, 12))
+        sub = tk.Label(top, text="썸네일에서 쓸 모델을 여기서 고릅니다 (클릭하면 바로 선택). "
+                                "모두 이 PC 안에서만 동작합니다 — 외부 AI API 없음",
+                       bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left",
+                       wraplength=int(430 * self.ui))
+        sub.pack(side="left", fill="x", expand=True, pady=(14, 10), padx=(0, 12))
 
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=12)
@@ -1462,8 +1714,10 @@ class ModelDialog(tk.Toplevel):
         key = self.choice.get()
         pkgs = tm.model_by_key(key).get("packages") or []
         cmd = tm.install_command(key)
+        hint = MODEL_SHORT.get(key, key)
         self._ui(self.state_text.set,
-                 ("설치 명령: pip install " + " ".join(pkgs)) if pkgs else "설치할 것이 없습니다.")
+                 (f"지금 고른 모델: {hint} · 설치 명령: pip install " + " ".join(pkgs))
+                 if pkgs else f"지금 고른 모델: {hint} · 설치할 것이 없습니다.")
         try:
             installed = bool(tm.model_status().get(key))
         except Exception:

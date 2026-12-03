@@ -456,27 +456,73 @@ def _px(v):
         return 0.0
 
 
-def load_settings():
+# ---------------------------------------------------------------- 설정 읽기 (v1.2.2)
+# 화면에서 글자를 한 자 칠 때마다 load_settings() 가 불렸습니다. 그런데 그 안에서 숫자 칸
+# 26개마다 기본 설정(DEFAULT_INI)을 새로 파싱해 호출 시간의 90% 이상을 낭비했습니다.
+# 기본 설정 파서는 한 번만 만들고, 설정.ini 도 (크기·수정시각)이 그대로면 다시 읽지 않습니다.
+_DEFAULT_CP = None
+_SETTINGS_CACHE = {"key": None, "cp": None}
+
+
+def default_cp():
+    """기본 설정(DEFAULT_INI) 파서 — 한 번만 만들어 함께 씁니다"""
+    global _DEFAULT_CP
+    if _DEFAULT_CP is None:
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read_string(DEFAULT_INI)
+        _DEFAULT_CP = cp
+    return _DEFAULT_CP
+
+
+def invalidate_settings_cache():
+    """설정.ini 를 새로 썼을 때 — 다음 load_settings() 가 파일을 다시 읽게 합니다"""
+    _SETTINGS_CACHE["key"] = None
+    _SETTINGS_CACHE["cp"] = None
+
+
+def _settings_cp():
+    """설정.ini 파서 — 파일이 그대로면 지난번 것을 그대로 돌려줍니다"""
     if not 설정파일.exists():
-        설정파일.write_text(DEFAULT_INI, encoding="utf-8")
+        try:
+            설정파일.write_text(DEFAULT_INI, encoding="utf-8")
+        except Exception as e:
+            log(f"설정.ini 를 만들지 못했습니다 — 기본값을 씁니다: {e}")
+        invalidate_settings_cache()
+    key = None
+    fresh = True
+    try:
+        st = 설정파일.stat()
+        key = (str(설정파일), int(st.st_size), int(st.st_mtime_ns))
+        # 방금(2초 안에) 바뀐 파일은 다시 읽습니다 — 파일 시각의 단위가 거칠어
+        # 같은 크기로 다시 쓴 경우 바뀐 것을 놓칠 수 있기 때문입니다.
+        fresh = (time.time() - st.st_mtime) < 2.0
+    except OSError as e:
+        log(f"설정.ini 정보를 읽지 못했습니다 — 기본값을 씁니다: {e}")
+    cache = _SETTINGS_CACHE
+    if (not fresh) and key is not None and cache["key"] == key and cache["cp"] is not None:
+        return cache["cp"]
     cp = configparser.ConfigParser(interpolation=None)
     cp.read_string(DEFAULT_INI)
     try:
         cp.read(설정파일, encoding="utf-8-sig")
     except Exception as e:
         log(f"설정.ini 읽기 오류 — 기본값을 사용합니다: {e}")
+    cache["key"], cache["cp"] = key, cp
+    return cp
+
+
+def load_settings():
+    cp = _settings_cp()
 
     def s(sec, key):
         return cp.get(sec, key, fallback="").strip().strip('"')
 
     def n(sec, key, typ=int):
-        default = configparser.ConfigParser(interpolation=None)
-        default.read_string(DEFAULT_INI)
         try:
             return typ(s(sec, key))
         except ValueError:
             log(f"설정.ini [{sec}] {key} 값이 숫자가 아닙니다 — 기본값 사용")
-            return typ(default.get(sec, key))
+            return typ(default_cp().get(sec, key))
 
     def yes(sec, key):
         return s(sec, key).lower() in ("예", "네", "yes", "y", "true", "1", "on", "켜기")
@@ -1502,16 +1548,31 @@ def parse_commands(text, default_len):
     return jobs
 
 
+_dur_cache = {}
+
+
 def video_duration(ffprobe, video):
+    """영상 길이(초) — 같은 파일이면 ffprobe 를 다시 띄우지 않습니다"""
+    if not video:
+        return None
+    key = _file_key(video)
+    if key is not None and key in _dur_cache:
+        return _dur_cache[key]
     try:
         out = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "default=nw=1:nk=1", str(video)],
             capture_output=True, text=True, check=True, creationflags=NOWIN,
         ).stdout.strip()
-        return float(out)
-    except Exception:
+        dur = float(out)
+    except Exception as e:
+        log(f"  ※ 영상 길이를 읽지 못했습니다 ({Path(str(video)).name}): {e}")
         return None
+    if key is not None:
+        if len(_dur_cache) > 64:
+            _dur_cache.clear()
+        _dur_cache[key] = dur
+    return dur
 
 
 # ---------------------------------------------------------------- 배경
@@ -1617,10 +1678,35 @@ def font_name_for(file_key, name_key, S, fallback="Malgun Gothic"):
     return (font_family_name(f) if f and f.exists() else None) or fallback
 
 
+# 파일 정보(경로·크기·수정시각)가 그대로면 다시 재지 않습니다 — 미리보기 한 장마다
+# ffprobe/ffmpeg 를 여러 번 띄우던 것을 줄입니다 (로고 그림은 Pillow 로 바로 읽음).
+_probe_cache = {}
+_size_cache = {}
+IMAGE_SIZE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".ico"}
+
+
+def _file_key(path):
+    """캐시 열쇠 — (경로, 크기, 수정시각). 읽을 수 없으면 None"""
+    try:
+        st = os.stat(path)
+        return (str(path), int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        return None
+
+
 def probe_size(ffprobe, path):
-    """영상/이미지의 (가로, 세로). 실패하면 None"""
+    """영상/이미지의 (가로, 세로). 실패하면 None
+
+    같은 파일이면 ffprobe 를 다시 띄우지 않고 지난 값을 씁니다.
+    그림 파일은 ffprobe 없이 Pillow 로 바로 읽습니다(훨씬 빠름).
+    """
     if not path:
         return None
+    if str(path).lower().endswith(tuple(IMAGE_SIZE_EXT)):
+        return pil_size(path)
+    key = _file_key(path)
+    if key is not None and key in _probe_cache:
+        return _probe_cache[key]
     try:
         out = subprocess.run(
             [ffprobe, "-v", "error", "-select_streams", "v:0",
@@ -1628,19 +1714,36 @@ def probe_size(ffprobe, path):
             capture_output=True, text=True, check=True, creationflags=NOWIN,
         ).stdout.strip().splitlines()[0]
         w, h = out.split("x")[:2]
-        return int(w), int(h)
-    except Exception:
+        size = int(w), int(h)
+    except Exception as e:
+        log(f"  ※ ffprobe 로 크기를 읽지 못해 Pillow 로 확인합니다 ({Path(str(path)).name}): {e}")
         return pil_size(path)
+    if key is not None:
+        if len(_probe_cache) > 64:
+            _probe_cache.clear()
+        _probe_cache[key] = size
+    return size
 
 
 def pil_size(path):
-    """Pillow 로 이미지 크기 읽기 (ffprobe 가 없을 때)"""
+    """Pillow 로 이미지 크기 읽기 (ffprobe 없이, 캐시 사용)"""
+    if not path:
+        return None
+    key = _file_key(path)
+    if key is not None and key in _size_cache:
+        return _size_cache[key]
     try:
         from PIL import Image
         with Image.open(path) as im:
-            return im.size
-    except Exception:
+            size = im.size
+    except Exception as e:
+        log(f"  ※ 그림 크기를 읽지 못했습니다 ({Path(str(path)).name}): {e}")
         return None
+    if key is not None:
+        if len(_size_cache) > 64:
+            _size_cache.clear()
+        _size_cache[key] = size
+    return size
 
 
 def _crop_height(vh, S):

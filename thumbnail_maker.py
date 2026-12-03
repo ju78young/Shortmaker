@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""로컬 자동 썸네일 만들기 — 쇼츠 메이커 v1.2.1
+"""로컬 자동 썸네일 만들기 — 쇼츠 메이커 v1.2.2
 
 외부 AI API 없이, 이 PC 안에서만 썸네일을 만듭니다.
   · 영상에서 흐릿하지 않은 장면(프레임)을 골라 뽑기 (ffmpeg + Pillow 선명도 점수)
@@ -14,39 +14,109 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import shorts_maker as sm
 
+# 누끼(rembg) — 모델 세션 한 번만, 같은 사진은 지난 결과를 그대로 (v1.2.2)
+_rembg_session_obj = None
+_cut_cache = {}
+_cut_lock = threading.Lock()
+
 SIZE = (1280, 720)          # 유튜브 썸네일 권장 16:9
 
 # ---------------------------------------------------------------- 템플릿
+# accent — 템플릿을 처음 고를 때 같이 맞춰지는 '그 템플릿의 기본 강조색'
 TEMPLATES = [
-    {"id": "news_breaking", "name": "뉴스 속보형", "desc": "빨간 속보 띠 + 아래 검은 띠에 흰 제목"},
-    {"id": "split_diag", "name": "좌우 분할형", "desc": "대각선으로 사진과 색면을 나눔"},
-    {"id": "dark_gradient", "name": "다크 그라데이션", "desc": "아래로 어두워지며 노란 제목"},
-    {"id": "neon_yellow", "name": "형광 노랑 강조", "desc": "검정 바탕 + 큰 노란 글씨"},
-    {"id": "clean_white", "name": "화이트 클린", "desc": "흰 바탕 + 사진 액자 + 검정 글씨"},
-    {"id": "neon_glow", "name": "네온 글로우", "desc": "남색 바탕 + 빛 번지는 제목"},
-    {"id": "cutout_pop", "name": "인물 누끼 팝업", "desc": "배경을 지운 인물을 흰 테두리로"},
-    {"id": "two_split", "name": "2분할 비교", "desc": "좌우를 나눠 VS 배지"},
-    {"id": "timestamp", "name": "방송 타임스탬프", "desc": "아래 흰 자막 띠 + LIVE 시각"},
-    {"id": "vlog_soft", "name": "감성 브이로그", "desc": "크림색 카드 + 부드러운 글씨"},
-    {"id": "warning_stripes", "name": "경고 스트라이프", "desc": "노랑·검정 위험 줄무늬"},
-    {"id": "badge_question", "name": "배지 + 질문형", "desc": "큰 물음표 배지 + 질문 제목"},
-    {"id": "big_number", "name": "큰 숫자형", "desc": "숫자를 크게 — 순위·개수 강조"},
-    {"id": "minimal_center", "name": "미니멀 가운데", "desc": "사진 위 가운데 제목 + 얇은 테두리"},
+    {"id": "news_breaking", "name": "뉴스 속보형", "desc": "빨간 속보 띠 + 아래 검은 띠에 흰 제목",
+     "accent": "FF2B2B"},
+    {"id": "split_diag", "name": "분할화면 (대각선)", "desc": "대각선으로 사진과 색면을 나눔 — 왼쪽 제목",
+     "accent": "FF2B2B"},
+    {"id": "dark_gradient", "name": "다크 그라데이션", "desc": "아래로 어두워지며 노란 제목",
+     "accent": "FFD400"},
+    {"id": "neon_yellow", "name": "형광 노랑 강조", "desc": "검정 바탕 + 큰 노란 글씨",
+     "accent": "FFD400"},
+    {"id": "clean_white", "name": "화이트 클린", "desc": "흰 바탕 + 사진 액자 + 검정 글씨",
+     "accent": "FF2B2B"},
+    {"id": "neon_glow", "name": "네온 글로우", "desc": "남색 바탕 + 빛 번지는 제목",
+     "accent": "00D1FF"},
+    {"id": "cutout_pop", "name": "인물 누끼 팝업", "desc": "배경을 지운 인물을 흰 테두리로",
+     "accent": "FFD400"},
+    {"id": "two_split", "name": "분할화면 (2분할 VS)", "desc": "왼쪽 제목 · 오른쪽 부제 + 가운데 VS",
+     "accent": "FF2B2B"},
+    {"id": "timestamp", "name": "방송 타임스탬프", "desc": "아래 흰 자막 띠 + LIVE 시각",
+     "accent": "FF2B2B"},
+    {"id": "vlog_soft", "name": "감성 브이로그", "desc": "크림색 카드 + 부드러운 글씨",
+     "accent": "FF9660"},
+    {"id": "warning_stripes", "name": "경고 스트라이프", "desc": "노랑·검정 위험 줄무늬",
+     "accent": "FFCD00"},
+    {"id": "badge_question", "name": "배지 + 질문형", "desc": "큰 물음표 배지 + 질문 제목",
+     "accent": "7C4DFF"},
+    {"id": "big_number", "name": "큰 숫자형", "desc": "숫자를 크게 — 순위·개수 강조",
+     "accent": "FF2B2B"},
+    {"id": "minimal_center", "name": "미니멀 가운데", "desc": "사진 위 가운데 제목 + 얇은 테두리",
+     "accent": "FFFFFF"},
     {"id": "news_mint_2line", "name": "뉴스 2줄 민트형",
-     "desc": "왼쪽 위 남색 배지 + 아래 큰 제목 (1줄 흰색 · 2줄 민트)"},
+     "desc": "왼쪽 위 남색 배지 + 아래 큰 제목 (1줄 흰색 · 2줄 민트)",
+     "accent": "00F0FF"},
     {"id": "hot_issue_pip", "name": "핫이슈 PIP형",
-     "desc": "노란 핫이슈 배지 + 오른쪽 위 화면 상자 + 아래 2줄 제목(2줄 노랑)"},
+     "desc": "노란 핫이슈 배지 + 오른쪽 위 화면 상자 + 아래 2줄 제목(2줄 노랑)",
+     "accent": "FFE400"},
     {"id": "radio_bubble", "name": "라디오 말풍선형",
-     "desc": "떠 있는 말풍선 태그 + 살짝 기운 큰 제목"},
+     "desc": "떠 있는 말풍선 태그 + 살짝 기운 큰 제목",
+     "accent": "7C4DFF"},
 ]
+# 템플릿마다 '어느 칸에 무엇을 적어야 하는지' — 화면에 그대로 보여 줍니다
+#  (분할 템플릿에서 제목만 적었는데 같은 글이 두 번 나오던 문제를 없앤 뒤의 안내)
+TEMPLATE_HINTS = {
+    "news_breaking": "배지 = 왼쪽 위 띠 · 제목 = 아래 큰 글씨 · 부제 = 맨 아래 한 줄",
+    "split_diag": "제목 = 왼쪽 색면 · 부제 = 아래쪽 작은 글씨 · 배지 = 왼쪽 위",
+    "two_split": "제목 = 왼쪽 · 부제 = 오른쪽. 부제를 비우면 오른쪽은 사진만 보입니다(같은 글 두 번 없음)",
+    "dark_gradient": "제목 = 아래 노란 큰 글씨 · 부제 = 그 아래 작은 글씨",
+    "neon_yellow": "제목 = 왼쪽 큰 노란 글씨 · 부제 = 아래쪽",
+    "clean_white": "제목 = 왼쪽 검정 글씨 · 부제 = 아래 · 사진은 오른쪽",
+    "neon_glow": "제목 = 가운데 · 부제 = 맨 아래 한 줄(강조색)",
+    "cutout_pop": "제목 = 왼쪽 · 부제 = 아래. [누끼 따기]를 켜면 인물이 오른쪽에 붙습니다",
+    "timestamp": "제목 = 아래 흰 띠 안 · 배지 = 왼쪽 작은 글씨",
+    "vlog_soft": "제목 = 아래 카드 안(1줄) · 부제 = 카드 맨 아래",
+    "warning_stripes": "제목 = 가운데 큰 글씨 · 배지 = 노란 상자",
+    "badge_question": "제목 = 오른쪽 큰 글씨 · 부제 = 아래 한 줄",
+    "big_number": "배지에 1~999 숫자를 넣으면 크게 그려집니다 · 제목 = 왼쪽",
+    "minimal_center": "제목 = 사진 가운데 · 부제 = 그 아래",
+    "news_mint_2line": "배지 = 왼쪽 위 남색 상자 · 제목 2줄(2줄은 민트색) · 부제 = 배지 아래",
+    "hot_issue_pip": "배지 = 노란 띠 · 제목 2줄(2줄은 노랑) · 부제 = 왼쪽 위 작게",
+    "radio_bubble": "배지·부제를 쉼표로 나누면 말풍선 태그가 됩니다(최대 3개) · 제목 = 아래",
+}
+
 TEMPLATE_IDS = [t["id"] for t in TEMPLATES]
 DEFAULT_TEMPLATE = TEMPLATE_IDS[0]
 ACCENTS = ["FF2B2B", "FFD400", "00D1FF", "7C4DFF", "19C37D", "FF6B00", "FFFFFF"]
+
+
+def template_by_id(tid):
+    return next((t for t in TEMPLATES if t["id"] == tid), TEMPLATES[0])
+
+
+def template_accent(tid):
+    """그 템플릿의 기본 강조색 — 템플릿을 고를 때 이 색이 함께 잡힙니다"""
+    return str(template_by_id(tid).get("accent") or "FF2B2B").lstrip("#").upper()
+
+
+def template_hint(tid):
+    return TEMPLATE_HINTS.get(str(tid), "")
+
+
+def split_screen_texts(title="", subtitle="", badge=""):
+    """분할 템플릿의 왼쪽·오른쪽 글 — 적은 칸만 씁니다.
+
+    예전에는 부제가 비어 있으면 오른쪽에 제목을 또 그려, 글자를 하나만 적어도
+    두 개가 나왔습니다. 이제는 비어 있으면 그쪽에 글을 그리지 않습니다.
+    """
+    left = str(title or "").strip()
+    right = str(subtitle or "").strip()
+    return left, right
 
 # ---------------------------------------------------------------- 내 썸네일 템플릿 (v1.2.1)
 # 지금 화면의 템플릿·글꼴·크기·색·배지·누끼 같은 '모양 설정'을 이름 붙여 저장해 두고,
@@ -359,17 +429,40 @@ def _wrap(draw, text, font, max_w):
     return lines
 
 
+def _too_wide(draw, lines, font, max_w):
+    return any(draw.textlength(line, font=font) > max_w * 1.02 for line in lines)
+
+
+def _ellipsize(draw, text, font, max_w):
+    """폭을 넘으면 끝을 … 로 줄임 (글자가 화면 밖으로 잘려 나가는 일 없이)"""
+    text = str(text or "")
+    if draw.textlength(text, font=font) <= max_w:
+        return text
+    t = text
+    while t and draw.textlength(t + "…", font=font) > max_w:
+        t = t[:-1]
+    return (t.rstrip() + "…") if t.strip() else "…"
+
+
 def _fit(draw, text, path, max_w, size, max_lines=2, min_size=22):
-    """(font, lines, size) — 폭·줄 수에 맞게 글자 크기를 줄여 가며"""
-    size = int(size)
+    """(font, lines, size) — 폭·줄 수에 맞게 글자 크기를 줄여 가며
+
+    v1.2.2 — 글자가 너무 길면 줄 수·폭을 넘기 전에 … 로 줄입니다(조용히 잘려 나가지 않게).
+    """
+    size = max(int(min_size), int(size))
     while size > min_size:
         f = _font(path, size)
         lines = _wrap(draw, text, f, max_w)
-        if len(lines) <= max_lines:
+        if len(lines) <= max_lines and not _too_wide(draw, lines, f, max_w):
             return f, lines, size
         size = int(size * 0.9)
     f = _font(path, min_size)
-    return f, _wrap(draw, text, f, max_w)[:max_lines], min_size
+    lines = _wrap(draw, text, f, max_w)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = _ellipsize(draw, lines[-1] + " …", f, max_w)
+    lines = [_ellipsize(draw, line, f, max_w) for line in lines]
+    return f, lines, min_size
 
 
 def _num(v, default=0.0):
@@ -436,7 +529,17 @@ def _measure(draw, text, path, max_w, size, max_lines=2):
 
 
 def _cover(im, W, H):
-    return sm.cover_resize(im.convert("RGB"), W, H)
+    """비율을 지키며 WxH 를 꽉 채워 자름 (깨진 그림·너무 작은 그림도 안전하게)"""
+    from PIL import Image
+    W, H = max(1, int(W)), max(1, int(H))
+    try:
+        return sm.cover_resize(im.convert("RGB"), W, H)
+    except Exception as e:
+        sm.log(f"  ※ 그림을 {W}x{H} 로 맞추지 못했습니다 — 단순 축소로 대신합니다: {e}")
+        try:
+            return im.convert("RGB").resize((W, H), Image.LANCZOS)
+        except Exception:
+            return Image.new("RGB", (W, H), (28, 30, 38))
 
 
 def _gradient(size, top, bottom):
@@ -477,7 +580,7 @@ def _diag_stripes(canvas, height, color_a, color_b, step=48):
 
 
 def _photo(image, cutout=None, tie="right"):
-    """사진(또는 누끼) — 없으면 색 그라데이션 바탕"""
+    """사진(또는 누끼) — 없거나 열 수 없으면 None(템플릿이 색 바탕으로 대신 그림)"""
     from PIL import Image
     if cutout is not None:
         return cutout.convert("RGBA")
@@ -485,23 +588,62 @@ def _photo(image, cutout=None, tie="right"):
         return None
     if isinstance(image, Image.Image):
         return image.convert("RGB")
-    with Image.open(image) as im:
-        return im.convert("RGB")
+    p = Path(str(image))
+    if not p.is_file():
+        return None
+    try:
+        with Image.open(p) as im:
+            return im.convert("RGB")
+    except Exception as e:
+        sm.log(f"  ※ 사진을 열지 못했습니다({p.name}): {e}")
+        return None
 
 
 def cutout_subject(image, base=None):
-    """rembg 로 인물·사물 배경 지우기. 모델이 없으면 None"""
+    """rembg 로 인물·사물 배경 지우기. 모델이 없으면 None
+
+    v1.2.2 — 모델(세션)을 한 번만 만들어 계속 쓰고, 같은 사진은 지난 결과를 그대로 씁니다.
+    (예전에는 부를 때마다 모델을 새로 불러와 수 초씩 걸렸습니다)
+    """
     if not _importable("rembg"):
         return None
+    from PIL import Image
+    key = None
+    if not isinstance(image, Image.Image):
+        try:
+            st = os.stat(str(image))
+            key = (str(image), int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            key = None
+        if key is not None:
+            with _cut_lock:
+                hit = _cut_cache.get(key)
+            if hit is not None:
+                return hit
     try:
         from rembg import remove
-        from PIL import Image
         im = image if isinstance(image, Image.Image) else Image.open(image)
-        out = remove(im.convert("RGBA"))
-        return out if isinstance(out, Image.Image) else None
+        out = remove(im.convert("RGBA"), session=_rembg_session())
+        out = out if isinstance(out, Image.Image) else None
     except Exception as e:
         sm.log(f"  누끼를 따지 못했습니다: {e}")
         return None
+    if key is not None and out is not None:
+        with _cut_lock:
+            if len(_cut_cache) > 8:
+                _cut_cache.clear()
+            _cut_cache[key] = out
+    return out
+
+
+def _rembg_session():
+    """rembg 모델 세션 — 처음 한 번만 만듭니다 (재사용하면 호출마다 모델을 다시 안 읽음)"""
+    global _rembg_session_obj
+    with _cut_lock:
+        if _rembg_session_obj is None:
+            from rembg import new_session
+            _rembg_session_obj = new_session()
+        return _rembg_session_obj
 
 
 def _cutout_white_edge(cut, width=8):
@@ -540,6 +682,7 @@ def _t_news(canvas, ctx):
 
 
 def _t_split(canvas, ctx):
+    """분할화면 (대각선) — 오른쪽 사진 · 왼쪽 색면에 제목. 적은 칸에만 글을 그림"""
     from PIL import Image, ImageDraw
     w, h = canvas.size
     acc = _hex(ctx["accent"], (255, 43, 43))
@@ -551,12 +694,14 @@ def _t_split(canvas, ctx):
         canvas.paste(photo, (0, 0), mask)
     d = ImageDraw.Draw(canvas)
     d.polygon([(int(w * 0.34), 0), (int(w * 0.36), 0), (int(w * 0.22), h), (int(w * 0.20), h)], fill=acc)
-    d.text((64, 50), (ctx["badge"] or "NEWS"), font=_font(ctx["font"], 42), fill=(255, 255, 255))
+    if str(ctx["badge"] or "").strip():
+        d.text((64, 50), ctx["badge"].strip(), font=_font(ctx["font"], 42), fill=(255, 255, 255))
     _title(d, ctx, (64, 190), int(w * 0.30), 96, (255, 255, 255),
                 stroke=5, max_lines=3)
     if ctx["subtitle"]:
+        # 부제는 대각선 아래쪽 빈 자리에만 — 제목과 같은 글을 다시 그리지 않는다
         _text_block(d, ctx["subtitle"], ctx["font"], (64, h - 120), int(w * 0.5), 38,
-                    (255, 255, 255), max_lines=2)
+                    (255, 255, 255), max_lines=2, stroke=4)
 
 
 def _t_dark(canvas, ctx):
@@ -673,29 +818,60 @@ def _t_cutout(canvas, ctx):
 
 
 def _t_two_split(canvas, ctx):
-    from PIL import Image, ImageDraw, ImageFilter
+    """분할화면 (2분할 VS) — 왼쪽 제목 · 오른쪽 부제
+
+    예전에는 부제가 비어 있으면 오른쪽에 제목을 또 그려서, 글자를 하나만 적어도
+    두 개처럼 보였습니다. 이제는 적은 칸에만 글을 그리고, 비어 있으면 사진만 보입니다.
+    """
+    from PIL import Image, ImageDraw
     w, h = canvas.size
     half = w // 2
+    acc = _hex(ctx["accent"], (255, 43, 43))
     if ctx["photo"]:
         photo = _cover(ctx["photo"], w, h)
         left = photo.crop((0, 0, half, h)).convert("L").convert("RGB")
-        tint = Image.new("RGB", (half, h), _hex(ctx["accent"], (255, 43, 43)))
+        tint = Image.new("RGB", (half, h), acc)
         left = Image.blend(left, tint, 0.45)
         canvas.paste(left, (0, 0))
         canvas.paste(photo.crop((half, 0, w, h)), (half, 0))
     else:
-        canvas.paste(_gradient((w, h), (120, 20, 30), (20, 24, 40)), (0, 0))
+        canvas.paste(_gradient((half, h), (120, 20, 30), (40, 20, 30)), (0, 0))
+        canvas.paste(_gradient((w - half, h), (70, 76, 92), (20, 24, 40)), (half, 0))
     d = ImageDraw.Draw(canvas)
+    left_text, right_text = split_screen_texts(ctx["title"], ctx["subtitle"], ctx["badge"])
+    # 아래쪽 띠 — 글자가 사진에 묻히지 않게. 글을 적은 쪽에만 깔아
+    # 오른쪽에 적은 글이 없을 때 오른쪽 그림이 달라지지 않게 한다.
+    bar_h = int(h * 0.30)
+    if left_text or right_text:
+        band = Image.new("RGB", (w, bar_h), (0, 0, 0))
+        mask = Image.new("L", (1, bar_h))
+        for y in range(bar_h):
+            mask.putpixel((0, y), int(200 * (y / max(1, bar_h - 1))))
+        mask = mask.resize((w, bar_h))
+        if left_text:
+            canvas.paste(band.crop((0, 0, half, bar_h)), (0, h - bar_h), mask.crop((0, 0, half, bar_h)))
+        if right_text:
+            canvas.paste(band.crop((half, 0, w, bar_h)), (half, h - bar_h),
+                         mask.crop((half, 0, w, bar_h)))
+    d = ImageDraw.Draw(canvas)
+    if left_text:
+        d.rectangle([40, h - bar_h + 16, 50, h - 30], fill=acc)
+        _title(d, ctx, (66, h - bar_h + 6), half - 106, 84, (255, 255, 255),
+               stroke=6, max_lines=2)
+    if right_text:
+        _text_block(d, right_text, ctx["font"], (half + 40, h - bar_h + 10), half - 80, 70,
+                    (255, 255, 255), max_lines=2, stroke=6)
+    elif str(ctx["badge"] or "").strip():
+        # 오른쪽에 적은 글이 없으면 배지만 살짝 (제목을 베껴 그리지 않는다)
+        bf = _font(ctx["font"], 34)
+        bw = d.textlength(ctx["badge"].strip(), font=bf)
+        d.rectangle([half + 40, 40, half + 40 + bw + 36, 40 + 58], fill=acc)
+        d.text((half + 58, 69), ctx["badge"].strip(), font=bf, fill=(20, 20, 24), anchor="lm")
+    # 가운데 흰 줄 + VS 배지
     d.rectangle([half - 3, 0, half + 3, h], fill=(255, 255, 255))
     r = 76
     d.ellipse([half - r, h // 2 - r, half + r, h // 2 + r], fill=(255, 255, 255), outline=(0, 0, 0), width=4)
-    d.text((half, h // 2 - 6), "VS", font=_font(ctx["font"], 62), fill=(220, 20, 30), anchor="mm")
-    _title(d, ctx, (40, 50), half - 100, 92, (255, 255, 255),
-                stroke=6, max_lines=2)
-    right_text = ctx["subtitle"] or ctx["title"]
-    if right_text:
-        _text_block(d, right_text, ctx["font"], (half + 46, 48), half - 80, 76, (255, 255, 255),
-                    stroke=6, max_lines=2)
+    d.text((half, h // 2 - 6), "VS", font=_font(ctx["font"], 62), fill=acc, anchor="mm")
 
 
 def _t_timestamp(canvas, ctx):
@@ -842,7 +1018,8 @@ def _t_news_mint(canvas, ctx):
     else:
         canvas.paste(_gradient((w, h), (22, 44, 120), (6, 10, 30)), (0, 0))
     d = ImageDraw.Draw(canvas)
-    mint = _hex(ctx["accent"], (0, 240, 255)) if ctx.get("accent_use") else (0, 240, 255)
+    acc = _hex(ctx["accent"], (0, 240, 255))
+    mint = acc if acc != (255, 43, 43) else (0, 240, 255)   # 기본 강조색(빨강)이면 민트 그대로
     # 왼쪽 위 남색 배지 상자 — 방송사 로고 자리
     bx, by, bw2, bh2 = 40, 34, 230, 148
     d.rectangle([bx, by, bx + bw2, by + bh2], fill=(10, 32, 92))
@@ -873,7 +1050,7 @@ def _t_hot_pip(canvas, ctx):
     else:
         canvas.paste(_gradient((w, h), (70, 40, 12), (8, 10, 16)), (0, 0))
     d = ImageDraw.Draw(canvas)
-    yellow = (255, 230, 0)
+    yellow = _hex(ctx["accent"], (255, 230, 0))
     # 오른쪽 위 화면 상자(PIP) — 같은 장면을 한 번 더 크게 넣어 '화면 속 화면' 모양으로
     if ctx.get("pip", True):
         pw, ph = int(w * 0.26), int(h * 0.38)
@@ -1039,7 +1216,8 @@ def paste_logos(canvas, logos, canvas_size=None):
                 if (left, top, right, bottom) != (x, y, x + small.width, y + small.height):
                     small = small.crop((left - x, top - y, right - x, bottom - y))
                 base.alpha_composite(small, (left, top))
-        except Exception:
+        except Exception as e:
+            sm.log(f"  ※ 로고 {i + 1} 을(를) 얹지 못했습니다({Path(str(lg.get('path') or '')).name}): {e}")
             continue
     return base.convert("RGB")
 
@@ -1076,7 +1254,7 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
     title_scale — 제목 크기 %(100 = 템플릿 기본), pip — 핫이슈 PIP형의 화면 상자 표시
     logos — 로고 최대 2개 [{'on','path','scale','pos','dx','dy'}] (v1.2.1, 16:9와 같은 자리 규칙)"""
     from PIL import Image
-    W, H = int(size[0]), int(size[1])
+    W, H = max(16, int(size[0])), max(16, int(size[1]))
     full_w, full_h = SIZE
     scale_down = (W, H) != (full_w, full_h)
     draw_w, draw_h = (full_w, full_h) if scale_down else (W, H)
@@ -1084,8 +1262,12 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
     photo = _photo(image)
     cut = cutout if cutout is not None else None
     if isinstance(cut, (str, Path)):
-        with Image.open(cut) as im:
-            cut = im.convert("RGBA")
+        try:
+            with Image.open(cut) as im:
+                cut = im.convert("RGBA")
+        except Exception as e:
+            sm.log(f"  ※ 누끼 그림을 열지 못해 사진을 그대로 씁니다: {e}")
+            cut = None
     ctx = {"photo": photo, "cutout": cut, "title": str(title or ""), "subtitle": str(subtitle or ""),
            "badge": str(badge or ""), "accent": str(accent or "FF2B2B").lstrip("#"),
            "font": font_path, "accent_yellow": True, "pip": bool(pip),
@@ -1096,9 +1278,22 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
            "stroke_fill": (_as_rgb(stroke_color, (0, 0, 0))
                            if str(stroke_color or "").strip() else None)}
     builder = BUILDERS.get(str(template), _t_news)
-    builder(canvas, ctx)
+    try:
+        builder(canvas, ctx)
+    except Exception as e:
+        # 템플릿 하나가 실패해도 썸네일이 사라지지 않게 — 기본 모양으로 그리고 기록에 남김
+        sm.log(f"  ※ '{template}' 템플릿을 그리다 문제가 생겨 기본 모양으로 대신합니다: {e}")
+        canvas = Image.new("RGB", (draw_w, draw_h), (18, 20, 26))
+        try:
+            _t_news(canvas, ctx)
+        except Exception as e2:
+            sm.log(f"  ※ 기본 모양도 그리지 못했습니다: {e2}")
+            canvas = Image.new("RGB", (draw_w, draw_h), (32, 36, 46))
     if logos:
-        canvas = paste_logos(canvas, logos)
+        try:
+            canvas = paste_logos(canvas, logos)
+        except Exception as e:
+            sm.log(f"  ※ 로고를 얹지 못했습니다(썸네일은 저장됩니다): {e}")
     if scale_down:
         canvas = canvas.resize((W, H), Image.LANCZOS)
     if out:

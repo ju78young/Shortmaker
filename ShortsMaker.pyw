@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 import shorts_maker as sm  # noqa: E402
 import license_manager as lic  # noqa: E402   정품 인증
 import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
-import mode_ui  # noqa: E402                  v1.2.0 — 구간 4개 · 그림 배경 자동 찾기 · 썸네일 17종
+import mode_ui  # noqa: E402                  v1.2.2 — 구간 4개 · 썸네일 17종 · 16:9 유튜브 받기
 import ui_widgets as uw  # noqa: E402         v1.2.1 — 큰 체크·라디오 · 창 크기 맞춤
 
 # 창 프로그램(pythonw·.app)은 콘솔이 없어 출력할 곳이 없음 → 쓰는 폴더의 오류기록.txt 로 보냄
@@ -316,11 +316,12 @@ class App:
         self.pv_running = False
         self.pv_pending = False
         self._pv_job = None
+        self._sum_job = None
         self.overlay = {}          # 프리셋에서 온, 화면에 칸이 없는 설정값
         sm.LOG_HOOK = lambda line: self.q.put(line)
         self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
 
-        root.title("쇼츠 메이커 v1.2.1 · 제작자 Jang Juyoung")
+        root.title("쇼츠 메이커 v1.2.2 · 제작자 Jang Juyoung")
         try:
             sw, sh = int(root.winfo_screenwidth()), int(root.winfo_screenheight())
         except Exception:
@@ -399,6 +400,7 @@ class App:
         self.v_url = tk.StringVar(value=str(st.get("yt_url", "")))
         self.v_dl = tk.StringVar(value="")
         self.dl_running = False
+        self.dl_target = "shorts"        # "shorts" = 쇼츠 탭, "land" = 16:9 탭 원본 영상으로
         self._dl_pct = -10
         self._pending_url = ""
         self._col3_h = 0
@@ -1122,7 +1124,7 @@ class App:
         left.pack(side="left", padx=(14, 6), pady=9)
         self.tb_left = left
         tk.Label(left, text="🎬 쇼츠 메이커", bg=CARD, fg=HEAD, font=F_APP).pack(side="left")
-        tk.Label(left, text="v1.2.1", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
+        tk.Label(left, text="v1.2.2", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
             side="left", padx=(6, 10), pady=(9, 0))
         self.l_credit = tk.Label(left, text="제작자 Jang Juyoung", bg=CARD, fg="#5b6b7c",
                                  font=(FONT_NAME, 10, "bold"))
@@ -2329,9 +2331,23 @@ class App:
         return sm.preview_summary(S, self.preview_title(S))
 
     def schedule_preview(self, force=False):
+        """설정이 바뀌었을 때 — 요약 줄과 미리보기를 조금 뒤에 한 번만 (v1.2.2)
+
+        예전에는 글자를 한 자 침 때마다 곧바로 settings() 를 모아 요약을 만들었습니다.
+        이제는 0.2초쯤 기다렸다가 한 번만 만들고, 미리보기는 0.42초 뒤에 그립니다.
+        """
         if not self.ready:
             return
-        self.update_summary()
+        if getattr(self, "_sum_job", None):
+            try:
+                self.root.after_cancel(self._sum_job)
+            except Exception:
+                pass
+        delay = 30 if force else 220
+        try:
+            self._sum_job = self.root.after(delay, self._refresh_summary)
+        except Exception:
+            self._sum_job = None
         if not force and not self.v_autopv.get():
             return
         if self._pv_job:
@@ -2340,6 +2356,10 @@ class App:
             except Exception:
                 pass
         self._pv_job = self.root.after(40 if force else 420, self.start_preview)
+
+    def _refresh_summary(self):
+        self._sum_job = None
+        self.update_summary()
 
     def start_preview(self, big=False):
         self._pv_job = None
@@ -2359,25 +2379,19 @@ class App:
                 self.pv_w, self.pv_h = size
             out = sm.BASE / ("미리보기_크게.png" if big else "미리보기.png")
             try:
-                if mode == "land":
-                    snap = panel.snapshot()
-                    self.pv_running = True
+                snap = panel.snapshot()          # Tk 변수는 화면 스레드에서만 읽는다
+                self.pv_running = True
 
-                    def work():
-                        try:
-                            lm = mode_ui.lm
-                            lm.render_preview(self.ffmpeg, self.ffprobe, snap["video"], snap["start"],
-                                              snap["logos"], snap["S"], out, size=size)
-                            self.q.put(("pv_img", (str(out), big, mode)))
-                        except Exception as e:
-                            self.q.put(("pv_err", (str(e), big)))
-                        finally:
-                            self.q.put(("pv_done", None))
+                def work():
+                    try:
+                        panel.render_snapshot(snap, out, size)
+                        self.q.put(("pv_img", (str(out), big, mode)))
+                    except Exception as e:
+                        self.q.put(("pv_err", (str(e), big)))
+                    finally:
+                        self.q.put(("pv_done", None))
 
-                    threading.Thread(target=work, daemon=True).start()
-                else:
-                    panel.render_preview(out, size)
-                    self.apply_preview(str(out), big, mode)
+                threading.Thread(target=work, daemon=True).start()
             except Exception as e:
                 self.pv_failed(str(e), big)
             return
@@ -2614,36 +2628,65 @@ class App:
 
     # ------------------------------------------------------------ 유튜브 링크 다운로드
     def download_youtube(self):
-        """[⬇️ 유튜브 받기] — 링크의 영상을 받아 '원본 영상'으로 잡는다"""
-        if getattr(self, "dl_running", False):
-            messagebox.showinfo("쇼츠 메이커", "지금 유튜브에서 받는 중입니다. 끝날 때까지 기다려 주세요.")
-            return
+        """[⬇️ 유튜브 받기] — 링크의 영상을 받아 '원본 영상'으로 잡는다 (쇼츠 탭)"""
         url = self.v_url.get().strip()
         if not url:
             messagebox.showinfo("쇼츠 메이커", "유튜브 주소를 먼저 붙여넣어 주세요.\n"
                                           "예) https://youtu.be/abcd1234")
             self.e_url.focus_set()
             return
+        self.begin_youtube(url, target="shorts")
+
+    def begin_youtube(self, url, target="shorts", focus_widget=None):
+        """유튜브 주소 하나로 영상 받기 — 쇼츠·16:9 탭이 같이 씁니다 (v1.2.2)
+
+        target: "shorts" = 쇼츠 탭의 원본 영상, "land" = 16:9 탭의 원본 영상
+        """
+        url = str(url or "").strip()
+        if getattr(self, "dl_running", False):
+            messagebox.showinfo("쇼츠 메이커", "지금 유튜브에서 받는 중입니다. 끝날 때까지 기다려 주세요.")
+            return False
         if not sm.youtube_url_ok(url):
             messagebox.showwarning("쇼츠 메이커", "유튜브 주소가 아닙니다.\n"
                                              "예) https://youtu.be/abcd1234 · "
                                              "https://www.youtube.com/shorts/abcd1234")
-            self.e_url.focus_set()
-            return
+            if focus_widget is not None:
+                try:
+                    focus_widget.focus_set()
+                except Exception:
+                    pass
+            return False
+        self.dl_target = target if target in ("shorts", "land") else "shorts"
         if not sm.ytdlp_available():
-            import bootstrap
             if getattr(sys, "frozen", False):
                 messagebox.showwarning("유튜브 받기", "유튜브 다운로드 도구가 들어 있지 않은 판입니다.\n"
                                                  "최신 설치 파일로 다시 설치해 주세요.")
-                return
+                return False
             if not messagebox.askyesno("유튜브 다운로드",
                                        "유튜브에서 영상을 받으려면 'yt-dlp' 도구(약 15MB)가 필요합니다.\n"
                                        "지금 받아서 설치할까요?"):
                 self.log("※ 유튜브 다운로드 도구가 없습니다. [옵션·성능] 카드의 [구성요소 설치]로 받을 수 있어요.")
-                return
+                return False
             self.show_end_ytdlp(url)
-            return
+            return True
         self._start_yt_download(url)
+        return True
+
+    def _dl_buttons(self):
+        """받는 동안 잠글 [⬇️ 유튜브 받기] 단추 — 쇼츠 탭·지금 탭(16:9) 것"""
+        out = []
+        for w in (getattr(self, "b_ytdl", None),
+                  getattr(getattr(self, "land_panel", None), "b_ytdl", None)):
+            if w is not None:
+                out.append(w)
+        return out
+
+    def _dl_busy_buttons(self, state):
+        for w in self._dl_buttons():
+            try:
+                w.configure(state=state)
+            except Exception:
+                pass
 
     def show_end_ytdlp(self, url):
         """yt-dlp 가 없을 때 — 설치하고 끝나면 받던 주소로 바로 이어 받는다"""
@@ -2664,10 +2707,13 @@ class App:
         out = sm.download_dir()
         self.dl_running = True
         self._dl_pct = -10
-        self.v_dl.set("유튜브에서 받는 중… 0%")
-        self.v_status.set("유튜브 다운로드 중…")
+        if getattr(self, "dl_target", "shorts") == "land" and getattr(self, "land_panel", None):
+            self.land_panel.set_download_state("유튜브에서 받는 중… 0%", busy=True)
+        else:
+            self.v_dl.set("유튜브에서 받는 중… 0%")
+            self.v_status.set("유튜브 다운로드 중…")
         try:
-            self.b_ytdl.configure(state="disabled")
+            self._dl_busy_buttons("disabled")
             self.pb.start(12)
         except Exception:
             pass
@@ -2685,6 +2731,8 @@ class App:
 
     def on_ytdl_progress(self, d):
         st = str(d.get("status") or "")
+        land = (getattr(self, "dl_target", "shorts") == "land"
+                and getattr(self, "land_panel", None) is not None)
         if st == "downloading":
             pct = int(d.get("percent") or 0)
             text = f"유튜브에서 받는 중… {pct}%"
@@ -2693,20 +2741,28 @@ class App:
                 text += f" ({sm.human_size(d.get('done'))} / {sm.human_size(total)})"
             if d.get("speed"):
                 text += f" · {sm.human_size(d.get('speed'))}/s"
-            self.v_dl.set(text)
-            self.v_status.set(text)
+            if land:
+                self.land_panel.set_download_state(text)
+            else:
+                self.v_dl.set(text)
+                self.v_status.set(text)
             if pct // 10 != self._dl_pct // 10:      # 10%마다 진행 기록 한 줄
                 self._dl_pct = pct
                 eta = d.get("eta")
                 self.log(f"  유튜브 {pct}%" + (f" · 남은 시간 약 {max(1, int(eta) // 60)}분" if eta else ""))
         elif st == "processing":
-            self.v_dl.set("받기 끝 — mp4 로 마무리하는 중…")
+            if land:
+                self.land_panel.set_download_state("받기 끝 — mp4 로 마무리하는 중…")
+            else:
+                self.v_dl.set("받기 끝 — mp4 로 마무리하는 중…")
             self.log("  받기 끝 — mp4 로 마무리하는 중")
 
     def on_ytdl_done(self, res):
         self.dl_running = False
+        land = (getattr(self, "dl_target", "shorts") == "land"
+                and getattr(self, "land_panel", None) is not None)
         try:
-            self.b_ytdl.configure(state="normal")
+            self._dl_busy_buttons("normal")
             self.pb.stop()
         except Exception:
             pass
@@ -2714,19 +2770,26 @@ class App:
         if res.get("ok"):
             path = str(res.get("path") or "")
             name = Path(path).name
-            self.v_video.set(path)
-            self.v_dl.set(f"✔ 받음 — {name}")
-            self.v_status.set("유튜브 영상 준비 완료")
+            if land:
+                self.land_panel.take_downloaded(path, res.get("title") or "")
+            else:
+                self.v_video.set(path)
+                self.v_dl.set(f"✔ 받음 — {name}")
+                self.v_status.set("유튜브 영상 준비 완료")
+                self.show_duration()
             self.log(f"✔ 유튜브 영상 받음: {name}")
             if res.get("title"):
                 self.log(f"   제목: {res['title']}")
-            self.show_duration()
             self.schedule_preview(force=True)
             self.save_state()
         else:
             err = str(res.get("error") or "알 수 없는 오류")
-            self.v_dl.set(f"✖ 받지 못했습니다 — {err[:90]}")
-            self.v_status.set("유튜브 다운로드 실패")
+            if land:
+                self.land_panel.set_download_state(f"✖ 받지 못했습니다 — {err[:90]}",
+                                                  busy=False, error=True)
+            else:
+                self.v_dl.set(f"✖ 받지 못했습니다 — {err[:90]}")
+                self.v_status.set("유튜브 다운로드 실패")
             self.log(f"✖ 유튜브 받기 실패: {err}")
             messagebox.showwarning("유튜브 받기", "영상을 받지 못했습니다.\n" + err[:400])
 
@@ -3263,9 +3326,18 @@ class App:
             self.v_status.set("대기 중")
 
     # ------------------------------------------------------------ 기록
+    LOG_MAX_LINES = 2000        # 기록 창이 끝없이 커지지 않게 — 넘으면 오래된 줄부터 지움
+    PUMP_BATCH = 40             # 한 번에 처리할 최대 개수 — 몰려도 화면이 멈추지 않게
+
     def log(self, line):
         self.logbox.configure(state="normal")
         self.logbox.insert("end", line + "\n")
+        try:
+            extra = int(self.logbox.index("end-1c").split(".")[0]) - self.LOG_MAX_LINES
+            if extra > 0:
+                self.logbox.delete("1.0", f"{extra + 1}.0")
+        except Exception:
+            pass
         self.logbox.see("end")
         self.logbox.configure(state="disabled")
 
@@ -3275,8 +3347,9 @@ class App:
         self.logbox.configure(state="disabled")
 
     def pump(self):
+        again = 100
         try:
-            while True:
+            for _n in range(self.PUMP_BATCH):
                 item = self.q.get_nowait()
                 if isinstance(item, tuple):
                     kind, val = item
@@ -3328,6 +3401,8 @@ class App:
                             self.log(f"※ 화면 갱신 중 오류: {e}")
                 else:
                     self.log(item)
+            else:
+                again = 15            # 아직 남았을 수 있으니 곧바로 다시 (그 사이 화면은 반응함)
         except queue.Empty:
             pass
         except Exception as e:
@@ -3337,7 +3412,7 @@ class App:
                 pass
         finally:
             try:
-                self.root.after(100, self.pump)     # 어떤 경우에도 다시 돎
+                self.root.after(again, self.pump)     # 어떤 경우에도 다시 돎
             except Exception:
                 pass
 
