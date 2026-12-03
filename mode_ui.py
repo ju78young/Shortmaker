@@ -39,6 +39,9 @@ PRIVACY_LABELS = {"private": "비공개 (private)", "unlisted": "일부공개 (u
                   "public": "공개 (public)"}
 # 모델 키 → 짧은 이름 (화면에 보여 줄 때)
 MODEL_SHORT = {"rembg": "누끼 (rembg)", "sdxl": "AI 배경 (SDXL-Turbo)", "none": "프레임 추출만"}
+# v1.2.3 — 썸네일을 16:9 구간 1~4 중 어느 구간의 올리기 썸네일로 꽂을지
+SEG_TARGET_COMMON = "(공통 — 모든 구간)"
+SEG_TARGETS = [SEG_TARGET_COMMON] + [f"구간 {i}" for i in range(1, lm.SEGMENTS + 1)]
 
 
 def card(parent, title, hint=None):
@@ -144,6 +147,12 @@ class LandscapePanel(tk.Frame):
         self.v["desc"] = sv("desc", st.get("desc", S["유튜브설명"]))
         self.v["tags"] = sv("tags", st.get("tags", S["유튜브태그"]))
         self.v["size_out"] = tk.StringVar(value=st.get("size_out", S["출력크기"]))
+        # v1.2.3 — 자동 찾기 최소 구간(초). 윈도 창에서 조절하고 설정.ini 에도 저장됩니다.
+        self.v["minlen"] = sv("minlen", f"{S['자동감지최소']:g}")
+        # v1.2.3 — 구간 1~4 마다 유튜브 제목·썸네일을 따로 지정 (올릴 때 그대로 사용)
+        for i in range(1, lm.SEGMENTS + 1):
+            self.v[f"yt{i}_title"] = sv(f"yt{i}_title", "")
+            self.v[f"yt{i}_thumb"] = sv(f"yt{i}_thumb", "")
         self.status = tk.StringVar(value="영상을 고르고 구간을 정한 뒤 [16:9 제작 시작]을 누르세요.")
         self.seg_hint = tk.StringVar(value="구간을 켜고 시작·끝을 적으세요. 끝을 비우면 영상 끝까지입니다.")
         self.found_text = tk.StringVar(value="")
@@ -206,6 +215,11 @@ class LandscapePanel(tk.Frame):
                    command=self.auto_detect).pack(side="left")
         ttk.Button(tools, text="전체 구간", command=self.reset_range).pack(side="left", padx=(8, 0))
         ttk.Button(tools, text="✕ 지우기", command=self.clear_segments).pack(side="left", padx=(8, 0))
+        # v1.2.3 — 자동 찾기 최소 구간(초). 짧은 단편이 리포트로 잡히지 않게 합니다.
+        tk.Label(tools, text="최소", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(10, 2))
+        ttk.Spinbox(tools, from_=10, to=600, increment=5, width=5,
+                    textvariable=v["minlen"], font=F_INPUT).pack(side="left")
+        tk.Label(tools, text="초", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(2, 0))
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left", wraplength=560).grid(row=lm.SEGMENTS + 1, column=0, columnspan=4,
                                                     sticky="ew", pady=(4, 0))
@@ -218,7 +232,8 @@ class LandscapePanel(tk.Frame):
         self._update_seg_labels()
         hint(b, lm.SEGMENTS + 3,
              "구간을 여러 개 켜면 파일이 구간마다 하나씩(_구간1.mp4 …) 만들어집니다."
-             " [🔍 자동 찾기]는 파란 스튜디오 배경이 아닌 그림·영상 구간을 찾아 채웁니다.")
+             " [🔍 자동 찾기]는 파란 스튜디오 배경이 아닌 그림·영상 구간을 찾아 채웁니다"
+             " (최소 초보다 짧은 구간은 버리고, 음성 인식이 있으면 '○○○ 기자입니다' 멘트로 끝을 맞춥니다).")
         hint(b, lm.SEGMENTS + 4, "말자막을 끄면 음성 인식 없이 훨씬 빨리 만듭니다.")
 
         for i in (1, 2):
@@ -291,6 +306,30 @@ class LandscapePanel(tk.Frame):
         self.l_thumb = tk.Label(b, text=self._thumb_text(), bg=CARD, fg=MUTED, font=F_SMALL,
                                 anchor="w", justify="left", wraplength=420)
         self.l_thumb.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        # v1.2.3 — 구간 1~4 마다 유튜브 제목·썸네일을 따로 (올릴 때 그 구간 것 먼저, 비면 위 공통 값)
+        tk.Label(b, text="구간별 제목·썸네일", bg=CARD, fg=HEAD, font=F_BOLD, anchor="w").grid(
+            row=5, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        self.seg_thumb_label = {}
+        for i in range(1, lm.SEGMENTS + 1):
+            row = tk.Frame(b, bg=CARD)
+            row.grid(row=6 + (i - 1) * 2, column=0, columnspan=4, sticky="ew", pady=(2, 0))
+            tk.Label(row, text=f"구간 {i}", bg=CARD, fg=MUTED, font=F_SMALL, width=5,
+                     anchor="w").pack(side="left")
+            ttk.Entry(row, textvariable=v[f"yt{i}_title"], font=F_INPUT).pack(
+                side="left", fill="x", expand=True)
+            ttk.Button(row, text="🖼", width=3,
+                       command=lambda i=i: self.pick_seg_thumb(i)).pack(side="left", padx=(6, 0))
+            ttk.Button(row, text="✕", width=2,
+                       command=lambda i=i: self.clear_seg_thumb(i)).pack(side="left", padx=(3, 0))
+            lb = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                          justify="left", wraplength=520)
+            lb.grid(row=7 + (i - 1) * 2, column=0, columnspan=4, sticky="ew")
+            self.seg_thumb_label[i] = lb
+            v[f"yt{i}_thumb"].trace_add("write", lambda *_a: self.refresh_seg_thumbs())
+        self.refresh_seg_thumbs()
+        hint(b, 6 + lm.SEGMENTS * 2,
+             "제목을 비우면 파일 이름으로, 썸네일을 비우면 [썸네일 제작] 탭의 공통 썸네일로 올립니다."
+             " 🖼 = 그 구간 썸네일 고르기 · ✕ = 지우기")
 
         b = card(self, "출력", "완성 폴더에 MP4 로 저장")
         row = tk.Frame(b, bg=CARD)
@@ -320,9 +359,39 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
 
+    # ------------------------------------------------------------ 구간별 썸네일 (v1.2.3)
+    def pick_seg_thumb(self, i):
+        """구간 i 의 유튜브 썸네일 고르기"""
+        p = filedialog.askopenfilename(
+            title=f"구간 {i} 썸네일 고르기",
+            filetypes=[("이미지", " ".join("*" + e for e in sm.IMAGE_EXT))])
+        if p:
+            self.v[f"yt{i}_thumb"].set(p)
+            self.refresh_seg_thumbs()
+
+    def clear_seg_thumb(self, i):
+        self.v[f"yt{i}_thumb"].set("")
+        self.refresh_seg_thumbs()
+
+    def refresh_seg_thumbs(self):
+        for i in range(1, lm.SEGMENTS + 1):
+            lb = getattr(self, "seg_thumb_label", {}).get(i)
+            if lb is None:
+                continue
+            p = (self.v.get(f"yt{i}_thumb").get() or "").strip() if f"yt{i}_thumb" in self.v else ""
+            ok = bool(p) and Path(p).is_file()
+            if ok:
+                lb.configure(text=f"     썸네일: {Path(p).name}", fg=ACCENT)
+            else:
+                lb.configure(text=("     썸네일: 없음 — 공통 썸네일을 씁니다" if not p
+                                   else f"     썸네일: {Path(p).name} (파일이 없습니다 — 공통 썸네일)"),
+                             fg=MUTED)
+
     def _watch(self):
         for key, var in self.v.items():
             if key == "url":          # 주소를 칠 때마다 미리보기를 다시 그리지 않게 (v1.2.2)
+                continue
+            if key == "minlen" or key.startswith("yt"):   # 자동 찾기·올리기 값 — 미리보기와 무관 (v1.2.3)
                 continue
             var.trace_add("write", lambda *_a: self.app.schedule_preview())
     # ------------------------------------------------------------ 값
@@ -478,21 +547,23 @@ class LandscapePanel(tk.Frame):
             return
         S = self.settings()
         thr = float(S.get("자동감지파랑") or 0.35)
-        mind = float(S.get("자동감지최소") or 4.0)
+        mind = float(S.get("자동감지최소") or lm.MIN_SEGMENT_DEFAULT)
+        speech = bool(S.get("자동감지멘트", True))
         self._found = []
         self.found_text.set("")
         self.seg_hint.set("그림·영상 배경 구간을 찾는 중… (영상 길이에 따라 1~3분 걸립니다)")
         self.status.set("파란 배경이 아닌 구간을 찾는 중…")
         self.app.stop_flag.clear()
         self.app.set_busy(True, "그림 배경 구간 찾는 중…")
-        self.app.log(f"━━ 그림 배경 구간 자동 찾기: {video.name} (파랑 비율 {thr:.2f}, 최소 {mind:g}초)")
+        self.app.log(f"━━ 그림 배경 구간 자동 찾기: {video.name} (파랑 비율 {thr:.2f}, 최소 {mind:g}초"
+                     + (", 「기자입니다」 멘트 기준 보정" if speech else "") + ")")
 
         def work():
             try:
                 segs = lm.detect_non_blue_segments(
                     self.app.ffmpeg, video, ffprobe=self.app.ffprobe, blue_thr=thr,
                     min_duration=mind, progress=lambda m: self.app.q.put(f"  {m}"),
-                    should_stop=self.app.stop_flag.is_set)
+                    should_stop=self.app.stop_flag.is_set, S=S, speech=speech)
                 self.app.q.put(("call", lambda: self.apply_detected(segs)))
             except Exception as e:
                 self.app.q.put(f"✖ 구간 자동 찾기 실패: {e}")
@@ -520,13 +591,16 @@ class LandscapePanel(tk.Frame):
             self.app.log("  · 파란 배경이 아닌 구간이 없습니다 (스튜디오 화면만 있는 영상일 수 있습니다)")
         else:
             for n, s in enumerate(segs, 1):
+                mark = " · 「기자입니다」 보정" if s.get("보정") else ""
                 self.app.log(f"  · 찾은 구간 {n}: {lm.fmt_clock(s['start'])} ~ {lm.fmt_clock(s['end'])}"
-                             f" ({s['duration']:.0f}초, 파랑 {s['blue_ratio']:.2f})")
+                             f" ({s['duration']:.0f}초, 파랑 {s['blue_ratio']:.2f}{mark})")
             text = " · ".join(f"{lm.fmt_clock(s['start'])}~{lm.fmt_clock(s['end'])}" for s in segs[:6])
             more = f" … 외 {len(segs) - 6}개" if len(segs) > 6 else ""
             extra = (" — 구간 4개까지만 넣었습니다. 나머지는 위 기록에서 확인하세요."
                      if len(segs) > lm.SEGMENTS else "")
-            self.found_text.set(f"찾은 구간 {len(segs)}개: {text}{more}{extra}")
+            marked = sum(1 for s in segs if s.get("보정"))
+            self.found_text.set(f"찾은 구간 {len(segs)}개: {text}{more}{extra}"
+                               + (f" · 「기자입니다」 멘트 기준 보정 {marked}개" if marked else ""))
             self.status.set(f"구간 {min(len(segs), lm.SEGMENTS)}개를 채웠습니다 — [16:9 제작 시작]을 누르세요.")
         self._update_seg_labels()
         self.app.schedule_preview()
@@ -578,6 +652,8 @@ class LandscapePanel(tk.Frame):
                              "private"),
             "유튜브설명": self.v["desc"].get().strip(),
             "유튜브태그": self.v["tags"].get().strip(),
+            "자동감지최소": num(self.v["minlen"].get(), 10, 600,
+                            lm.MIN_SEGMENT_DEFAULT) if "minlen" in self.v else lm.MIN_SEGMENT_DEFAULT,
             "썸네일": getattr(self.app, "thumb_file", "") or "",
         })
         S.update(segs)
@@ -657,12 +733,14 @@ class LandscapePanel(tk.Frame):
                     for item in made:
                         if self.app.stop_flag.is_set():
                             break
+                        plan = self.upload_plan(item)
+                        title, thumb = plan["title"], plan["thumbnail"]
                         self.app.q.put(f"  ▶ 유튜브 업로드 중… {item['path'].name} (#Shorts 태그 없이)")
-                        ups.append(yu.upload_video(str(item["path"]), title=item["path"].stem,
+                        ups.append(yu.upload_video(str(item["path"]), title=title,
                                                    description=S["유튜브설명"], tags=S["유튜브태그"],
                                                    privacy=S["유튜브공개"], category="22",
                                                    add_shorts=False,
-                                                   thumbnail=(self.app.thumb_file or None),
+                                                   thumbnail=(thumb if thumb else None),
                                                    base=sm.BASE))
                 self.app.q.put(("call", lambda: self.done(made, ups)))
             except Exception as e:
@@ -670,6 +748,34 @@ class LandscapePanel(tk.Frame):
                 self.app.q.put(("call", lambda: self.done([], [])))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def seg_youtube(self, no):
+        """구간 번호 → (유튜브 제목, 썸네일 경로). 비어 있으면 ('', '')."""
+        try:
+            no = int(no)
+        except (TypeError, ValueError):
+            no = 1
+        no = no if 1 <= no <= lm.SEGMENTS else 1
+        tv = self.v.get(f"yt{no}_title")
+        hv = self.v.get(f"yt{no}_thumb")
+        title = (tv.get() if tv is not None else "").strip()
+        thumb = (hv.get() if hv is not None else "").strip()
+        if thumb and not Path(thumb).is_file():
+            thumb = ""
+        return title, thumb
+
+    def upload_plan(self, item):
+        """구간 하나를 올릴 때 쓸 (제목, 썸네일) — 구간별 값이 비면 공통 값
+
+        v1.2.3 — 구간 1~4 마다 제목·썸네일을 따로 지정할 수 있습니다.
+        제목이 비면 예전처럼 파일 이름(path.stem), 썸네일이 비면 [썸네일 제작] 탭의 공통 썸네일."""
+        no = int(item.get("no") or 1)
+        title, thumb = self.seg_youtube(no)
+        common = getattr(self.app, "thumb_file", "") or ""
+        if common and not Path(common).is_file():
+            common = ""
+        return {"title": title or Path(item["path"]).stem,
+                "thumbnail": thumb or common}
 
     def done(self, made, uploads):
         self.app.set_busy(False)
@@ -703,6 +809,7 @@ class ThumbnailPanel(tk.Frame):
         super().__init__(master, bg=BG)
         self.app = app
         st = dict(state or {})
+        self._st = st
         S = sm.load_settings()
         self.v = {
             "kind": tk.StringVar(value=st.get("kind", "video")),
@@ -903,11 +1010,22 @@ class ThumbnailPanel(tk.Frame):
         row.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(2, 2))
         self.b_ai = ttk.Button(row, text="🎨 배경 그림 만들기", command=self.make_ai_background)
         self.b_ai.pack(side="left")
+        # v1.2.3 — SDXL-Turbo 는 GPU 가 없으면 한 장에 몇십 분이 걸립니다.
+        #   CPU 전용 PC 에서는 버튼을 누를 수 없게 하고 이유를 보여 줍니다(기능 삭제 아님).
+        self._ai_ok = bool(sm.has_fast_gpu())
+        if not self._ai_ok:
+            try:
+                self.b_ai.configure(state="disabled")
+            except Exception:
+                pass
+            self.ai_status.set("NVIDIA GPU 또는 Apple Silicon 맥에서만 사용 가능합니다")
         tk.Label(row, textvariable=self.ai_status, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left", wraplength=300).pack(side="left", padx=(10, 0))
         hint(b, 2, "만든 그림은 썸네일 사진으로 바로 들어갑니다(영상 위에 놓을 배경으로도 쓸 수 있습니다). "
                    "처음에는 [모델 선택·설치]에서 2번(SDXL-Turbo, 약 7GB)을 받아야 하고, NVIDIA GPU나 "
-                   "맥(Apple Silicon)에서 빠릅니다. 예) 비 오는 밤 도시 거리, 파란 네온")
+                   "맥(Apple Silicon)에서 빠릅니다. 예) 비 오는 밤 도시 거리, 파란 네온"
+                   + ("" if getattr(self, "_ai_ok", True)
+                      else "\n※ 이 PC 에는 NVIDIA GPU / Apple Silicon 이 없어 AI 배경 그림을 쓸 수 없습니다."))
 
         b = card(self, "저장", "1280x720 · 유튜브 썸네일 규격")
         row = tk.Frame(b, bg=CARD)
@@ -918,8 +1036,17 @@ class ThumbnailPanel(tk.Frame):
         ttk.Button(row, text="💾 썸네일 저장", command=self.save).pack(side="left")
         ttk.Button(row, text="📺 유튜브 썸네일로 지정", command=self.set_for_upload).pack(
             side="left", padx=(8, 0))
+        # v1.2.3 — 만든 썸네일을 16:9 구간 1~4 중 하나의 올리기 썸네일로 바로 꽂기
+        row2 = tk.Frame(b, bg=CARD)
+        row2.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        tk.Label(row2, text="16:9 구간", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        self.v["seg_target"] = tk.StringVar(value=getattr(self, "_st", {}).get("seg_target", SEG_TARGET_COMMON))
+        ttk.Combobox(row2, textvariable=self.v["seg_target"], values=SEG_TARGETS, width=14,
+                     state="readonly", font=F_BODY).pack(side="left", padx=(6, 8))
+        ttk.Button(row2, text="📌 이 구간 썸네일로 꽂기",
+                   command=self.set_segment_thumb).pack(side="left")
         tk.Label(b, textvariable=self.status, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=440).grid(row=1, column=0, columnspan=3, sticky="ew",
+                 justify="left", wraplength=440).grid(row=2, column=0, columnspan=3, sticky="ew",
                                                       pady=(6, 0))
 
     def _swatch(self):
@@ -1468,9 +1595,52 @@ class ThumbnailPanel(tk.Frame):
             self.app.log(f"  ✔ 유튜브 썸네일 지정: {p}")
         self._render_then("유튜브 썸네일로 지정하는 중…", done)
 
+    def set_segment_thumb(self):
+        """지금 썸네일을 16:9 구간 1~4 중 하나의 올리기 썸네일로 꽂습니다 (v1.2.3)"""
+        tv = self.v.get("seg_target")
+        target = tv.get() if tv is not None else ""
+        if not target or target.startswith("("):
+            messagebox.showinfo("썸네일", "16:9 구간을 먼저 고르세요.\n"
+                                        "(구간을 고르면 그 구간만 이 썸네일로 올립니다)",
+                                parent=top_window(self))
+            return
+        try:
+            no = int(str(target).split()[-1])
+        except (ValueError, IndexError):
+            return
+        panel = getattr(self.app, "land_panel", None)
+        if panel is None or f"yt{no}_thumb" not in getattr(panel, "v", {}):
+            messagebox.showinfo("썸네일", "[가로 영상 편집 (16:9)] 탭을 먼저 열어 주세요.",
+                                parent=top_window(self))
+            return
+        p = sm.BASE / "썸네일_구간" / f"구간{no}_썸네일.png"
+
+        def done(src):
+            from PIL import Image
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with Image.open(src) as im:
+                im.convert("RGB").save(p)
+            try:
+                panel.v[f"yt{no}_thumb"].set(str(p))
+                panel.refresh_seg_thumbs()
+            except Exception:
+                pass
+            try:
+                self.app.save_state()
+            except Exception:
+                pass
+            self.status.set(f"16:9 구간 {no} 의 올리기 썸네일로 꽂았습니다.")
+            self.app.log(f"  ✔ 구간 {no} 썸네일 지정: {p}")
+        self._render_then(f"구간 {no} 썸네일로 꽂는 중…", done)
+
     # ------------------------------------------------------------ AI 배경 그림
     def make_ai_background(self):
         """[🎨 배경 그림 만들기] — 글(prompt)로 배경을 만들어 사진으로 바로 씁니다"""
+        if not bool(getattr(self, "_ai_ok", True)):
+            messagebox.showinfo("AI 배경", "NVIDIA GPU 또는 Apple Silicon 맥에서만 사용 가능합니다.\n"
+                                        "(GPU 가 없는 PC 에서는 그림 한 장에 몇십 분이 걸립니다)",
+                                parent=top_window(self))
+            return
         prompt = self.v["aiprompt"].get().strip()
         if not prompt:
             messagebox.showinfo("AI 배경", "만들고 싶은 그림을 글로 적어 주세요.\n"
@@ -1501,7 +1671,7 @@ class ThumbnailPanel(tk.Frame):
 
     def _ai_done(self, path, err):
         try:
-            self.b_ai.configure(state="normal")
+            self.b_ai.configure(state=("normal" if bool(getattr(self, "_ai_ok", True)) else "disabled"))
         except Exception:
             pass
         if err or not path:

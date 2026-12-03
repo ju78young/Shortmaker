@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""가로 영상 편집 (16:9) — 쇼츠 메이커 v1.2.1
+"""가로 영상 편집 (16:9) — 쇼츠 메이커 v1.2.3
 
 9:16 쇼츠 모드는 그대로 두고, 이 파일은 16:9 가로 영상만 맡습니다.
   · 원본의 16:9 비율·해상도를 지킨 채 구간만 잘라 냅니다 (ffmpeg)
@@ -23,6 +23,15 @@ import shorts_maker as sm
 LAND_W, LAND_H = 1920, 1080
 SIZES = {"1920x1080": (1920, 1080), "1280x720": (1280, 720), "원본": None}
 
+# 그림 배경 자동 찾기 기본값 (v1.2.3)
+#   대부분의 리포트는 1분 이상입니다 — 10~20초짜리 단편이 리포트로 잡히지 않게 1분을 기본으로 둡니다.
+MIN_SEGMENT_DEFAULT = 60.0    # 자동감지최소 기본값(초)
+REPORT_MIN = 60.0             # "기자입니다" 로 나눈 뒤에도 이보다 짧으면 버림
+REPORT_MAX = 210.0            # 이보다 길면 나누지 못한 것으로 보고 그대로 둡니다(3분 30초)
+REPORTER_PAD = 1.2            # "기자입니다" 가 끝난 뒤 남기는 여유(초)
+REPORTER_MARKS = ("기자입니다", "기자였습니다", "기잡니다")
+SPEECH_MAX_SECONDS = 1500.0   # 멘트 확인에 쓰는 음성 인식 총 길이 상한(초) — 30분을 넘으면 그림 판정만
+
 # 로고 위치 — 여섯 자리 + 가로/세로 미세 이동(px)
 POSITIONS = ("좌상단", "우상단", "좌하단", "우하단", "중앙 상단", "중앙 하단")
 POSITION_ALIASES = {
@@ -41,8 +50,9 @@ DEFAULT = {
     "구간2사용": False, "구간2시작": "", "구간2끝": "",
     "구간3사용": False, "구간3시작": "", "구간3끝": "",
     "구간4사용": False, "구간4시작": "", "구간4끝": "",
-    "자동감지최소": 4.0,       # 자동 찾기: 이보다 짧은 구간은 버림(초)
+    "자동감지최소": 60.0,      # 자동 찾기: 이보다 짧은 구간은 버림(초) — 리포트는 보통 1분 이상
     "자동감지파랑": 0.35,      # 자동 찾기: 파란 배경으로 볼 비율(0~1)
+    "자동감지멘트": True,      # 자동 찾기: "기자입니다" 멘트로 끝점 보정·붙은 구간 나누기
     "로고1사용": False, "로고1파일": "", "로고1크기": 100.0, "로고1위치": "우상단",
     "로고1가로": 0.0, "로고1세로": 0.0,
     "로고2사용": False, "로고2파일": "", "로고2크기": 100.0, "로고2위치": "좌상단",
@@ -59,6 +69,7 @@ DEFAULT = {
 SECTION = "가로영상"
 # 같은 설정.ini 를 여러 번 읽지 않게 — (경로, 크기, 수정시각)이 그대로면 지난 결과를 씁니다
 _LAND_CACHE = {}
+_MIGRATED = {}
 
 
 def _f(v, default=0.0):
@@ -146,8 +157,17 @@ def load_land_settings(path=None, base=None):
             S["구간1끝"] = (fmt_clock(_f(S.get("구간끝"), 0))
                            if _f(S.get("구간끝"), 0) > 0 else "")
             S["구간1사용"] = True
-    S["자동감지최소"] = max(1.0, min(120.0, S["자동감지최소"]))
+    # v1.2.3 — 예전 기본값(4초)이 설정.ini 에 남아 있으면 1분(60초)으로 올립니다.
+    #   짧은 단편(10~20초)이 리포트로 잡혀 엉뚱하게 잘리던 원인이라, 4·그보다 짧은 값은 옛 기본값으로 봅니다.
+    if S["자동감지최소"] <= 4.0 + 1e-6:
+        S["자동감지최소"] = MIN_SEGMENT_DEFAULT
+        if not _MIGRATED.get("min"):
+            _MIGRATED["min"] = True
+            sm.log(f"  · 설정.ini 자동감지최소 가 옛 기본값(4초)이라 {MIN_SEGMENT_DEFAULT:g}초로 바꿔 씁니다 "
+                   "(1분보다 짧은 단편은 리포트로 보지 않습니다)")
+    S["자동감지최소"] = max(10.0, min(600.0, S["자동감지최소"]))
     S["자동감지파랑"] = max(0.05, min(0.95, S["자동감지파랑"]))
+    S["자동감지멘트"] = _b(S.get("자동감지멘트"), True)
     S["로고1크기"] = max(10.0, min(300.0, S["로고1크기"]))
     S["로고2크기"] = max(10.0, min(300.0, S["로고2크기"]))
     S["자막여백"] = max(0.0, min(300.0, S["자막여백"]))
@@ -507,34 +527,60 @@ def make_landscape_segments(ffmpeg, ffprobe, video, out_dir, S, logos, segments=
 
 # ---------------------------------------------------------------- 파란 배경 자동 찾기
 # (뉴스 스튜디오의 파란 배경 대신 그림·영상이 나오는 구간을 찾습니다)
-BLUE_ROIS = ((0.55, 0.90, 0.10, 0.55),     # 오른쪽 위 — 앵커 뒤 배경
-             (0.05, 0.20, 0.10, 0.55))     # 왼쪽 위 — 앵커 뒤 배경
+BLUE_ROI_LEFT = (0.05, 0.20, 0.10, 0.55)     # 왼쪽 위 — 앵커 뒤 배경
+BLUE_ROI_RIGHT = (0.55, 0.90, 0.10, 0.55)    # 오른쪽 위 — 앵커 뒤 배경
+BLUE_ROIS = (BLUE_ROI_RIGHT, BLUE_ROI_LEFT)  # (예전 순서 — 오른쪽, 왼쪽)
+
+
+def _region_blue_ratio(a):
+    """영역(높이×너비×3) 안에서 '진한 파랑' 픽셀 비율 (0~1)"""
+    import numpy as np
+    if a.size == 0:
+        return 0.0
+    a = a.astype(np.float32) / 255.0
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    mx = a.max(-1)
+    mn = a.min(-1)
+    d = mx - mn
+    sat = np.where(mx > 0, d / np.maximum(mx, 1e-6), 0.0)
+    den = np.where(d > 0, d, 1.0)
+    hue = np.where(mx == r, 60.0 * (((g - b) / den) % 6.0),
+                   np.where(mx == g, 60.0 * (((b - r) / den) + 2.0),
+                            60.0 * (((r - g) / den) + 4.0)))
+    mask = (hue >= 195) & (hue <= 255) & (sat >= 0.40) & (mx >= 0.12)
+    return float(mask.sum()) / float(mask.size)
+
+
+def _roi_ratio(rgb, roi):
+    """프레임의 한 ROI(비율 좌표 x1,x2,y1,y2) 만 따로 계산한 파랑 비율"""
+    h, w = rgb.shape[:2]
+    x1, x2, y1, y2 = roi
+    return _region_blue_ratio(rgb[int(y1 * h):int(y2 * h), int(x1 * w):int(x2 * w)])
+
+
+def _blue_ratios(rgb):
+    """좌측 상단·우측 상단을 각각 따로 계산 → (왼쪽, 오른쪽)
+
+    v1.2.3 — 예전에는 두 ROI 를 합쳐 평균을 냈기 때문에, 리포트 중 한쪽에만
+    파란 하늘·바다·CG 가 나와도 0.35 를 넘어 리포트 중간을 잘라 버렸습니다.
+    이제 양쪽이 '동시에' 스튜디오 파랑일 때만 파란 화면으로 봅니다.
+    """
+    return _roi_ratio(rgb, BLUE_ROI_LEFT), _roi_ratio(rgb, BLUE_ROI_RIGHT)
 
 
 def _blue_ratio(rgb, rois=BLUE_ROIS):
-    """프레임(높이×너비×3, 0~255) 에서 '진한 파랑' 픽셀 비율 (0~1)"""
-    import numpy as np
-    h, w = rgb.shape[:2]
-    hits = 0
-    area = 0
-    for x1, x2, y1, y2 in rois:
-        a = rgb[int(y1 * h):int(y2 * h), int(x1 * w):int(x2 * w)]
-        if a.size == 0:
-            continue
-        a = a.astype(np.float32) / 255.0
-        r, g, b = a[..., 0], a[..., 1], a[..., 2]
-        mx = a.max(-1)
-        mn = a.min(-1)
-        d = mx - mn
-        sat = np.where(mx > 0, d / np.maximum(mx, 1e-6), 0.0)
-        den = np.where(d > 0, d, 1.0)
-        hue = np.where(mx == r, 60.0 * (((g - b) / den) % 6.0),
-                       np.where(mx == g, 60.0 * (((b - r) / den) + 2.0),
-                                60.0 * (((r - g) / den) + 4.0)))
-        mask = (hue >= 195) & (hue <= 255) & (sat >= 0.40) & (mx >= 0.12)
-        hits += int(mask.sum())
-        area += int(mask.size)
-    return (hits / area) if area else 0.0
+    """(참고용) 두 ROI 를 합친 평균 — v1.2.2 까지 자동 찾기가 쓰던 값
+
+    자동 찾기는 v1.2.3 부터 _blue_ratios() 의 min() 을 씁니다.
+    """
+    vals = [_roi_ratio(rgb, roi) for roi in rois]
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def studio_blue(rgb, thr=0.35):
+    """이 화면이 '파란 스튜디오' 인지 — 좌·우 상단이 모두 파랑일 때만 참"""
+    left, right = _blue_ratios(rgb)
+    return min(left, right) >= float(thr)
 
 
 def _non_blue_runs(flags, step, min_duration, hold, merge_gap):
@@ -573,16 +619,126 @@ def _non_blue_runs(flags, step, min_duration, hold, merge_gap):
     return merged
 
 
+# ---------------------------------------------------------------- "기자입니다" 멘트 확인
+def _norm_text(text):
+    """비교용 — 띄어쓰기·문장부호를 지웁니다 ('기자 입니다.' → '기자입니다')"""
+    return re.sub(r"[\s.,!?·…\"'“”‘’()\[\]{}<>~\-—_/]", "", str(text or ""))
+
+
+def find_reporter_endings(words, marks=REPORTER_MARKS):
+    """단어 목록 [(시작, 끝, 글자), …] → '기자입니다' 로 끝난 발화의 끝 시각 목록
+
+    음성 인식이 '기자' / '입니다' 로 쪼개 놓아도 세 조각까지 합쳐 보고 찾습니다.
+    """
+    out = []
+    buf = []
+    for _t0, t1, text in (words or []):
+        piece = _norm_text(text)
+        if not piece:
+            continue
+        buf.append(piece)
+        joined = "".join(buf[-3:])
+        if any(joined.endswith(m) for m in marks):
+            out.append(float(t1))
+            buf.clear()
+    return sorted(out)
+
+
+def snap_and_split(start, end, endings, min_len=REPORT_MIN, max_len=REPORT_MAX, pad=REPORTER_PAD):
+    """'기자입니다' 가 끝난 지점들로 구간을 나누고 끝을 맞춥니다.
+
+    · 각 멘트 끝 + 여유(pad)를 자를 지점으로 보고, 그 지점이 들어오면 그 앞을 한 리포트로 봅니다.
+    · min_len(기본 60초) 보다 짧아지는 지점은 자르지 않고 지나갑니다.
+      (한 리포트가 짧게 잘려 사라지는 것보다, 남겨 두는 편이 낫습니다)
+    · 결과는 [(시작, 끝)] — min_len 보다 짧은 조각은 뻐립니다.
+    """
+    start = float(start)
+    end = float(end)
+    if end <= start:
+        return []
+    cuts = []
+    for e in sorted(float(x) for x in (endings or ())):
+        cut = min(end, e + float(pad))
+        if cut <= start or cut >= end:
+            continue
+        if cut - start < min_len:
+            continue                                   # 첫 조각이 1분보다 짧음 — 자르지 않음
+        if cuts and cut - cuts[-1] < min_len:
+            continue                                   # 앞에서 자른 뒤 1분이 안 됨
+        cuts.append(cut)
+    bounds = [start] + cuts + [end]
+    out = []
+    for a, b in zip(bounds, bounds[1:]):
+        if b - a >= min_len:
+            out.append((a, b))
+    if not out:
+        out.append((start, end))                      # 나눌 수 없었음 — 시각 판정 그대로
+    return out
+
+
+def refine_with_reporter_marks(segments, transcribe, min_len=REPORT_MIN, max_len=REPORT_MAX,
+                               pad=REPORTER_PAD, progress=None, should_stop=None,
+                               max_seconds=SPEECH_MAX_SECONDS):
+    """시각으로 찾은 구간을 '기자입니다' 멘트 기준으로 다듬습니다.
+
+    transcribe(시작, 길이) → [(시작, 끝, 글자), …] (구간 기준 시간) 또는 []
+    · 끝이 멘트에 맞춰지거나 붙은 구간이 나뉘면 '보정': '멘트' 로 표시합니다.
+    · 음성 인식을 쓸 수 없으면(미설치·실패) 원래 구간을 그대로 돌려줍니다(폴백).
+    """
+    out = []
+    used = 0.0
+    skipped = 0
+    for seg in segments or []:
+        if should_stop and should_stop():
+            break
+        s, e = float(seg["start"]), float(seg["end"])
+        dur = e - s
+        marks = []
+        if transcribe and used + dur <= float(max_seconds):
+            used += dur
+            if progress:
+                progress(f"「기자입니다」 멘트 확인 중… {fmt_clock(s)} ~ {fmt_clock(e)}")
+            try:
+                words = transcribe(s, dur) or []
+            except Exception as exc:
+                sm.log(f"  ※ 그 구간의 멘트 확인을 건너뜁니다: {exc}")
+                words = []
+            marks = [s + t for t in find_reporter_endings(words)]
+        elif transcribe:
+            skipped += 1
+        parts = [(s, e)]
+        if marks:
+            parts = snap_and_split(s, e, marks, min_len, max_len, pad)
+        for a, b in parts:
+            item = dict(seg)
+            item["start"] = round(a, 1)
+            item["end"] = round(b, 1)
+            item["duration"] = round(b - a, 1)
+            item["멘트"] = len(marks)
+            item["보정"] = "멘트" if marks else ""
+            out.append(item)
+        if marks and len(parts) > 1:
+            sm.log(f"  · 「기자입니다」 멘트 {len(marks)}곳 기준으로 {fmt_clock(s)}~{fmt_clock(e)} "
+                   f"구간을 {len(parts)}개로 나눴습니다")
+    if skipped and progress:
+        progress(f"  ※ 영상이 길어 뒤쪽 {skipped}개 구간은 그림 판정만으로 정리했습니다")
+    return out
+
+
 def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=1.0,
-                             width=160, height=90, blue_thr=0.35, min_duration=4.0,
+                             width=160, height=90, blue_thr=0.35,
+                             min_duration=MIN_SEGMENT_DEFAULT,
                              hold=2.5, merge_gap=1.0, progress=None, should_stop=None,
-                             ffprobe=None):
+                             ffprobe=None, S=None, speech=True):
     """파란 스튜디오 배경이 아닌(그림·영상 배경) 구간을 찾습니다.
 
     · 1초에 한 장(sample_fps)씩 작은 크기(160x90)로 받아, 화면 위쪽 좌·우 배경의
-      진한 파랑 비율을 봅니다. 파랑이 돌아오면 그 앞에서 구간이 끝난 것으로 봅니다.
+      진한 파랑 비율을 '각각' 봅니다. 양쪽이 모두 파랑이면 스튜디오 화면입니다.
+      (한쪽에만 하늘·바다·CG 가 나오는 리포트는 끊기지 않습니다)
     · hold 초 넘게 파랑이 이어져야 구간을 닫고(번쩍임 무시), min_duration 보다 짧은 구간은 버립니다.
-    돌려주는 값: [{'start','end','duration','blue_ratio'}, …]"""
+    · speech=True 이고 음성 인식을 쓸 수 있으면 "○○○ 기자입니다" 멘트로 끝점을 맞추고,
+      붙어 나온 긴 구간(예: 4분)을 리포트별로 나눕니다.
+    돌려주는 값: [{'start','end','duration','blue_ratio','멘트','보정'}, …]"""
     import numpy as np
     video = Path(video).resolve()
     total = (sm.video_duration(ffprobe, video) if ffprobe else 0.0) or _video_seconds(ffmpeg, video)
@@ -608,7 +764,8 @@ def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=1.0,
                 break
             arr = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3))
             bright = float(arr.mean()) / 255.0
-            ratio = _blue_ratio(arr)
+            left, right = _blue_ratios(arr)
+            ratio = min(left, right)      # 양쪽이 모두 파랑일 때만 '파란 스튜디오'
             # 아주 어두운 화면(검은 자막·페이드)은 파랑으로 봐서 잘못 자르지 않게 합니다
             is_picture = (ratio < float(blue_thr)) and bright >= 0.05
             flags.append(is_picture)
@@ -637,10 +794,38 @@ def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=1.0,
         idx = [i for i in range(len(flags)) if a - 0.01 <= i * step <= b]
         mean_ratio = (sum(ratios[i] for i in idx) / len(idx)) if idx else 0.0
         out.append({"start": round(s0 + a, 1), "end": round(s0 + b, 1),
-                    "duration": round(b - a, 1), "blue_ratio": round(mean_ratio, 3)})
+                    "duration": round(b - a, 1), "blue_ratio": round(mean_ratio, 3),
+                    "멘트": 0, "보정": ""})
     if progress:
         progress(f"그림 배경 구간 {len(out)}개를 찾았습니다")
+    if out and speech:
+        out = _refine_speech(ffmpeg, video, out, S, progress, should_stop)
     return out
+
+
+def _refine_speech(ffmpeg, video, segs, S, progress=None, should_stop=None):
+    """음성 인식으로 "기자입니다" 멘트를 찾아 구간을 다듬습니다 (없으면 그대로)."""
+    S = dict(S or {})
+    if not sm.whisper_available():
+        if progress:
+            progress("  ※ 음성 인식(faster-whisper)이 없어 그림 판정만으로 찾았습니다 — "
+                     "'실행.bat' 또는 [구성요소 설치]로 받으면 멘트 기준으로 더 정확해집니다")
+        return segs
+    sub = {"모델": S.get("모델") or "", "언어": S.get("언어") or "ko",
+           "부호제거": True, "최대글자": 24, "가속": S.get("가속") or "자동"}
+    with tempfile.TemporaryDirectory(prefix="ment_") as td:
+        tmp = Path(td)
+
+        def run(s, d):
+            return sm.transcribe(ffmpeg, video, s, d, tmp, sub)
+
+        refined = refine_with_reporter_marks(segs, run, progress=progress,
+                                            should_stop=should_stop)
+    changed = sum(1 for s in refined if s.get("보정"))
+    if progress:
+        progress(f"「기자입니다」 멘트 기준 보정 — {changed}개 구간" if changed
+                 else "「기자입니다」 멘트를 찾지 못해 그림 판정 그대로 두었습니다")
+    return refined
 
 
 def _video_seconds(ffmpeg, video):
@@ -687,7 +872,7 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
         tmp = Path(t)
         chunks = []
         if S.get("자막사용"):
-            sub_S = {"모델": S.get("모델") or "large-v3-turbo", "언어": S.get("언어") or "",
+            sub_S = {"모델": S.get("모델") or "", "언어": S.get("언어") or "",
                      "부호제거": S.get("부호제거", True), "최대글자": S.get("최대글자", 24),
                      "가속": S.get("가속") or "자동", "가속도": ""}
             if should_stop and should_stop():

@@ -2,12 +2,12 @@
 # -*- coding: utf-8 -*-
 """쇼츠 메이커 — 윈도우 설치형(Setup.exe) 빌드
 
-    python3 build_installer.py                # dist/Shortmaker-Setup-v1.2.2.exe
+    python3 build_installer.py                # dist/Shortmaker-Setup-v1.2.3.exe
     python3 build_installer.py --stage only   # 묶을 내용(payload)만 만들고 멈춤
     python3 build_installer.py --verify       # 만든 Setup.exe 안을 다시 열어 확인
 
 만드는 것
-    dist/Shortmaker-Setup-v1.2.2.exe
+    dist/Shortmaker-Setup-v1.2.3.exe
       → %LOCALAPPDATA%\\Shortmaker 에 설치, 바탕화면·시작 메뉴 바로가기, 제거 프로그램
       → 파이썬이 없는 PC 에서도 실행되도록 윈도우용 파이썬 3.12(tkinter 포함)를 함께 넣습니다.
 
@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -196,7 +196,8 @@ READ_ME = """{app} v{ver} — 설치형 (Windows PC)
   처음 열면 [처음 실행 준비] 창이 뜨고, 아래 것을 인터넷에서 받아 설치합니다.
     · ffmpeg               약 100MB   영상 자르기·합치기 (필수)
     · 음성 인식 라이브러리   약 300MB   AI 말자막 (필수)
-    · 말자막 모델           small 약 0.5GB / large-v3-turbo 약 1.6GB (설정에서 고름)
+    · 말자막 모델           GPU PC = large-v3-turbo 약 1.6GB / GPU 없는 PC = small 약 0.5GB
+                          (자동 — 설정.ini [자막] 모델 에서 직접 고를 수도 있습니다)
     · 유튜브 업로드 라이브러리 약 30MB   (자동 업로드에만 씀)
   창에서 [예]를 누르면 진행률이 보이며 받습니다. 한 번만 받으면 다음부터는 바로 켜집니다.
   나중에 받으려면 → 창의 [옵션·성능] 카드 → [구성요소 설치]

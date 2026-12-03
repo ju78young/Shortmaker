@@ -321,7 +321,7 @@ class App:
         sm.LOG_HOOK = lambda line: self.q.put(line)
         self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
 
-        root.title("쇼츠 메이커 v1.2.2 · 제작자 Jang Juyoung")
+        root.title("쇼츠 메이커 v1.2.3 · 제작자 Jang Juyoung")
         try:
             sw, sh = int(root.winfo_screenwidth()), int(root.winfo_screenheight())
         except Exception:
@@ -1124,7 +1124,7 @@ class App:
         left.pack(side="left", padx=(14, 6), pady=9)
         self.tb_left = left
         tk.Label(left, text="🎬 쇼츠 메이커", bg=CARD, fg=HEAD, font=F_APP).pack(side="left")
-        tk.Label(left, text="v1.2.2", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
+        tk.Label(left, text="v1.2.3", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
             side="left", padx=(6, 10), pady=(9, 0))
         self.l_credit = tk.Label(left, text="제작자 Jang Juyoung", bg=CARD, fg="#5b6b7c",
                                  font=(FONT_NAME, 10, "bold"))

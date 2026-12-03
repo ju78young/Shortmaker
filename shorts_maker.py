@@ -176,9 +176,11 @@ GPU정밀도 = float16
 [자막]
 ; 말자막 넣기: 예 / 아니오
 사용 = 예
-; 음성 인식 모델: small(빠름) / medium / large-v3-turbo(추천) / large-v3(가장 정확, 느림)
+; 음성 인식 모델: 자동(권장 — 이 PC 에 맞춰 고름) / small / medium / large-v3-turbo / large-v3
+;   자동 = NVIDIA GPU · Apple Silicon 맥이면 large-v3-turbo, GPU 가 없는 PC 면 small(빠름)
+;   직접 적으면 그대로 씁니다 — CPU 뿐인 PC 에서 large-v3-turbo 는 매우 느립니다.
 ; 처음 쓸 때 모델을 내려받습니다(수백 MB~1.5GB).
-모델 = large-v3-turbo
+모델 = 자동
 ; 언어: ko = 한국어, en = 영어, 비우면 자동 감지
 언어 = ko
 ; 글꼴: 글꼴 파일 경로와 글꼴 이름을 함께 적어 주세요.
@@ -230,8 +232,11 @@ GPU정밀도 = float16
 구간4사용 = False
 구간4시작 =
 구간4끝 =
-자동감지최소 = 4
+자동감지최소 = 60
 자동감지파랑 = 0.35
+; 자동 찾기 결과를 "기자입니다" 멘트로 다시 다듬기: 예 / 아니오 (예 = 음성 인식 모델 필요)
+;   리포트가 끝나는 "○○○ 기자입니다" 시점에 구간 끝을 맞추고, 4분처럼 붙은 구간을 나눕니다.
+자동감지멘트 = 예
 ; 예전 판과 호환 — 구간1 과 같은 뜻
 구간시작 = 0
 구간끝 = 0
@@ -550,7 +555,7 @@ def load_settings():
     fit = s("배경", "이미지맞춤").lower()
     fit = "원래크기" if fit in ("원래크기", "원본크기", "원본", "축소만", "actual", "none", "no") else "자동"
 
-    return {
+    out = {
         "기본길이": n("기본", "기본길이_초", float),
         "crf": n("기본", "화질_CRF"),
         "가속": _mode(s("성능", "가속")),
@@ -615,6 +620,10 @@ def load_settings():
         "유튜브태그": s("유튜브", "기본태그"),
         "유튜브카테고리": s("유튜브", "카테고리") or "22",
     }
+    # v1.2.3 — 모델 칸이 비었거나 '자동'이면 이 PC 에 맞는 값을 고릅니다.
+    #   GPU PC = large-v3-turbo · beam 5 / GPU 가 없는 PC = small · beam 2
+    out["모델"], out["beam"] = whisper_settings(out)
+    return out
 
 
 # ---------------------------------------------------------------- 유튜브 업로드 설정
@@ -887,6 +896,84 @@ def _cuda_available_impl():
     return _cuda_state["cuda"]
 
 
+# ---------------------------------------------------------------- PC 성능 자동 판별 (v1.2.3)
+# NVIDIA GPU(CUDA)나 Apple Silicon(M4·arm64)이 없는 PC 에서는 무거운 기본값 대신
+# 가벼운 값(small · beam 2 · libx264 veryfast)을 자동으로 씁니다.
+# 기능을 없애지 않고 '느린 PC 에서도 쓸 만한 속도'만 맞춥니다.
+WHISPER_GPU_MODEL = "large-v3-turbo"     # GPU PC 기본값 (정확)
+WHISPER_CPU_MODEL = "small"              # GPU 가 없는 PC 기본값 (약 0.5GB · 빠름)
+WHISPER_GPU_BEAM = 5                     # GPU PC 기본값
+WHISPER_CPU_BEAM = 2                     # GPU 가 없는 PC — 탐색 폭을 줄여 2~3배 빠르게
+CPU_X264_PRESET = "veryfast"             # CPU(libx264) 로 인코딩할 때만 쓰는 preset
+AUTO_WORDS = ("", "자동", "auto", "자동(권장)", "자동선택")
+_mps_state = {}
+_whisper_note = {"done": False}
+
+
+def mps_available():
+    """Apple GPU(Metal)를 쓸 수 있는지 — Apple Silicon(arm64) 맥이면 참.
+    인텔 맥이면 torch 의 MPS 가 있으면 참(한 번만 확인)."""
+    if not IS_MAC:
+        return False
+    if "ok" not in _mps_state:
+        ok = platform_machine() in ("arm64", "aarch64")
+        if not ok:
+            try:
+                import torch
+                ok = bool(torch.backends.mps.is_available())
+            except Exception:
+                ok = False
+        _mps_state["ok"] = ok
+    return _mps_state["ok"]
+
+
+def has_fast_gpu():
+    """이 PC 가 GPU 가속(NVIDIA CUDA 또는 Apple Silicon)을 쓸 수 있는지.
+    · 윈도우·리눅스 = ctranslate2 가 보는 CUDA 장치
+    · 맥 = Apple Silicon(arm64) 또는 Metal(MPS)"""
+    if IS_MAC:
+        return mps_available()
+    return cuda_available()
+
+
+def whisper_settings(S=None):
+    """이 PC 에 맞춘 음성 인식 값 → (모델, beam_size)
+
+    · 설정.ini [자막] 모델 이 비었거나 '자동'이면 → GPU PC = large-v3-turbo · beam 5,
+      GPU 가 없는 PC = small · beam 2
+    · 사용자가 직접 모델을 적었으면 그대로 존중합니다(beam 5).
+      단, 예전 판의 기본값(large-v3-turbo)이 설정.ini 에 남아 있는 GPU 없는 PC 는
+      기본값으로 보고 small 로 낮춥니다 — 1.6GB 모델을 CPU 로 돌리면 몇 배나 느려지기 때문입니다.
+    """
+    S = S or {}
+    gpu = has_fast_gpu()
+    raw = str(S.get("모델") or "").strip()
+    auto = raw.lower() in AUTO_WORDS
+    legacy_default = (raw == WHISPER_GPU_MODEL)
+    if auto or (legacy_default and not gpu):
+        if gpu:
+            return WHISPER_GPU_MODEL, WHISPER_GPU_BEAM
+        return WHISPER_CPU_MODEL, WHISPER_CPU_BEAM
+    return raw, WHISPER_GPU_BEAM
+
+
+def whisper_note(S=None):
+    """음성 인식 값이 '자동'으로 정해졌을 때 한 번만 남기는 안내 줄"""
+    model, beam = whisper_settings(S)
+    where = "GPU 가속" if has_fast_gpu() else "GPU 없는 PC(CPU)라 자동으로 가볍게"
+    return f"음성 인식: {model} · beam {beam} ({where})"
+
+
+def whisper_available():
+    """음성 인식을 실제로 돌릴 수 있는지 — faster-whisper 또는 맥 MLX"""
+    try:
+        import faster_whisper  # noqa: F401
+        return True
+    except ImportError:
+        pass
+    return IS_MAC and mlx_available()
+
+
 def gpu_names():
     """nvidia-smi 로 GPU 이름 목록 (없으면 [])"""
     if "names" not in _gpu_names_cache:
@@ -1003,13 +1090,13 @@ def mlx_model_name(name):
     return MLX_MODELS["large-v3-turbo"]
 
 
-def transcribe_mlx(wav, S):
+def transcribe_mlx(wav, S, name=None):
     """Apple GPU(MLX) 음성 인식 — 성공하면 단어 목록, 실패하면 None(→ faster-whisper 로 넘어감)"""
     try:
         import mlx_whisper
     except Exception:
         return None
-    name = mlx_model_name(S.get("모델"))
+    name = mlx_model_name(name or S.get("모델") or whisper_settings(S)[0])
     try:
         log(f"  음성 인식 중... (Apple GPU MLX · {name.rsplit('/', 1)[-1]})")
         t0 = time.time()
@@ -2028,7 +2115,7 @@ def transcribe(ffmpeg, video, start, dur, tmp, S):
         log("  소리가 없는 영상이라 자막을 건너뜁니다.")
         return []
     if use_mlx:
-        words = transcribe_mlx(wav, S)
+        words = transcribe_mlx(wav, S, whisper_settings(S)[0])
         if words is not None:
             return words
     if not have_fw:
@@ -2041,14 +2128,18 @@ def transcribe(ffmpeg, video, start, dur, tmp, S):
     if audio.size == 0:
         return []
     try:
-        model = get_model(S["모델"], S)
+        model_name, beam = whisper_settings(S)
+        if not _whisper_note["done"]:
+            _whisper_note["done"] = True
+            log("  " + whisper_note(S))
+        model = get_model(model_name, S)
         dev, ctype = _model_used
         where = f"GPU {ctype}" if dev == "cuda" else f"CPU {ctype}"
-        log(f"  음성 인식 중... ({where})")
+        log(f"  음성 인식 중... ({where} · {model_name} · beam {beam})")
         t0 = time.time()
         segments, _ = model.transcribe(
             audio, language=S["언어"] or None, word_timestamps=True,
-            vad_filter=True, beam_size=5,
+            vad_filter=True, beam_size=beam,
         )
         words = []
         for seg in segments:
@@ -2348,7 +2439,9 @@ def encoder_args(name, S):
         # 맥(Apple GPU): CRF 가 없어 비트레이트로 품질을 정합니다. -allow_sw = 소프트웨어로도 시도
         return ["-c:v", "h264_videotoolbox", "-b:v", "8M", "-maxrate", "12M",
                 "-bufsize", "24M", "-allow_sw", "1", "-prio_speed", "1"]
-    return ["-c:v", "libx264", "-preset", "medium", "-crf", str(S["crf"])]
+    # CPU(libx264) 로 인코딩할 때 — GPU 인코더가 없는 PC 는 화면이 오래 멈추지 않도록
+    # 변환 속도를 우선합니다(medium → veryfast). 화질 차이는 눈에 띄지 않습니다.
+    return ["-c:v", "libx264", "-preset", CPU_X264_PRESET, "-crf", str(S["crf"])]
 
 
 def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, bg=None):
