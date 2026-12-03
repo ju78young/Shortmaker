@@ -128,7 +128,7 @@ def test_app_files_complete():
           all((HERE / f).exists() for f in bi.APP_FILES),
           str([f for f in bi.APP_FILES if not (HERE / f).exists()]))
     check("설치형 버전 = 앱 버전", bi.VERSION == sm.APP_VERSION, f"{bi.VERSION}/{sm.APP_VERSION}")
-    check("버전이 1.3.1", sm.APP_VERSION == "1.3.1", sm.APP_VERSION)
+    check("버전이 1.3.2", sm.APP_VERSION == "1.3.2", sm.APP_VERSION)
 
 
 def test_install_verifier():

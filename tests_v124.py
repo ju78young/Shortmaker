@@ -87,6 +87,7 @@ def make_panel(video=None, total=100.0, starts=None, ends=None, basis=(1, "시�
     p._found_i = 0
     p.pv_clock = base.FakeVar("")
     p.pv_basis_text = base.FakeVar("")
+    p.playing_text = base.FakeVar("▶ 1초 넘김")     # v1.3.2 — ▶ 1초 넘김 / ⏸ 정지
     p.found_btn_text = base.FakeVar("")
     p.pv_label = FakeLabel("")
     p.seg_labels = {i: FakeLabel("") for i in range(1, lm.SEGMENTS + 1)}
@@ -591,7 +592,7 @@ def test_updater():
     import updater
 
     check("APP_VERSION 과 updater.CURRENT 가 같음",
-          updater.CURRENT == sm.APP_VERSION == "1.3.1", f"{updater.CURRENT}/{sm.APP_VERSION}")
+          updater.CURRENT == sm.APP_VERSION == "1.3.2", f"{updater.CURRENT}/{sm.APP_VERSION}")
     check("'v1.2.10' → (1,2,10)", updater.parse_version("v1.2.10") == (1, 2, 10),
           str(updater.parse_version("v1.2.10")))
     check("'1.2' → (1,2)", updater.parse_version("1.2") == (1, 2))

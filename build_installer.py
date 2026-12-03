@@ -2,12 +2,12 @@
 # -*- coding: utf-8 -*-
 """쇼츠 메이커 — 윈도우 설치형(Setup.exe) 빌드
 
-    python3 build_installer.py                # dist/Shortmaker-Setup-v1.3.1.exe
+    python3 build_installer.py                # dist/Shortmaker-Setup-v1.3.2.exe
     python3 build_installer.py --stage only   # 묶을 내용(payload)만 만들고 멈춤
     python3 build_installer.py --verify       # 만든 Setup.exe 안을 다시 열어 확인
 
 만드는 것
-    dist/Shortmaker-Setup-v1.3.1.exe
+    dist/Shortmaker-Setup-v1.3.2.exe
       → %LOCALAPPDATA%\\Shortmaker 에 설치, 바탕화면·시작 메뉴 바로가기, 제거 프로그램
       → 파이썬이 없는 PC 에서도 실행되도록 윈도우용 파이썬 3.12(tkinter 포함)를 함께 넣습니다.
 
@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"

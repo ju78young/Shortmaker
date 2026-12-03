@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.1"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "1.3.2"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 
 def _bundle_dir():
@@ -1571,6 +1571,8 @@ def download_youtube(url, out_dir=None, ffmpeg=None, max_height=YOUTUBE_MAX_HEIG
 
 # ---------------------------------------------------------------- 시간 파일
 # 시간 표기: 3:10 / 1:05:00 / 190 / 3분10초 / 3분 / 40초 / 1시간5분 / 1시간 5분 10초
+#   v1.3.2 — 콜론 없이 숫자만 적어도 분·초로 알아듣습니다.
+#     45 → 00:45(초) · 530 → 05:30 · 1020 → 10:20 · 102030 → 10:20:30
 _COLON = r"\d+(?::\d{1,2}){1,2}(?:\.\d+)?"
 _KOR = r"(?:\d+\s*시간)?\s*(?:\d+\s*분)?\s*(?:\d+(?:\.\d+)?\s*초)?"
 _PLAIN = r"\d+(?:\.\d+)?"
@@ -1580,14 +1582,52 @@ LINE_RE = re.compile(
 )
 
 
+def parse_plain_digits(s):
+    """콜론 없는 숫자만 → 초 (v1.3.2)
+
+    · 1~2자리  '45' → 45초 · '30' → 30초
+    · 3~4자리  '530' → 5분 30초 · '1020' → 10분 20초
+    · 5~6자리  '102030' → 10시 20분 30초
+    · 그보다 길면 예전처럼 초로 봅니다
+    """
+    d = re.sub(r"\D", "", str(s or ""))
+    n = len(d)
+    if not d:
+        raise ValueError(f"시간 형식 오류: '{s}'")
+    if n <= 2:
+        return float(int(d))
+    if n <= 4:
+        m, sec = int(d[:-2]), int(d[-2:])
+        if sec < 60:                        # 5:30 · 10:20 — 뒤 두 자리가 초
+            return float(m * 60 + sec)
+        return float(d)                     # '190' 처럼 초 자리가 60을 넘으면 그냥 초로
+    if n <= 6:
+        h, m, sec = int(d[:-4]), int(d[-4:-2]), int(d[-2:])
+        if m < 60 and sec < 60:             # 10:20:30
+            return float(h * 3600 + m * 60 + sec)
+        return float(d)
+    return float(d)
+
+
+def fmt_plain_digits(sec):
+    """초 → '10:20' (콜론 없는 숫자 규칙으로 다시 적을 수 있는 모양)"""
+    return fmt_time(sec)
+
+
 def parse_time(s):
-    """'190', '3:10', '1:05:00', '3분10초', '1시간 5분' -> 초"""
+    """'190', '3:10', '1:05:00', '3분10초', '1시간 5분' -> 초
+
+    v1.3.2 — 콜론도 단위도 없는 숫자만 있으면 자리수로 분·초를 알아듣습니다
+      '45' → 45초 · '530' → 5분 30초 · '1020' → 10분 20초 · '102030' → 10:20:30
+    """
     s = s.strip()
     if re.fullmatch(_COLON, s):
         sec = 0.0
         for part in s.split(":"):
             sec = sec * 60 + float(part)
         return sec
+    if re.fullmatch(r"\d+", s):
+        return parse_plain_digits(s)
     if re.fullmatch(_PLAIN, s):
         return float(s)
     m = re.fullmatch(r"(?:(\d+)\s*시간)?\s*(?:(\d+)\s*분)?\s*(?:(\d+(?:\.\d+)?)\s*초)?", s)
