@@ -1,11 +1,17 @@
 # -*- coding: utf-8 -*-
-"""업데이트 확인·내려받기 — 쇼츠 메이커 v1.3.2
+"""업데이트 확인·내려받기 — 쇼츠 메이커 v1.3.3
 
 창 위쪽 [🔄 업데이트 확인] 이 이 파일을 씁니다.
   · GitHub `ju78young/Shortmaker` 의 최신 릴리즈(releases/latest)를 봅니다.
   · 지금 버전보다 새 버전이면 설치 파일을 내려받아 실행합니다.
       윈도우 → Shortmaker-Setup-vX.Y.Z.exe (설치 창이 열리고, 새 버전이 덮어씁니다)
       맥     → Shortmaker-X.Y.Z-macOS-arm64.dmg (디스크 이미지가 열립니다)
+
+내려받는 곳 (v1.3.3)
+  설치 폴더가 아니라 윈도우 임시 폴더(%TEMP%\\Shortmaker-update)에 받습니다.
+  v1.3.2 까지는 설치 폴더 안(업데이트\\)에 받았는데, 설치형은 그 폴더가 곧 설치 폴더라
+  설치 프로그램이 '설치 폴더에서 도는 프로세스'를 닫을 때 자기 자신(Setup.exe)까지
+  끝나 버려 설치가 조용히 사라졌습니다.
 
 네트워크·깃허브가 막혀 있으면 조용히 실패하고 창에서 안내만 합니다.
 """
@@ -15,6 +21,7 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -141,7 +148,34 @@ def download(url, dest, progress=None, should_stop=None, timeout=30.0):
 
 
 def download_dir():
-    return sm.BASE / "업데이트"
+    """내려받은 설치 파일을 둘 폴더 — 설치 폴더 '밖' 이어야 합니다 (v1.3.3)
+
+    설치형에서 sm.BASE 는 곧 설치 폴더입니다. 그 안에 Setup.exe 를 받아 두면
+    설치 프로그램이 설치 폴더의 프로세스를 정리할 때 자기 자신까지 닫혀 설치가 되지 않습니다.
+    윈도우 임시 폴더를 먼저 쓰고, 쓸 수 없을 때만 다른 곳으로 물러납니다.
+    """
+    cands = [Path(tempfile.gettempdir()) / "Shortmaker-update",
+             Path.home() / "Shortmaker-update"]
+    for cand in cands:
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / ".쓰기확인"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return cand
+        except Exception:
+            continue
+    return cands[0]
+
+
+def download_dir_is_outside_install(download=None, base=None):
+    """내려받는 폴더가 설치 폴더(쓰는 폴더) 밖인가 — 검사·설명용 (v1.3.3)"""
+    try:
+        d = Path(download or download_dir()).resolve()
+        b = Path(base or sm.BASE).resolve()
+    except Exception:
+        return False
+    return b != d and b not in d.parents
 
 
 def run_installer(path):

@@ -2,12 +2,12 @@
 # -*- coding: utf-8 -*-
 """쇼츠 메이커 — 윈도우 설치형(Setup.exe) 빌드
 
-    python3 build_installer.py                # dist/Shortmaker-Setup-v1.3.2.exe
+    python3 build_installer.py                # dist/Shortmaker-Setup-v1.3.3.exe
     python3 build_installer.py --stage only   # 묶을 내용(payload)만 만들고 멈춤
     python3 build_installer.py --verify       # 만든 Setup.exe 안을 다시 열어 확인
 
 만드는 것
-    dist/Shortmaker-Setup-v1.3.2.exe
+    dist/Shortmaker-Setup-v1.3.3.exe
       → %LOCALAPPDATA%\\Shortmaker 에 설치, 바탕화면·시작 메뉴 바로가기, 제거 프로그램
       → 파이썬이 없는 PC 에서도 실행되도록 윈도우용 파이썬 3.12(tkinter 포함)를 함께 넣습니다.
 
@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -372,25 +372,35 @@ Function OpenReadme
 FunctionEnd
 
 Function un.KillRunning
+  ; v1.3.3 — 설치 폴더에서 도는 '프로그램 본체'(파이썬·ffmpeg)만 닫습니다.
+  ;   v1.3.2 까지는 설치 폴더 아래 프로세스를 모두 닫아서, 설치 폴더\업데이트 에 받아 둔
+  ;   Setup.exe 자기 자신까지 끝나 버렸습니다(설치 창이 조용히 사라짐).
+  ;   설치 프로그램 자신과 그 자식 프로세스는 절대 닫지 않습니다.
   System::Call 'kernel32::SetEnvironmentVariable(t "SM_INSTALL_DIR", t "$INSTDIR")'
-  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
+  System::Call 'kernel32::GetCurrentProcessId() i .r1'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SM_SELF_PID", t "$1")'
+  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"$$names=@('python.exe','pythonw.exe','ffmpeg.exe','ffprobe.exe'); $$self=[int]$$env:SM_SELF_PID; Get-CimInstance Win32_Process | Where-Object { $$_.Name -and ($$names -contains $$_.Name.ToLower()) -and $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) -and $$_.ProcessId -ne $$self -and $$_.ParentProcessId -ne $$self } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
   Pop $0
   Sleep 900
 FunctionEnd
 
 Function KillRunning
-  ; v1.3.0 — 설치 폴더에서 돌고 있는 프로그램만 조용히 닫습니다.
+  ; v1.3.3 — 설치 폴더에서 도는 '프로그램 본체'(파이썬·ffmpeg)만 조용히 닫습니다.
   ;   덮어쓰기 설치 때 pythonw.exe 가 파일을 띠고 있어 오류가 나는 것을 막습니다.
-  ;   (다른 폴더의 파이썬 프로그램은 건드리지 않습니다)
+  ;   대상 이름을 python.exe·pythonw.exe·ffmpeg.exe·ffprobe.exe 로 제한하고,
+  ;   설치 프로그램 자신($1)과 그 자식은 건너뜁니다 — v1.3.2 까지 설치 폴더\업데이트 에
+  ;   받아 둔 Setup.exe 가 자기 자신을 닫아 설치가 사라지던 문제의 수정입니다.
   System::Call 'kernel32::SetEnvironmentVariable(t "SM_INSTALL_DIR", t "$INSTDIR")'
-  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
+  System::Call 'kernel32::GetCurrentProcessId() i .r1'
+  System::Call 'kernel32::SetEnvironmentVariable(t "SM_SELF_PID", t "$1")'
+  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"$$names=@('python.exe','pythonw.exe','ffmpeg.exe','ffprobe.exe'); $$self=[int]$$env:SM_SELF_PID; Get-CimInstance Win32_Process | Where-Object { $$_.Name -and ($$names -contains $$_.Name.ToLower()) -and $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) -and $$_.ProcessId -ne $$self -and $$_.ParentProcessId -ne $$self } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
   Pop $0
   Sleep 900
 FunctionEnd
 
 Section "@APP@" SecMain
   SetShellVarContext current
-  Call KillRunning        ; 돌고 있는 예전 버전을 먼저 닫고 덮어쓰기 (v1.3.0)
+  Call KillRunning        ; 돌고 있는 예전 버전(파이썬·ffmpeg)을 먼저 닫고 덮어쓰기 (v1.3.0)
   SetOutPath "$INSTDIR"
   File /r "@FILES@\*.*"
 
@@ -687,6 +697,25 @@ def verify(exe: Path) -> bool:
             problems.append("license_config.json 에 test_keys 가 들어 있습니다")
     except Exception as e:
         problems.append(f"license_config.json 읽기 실패: {e}")
+
+    # v1.3.3 — 설치 프로그램이 자기 자신(Setup.exe)을 닫지 않는지 스크립트에서 확인합니다.
+    #   v1.3.2 까지는 '설치 폴더 아래 프로세스'를 모두 닫아, 설치 폴더\업데이트 에서 돌던
+    #   Setup.exe 스스로 끝나 버려 설치가 조용히 사라졌습니다.
+    nsi = BUILD / "installer.nsi"
+    try:
+        script = nsi.read_text(encoding="utf-8-sig", errors="replace")
+    except Exception as e:
+        problems.append(f"installer.nsi 를 읽지 못했습니다: {e}")
+    else:
+        if script.count("Function KillRunning") < 1 or script.count("Function un.KillRunning") < 1:
+            problems.append("KillRunning 함수(설치·제거)가 들어 있지 않습니다")
+        for name in ("pythonw.exe", "python.exe", "ffmpeg.exe", "ffprobe.exe"):
+            if name not in script:
+                problems.append(f"KillRunning 종료 대상에 {name} 이 없습니다")
+        if "SM_SELF_PID" not in script:
+            problems.append("KillRunning 이 자기 자신(설치 프로그램)을 건너뛰지 않습니다")
+        if "ExecutablePath -like" not in script:
+            problems.append("KillRunning 이 설치 폴더 밖 프로세스까지 건드릴 수 있습니다")
 
     # v1.3.1 — 설치 파일을 실제로 풀어, 프로그램이 import 하는 모듈이 다 들어갔는지 확인합니다.
     #   (v1.3.0 은 APP_FILES 목록에서 빠진 updater.py 때문에 설치형이 조용히 죽었습니다 —

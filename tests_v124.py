@@ -592,7 +592,9 @@ def test_updater():
     import updater
 
     check("APP_VERSION 과 updater.CURRENT 가 같음",
-          updater.CURRENT == sm.APP_VERSION == "1.3.2", f"{updater.CURRENT}/{sm.APP_VERSION}")
+          updater.CURRENT == sm.APP_VERSION
+          and tuple(int(x) for x in sm.APP_VERSION.split(".")) >= (1, 3, 2),
+          f"{updater.CURRENT}/{sm.APP_VERSION}")
     check("'v1.2.10' → (1,2,10)", updater.parse_version("v1.2.10") == (1, 2, 10),
           str(updater.parse_version("v1.2.10")))
     check("'1.2' → (1,2)", updater.parse_version("1.2") == (1, 2))

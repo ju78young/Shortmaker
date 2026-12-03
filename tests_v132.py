@@ -453,9 +453,10 @@ def test_settings_and_version():
 
     import updater
     import build_installer as bi
-    check("앱 버전 1.3.2", sm.APP_VERSION == "1.3.2", sm.APP_VERSION)
-    check("설치형 버전도 1.3.2", bi.VERSION == "1.3.2", bi.VERSION)
-    check("업데이트 확인 버전도 1.3.2", updater.CURRENT == "1.3.2", updater.CURRENT)
+    cur = tuple(int(x) for x in sm.APP_VERSION.split("."))
+    check("앱 버전이 1.3.2 이상", cur >= (1, 3, 2), sm.APP_VERSION)
+    check("설치형 버전 = 앱 버전", bi.VERSION == sm.APP_VERSION, f"{bi.VERSION}/{sm.APP_VERSION}")
+    check("업데이트 확인 버전도 앱 버전과 같음", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
     usage = (HERE / "사용법.txt").read_text(encoding="utf-8", errors="ignore")
     check("사용법에 v1.3.2 안내", "v1.3.2" in usage)
