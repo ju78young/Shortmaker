@@ -13,6 +13,7 @@ import queue
 import sys
 import threading
 import tkinter as tk
+import traceback
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -21,27 +22,94 @@ FROZEN = bool(getattr(sys, "frozen", False))
 HERE = (Path(getattr(sys, "_MEIPASS", "") or Path(sys.executable).resolve().parent)
         if FROZEN else Path(__file__).resolve().parent)
 sys.path.insert(0, str(HERE))
-import shorts_maker as sm  # noqa: E402
-import license_manager as lic  # noqa: E402   정품 인증
-import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
-import mode_ui  # noqa: E402                  v1.2.2 — 구간 4개 · 썸네일 17종 · 16:9 유튜브 받기
-import updater  # noqa: E402                  v1.3.0 — 최신 릴리즈 확인·내려받기
-import ui_widgets as uw  # noqa: E402         v1.2.1 — 큰 체크·라디오 · 창 크기 맞춤
 
-# 창 프로그램(pythonw·.app)은 콘솔이 없어 출력할 곳이 없음 → 쓰는 폴더의 오류기록.txt 로 보냄
-# (음성 인식 모델 다운로드 진행 표시 등이 출력할 곳이 없어 멈추는 것도 막음)
-# 맥 .app 은 꾸러미 안이 읽기 전용이라 sm.BASE(~/Documents/Shortmaker)에 씁니다.
+
+# 창 프로그램(pythonw·.app)은 콘솔이 없어 출력할 곳이 없음 → 쓰는 폴더의 오류기록.txt 로 보냅니다.
+# v1.3.1 — 이 설정을 프로그램 파일 import 보다 **먼저** 합니다. (예전에는 import 가 실패하면
+#   기록할 곳도 없이 조용히 죽였습니다 — v1.3.0 설치형이 updater.py 가 빠져 안 열리던 사고)
+# 맥 .app 은 꾸러미 안이 읽기 전용이라 ~/Documents/Shortmaker 에 씁니다.
+def _log_dir():
+    """오류기록을 쓸 폴더 — 설치 폴더(윈도우) 또는 ~/Documents/Shortmaker(맥 .app)"""
+    if FROZEN and sys.platform == "darwin":
+        cands = (Path.home() / "Documents" / "Shortmaker",
+                 Path.home() / "Library" / "Application Support" / "Shortmaker")
+    elif FROZEN:
+        cands = (Path(sys.executable).resolve().parent, HERE)
+    else:
+        cands = (HERE,)
+    for cand in cands:
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / ".쓰기확인"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return cand
+        except Exception:
+            continue
+    return cands[0]
+
+
+_SINK = None
 if sys.stdout is None or sys.stderr is None:
     try:
-        sm.BASE.mkdir(parents=True, exist_ok=True)
-        _sink = open(sm.BASE / "오류기록.txt", "a", encoding="utf-8", buffering=1)
+        _SINK = open(_log_dir() / "오류기록.txt", "a", encoding="utf-8", buffering=1)
     except Exception:
-        _sink = None
-    if _sink is not None:
-        sys.stdout = sys.stdout or _sink
-        sys.stderr = sys.stderr or _sink
+        _SINK = None
+    if _SINK is not None:
+        sys.stdout = sys.stdout or _SINK
+        sys.stderr = sys.stderr or _SINK
+
+
+def _log_exc_text():
+    """마지막 예외를 글자로 — 기록지에 쓰고 창에도 짧게 보여 줍니다"""
+    text = traceback.format_exc()
+    try:
+        print(text, flush=True)
+    except Exception:
+        pass
+    return text
+
+
+sys.excepthook = lambda tp, val, tb: print("".join(traceback.format_exception(tp, val, tb)), flush=True)
+
+# 프로그램 파일은 하나라도 빠지면 창이 뜨지 않습니다 → 실패하면 이유를 남기고 알려 줍니다
+try:
+    import shorts_maker as sm  # noqa: E402
+    import license_manager as lic  # noqa: E402   정품 인증
+    import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
+    import mode_ui  # noqa: E402                  v1.2.2 — 구간 4개 · 썸네일 17종 · 16:9 유튜브 받기
+    import ui_widgets as uw  # noqa: E402         v1.2.1 — 큰 체크·라디오 · 창 크기 맞춤
+except Exception:
+    _tb = _log_exc_text()
+    try:
+        messagebox.showerror(
+            "쇼츠 메이커",
+            "프로그램을 시작하지 못했습니다.\n\n"
+            + _tb.strip().splitlines()[-1] + "\n\n"
+            "설치 파일을 다시 받아 덮어쓰기 설치해 주세요.\n"
+            "(자세한 내용은 설치 폴더의 오류기록.txt 에 있습니다)")
+    except Exception:
+        pass
+    raise SystemExit(1)
 
 STATE_FILE = sm.BASE / "창설정.json"
+
+
+def updater_module():
+    """업데이트 확인 모듈(updater.py)은 [🔄 업데이트 확인] 을 눌렀을 때만 불러옵니다 — v1.3.1
+
+    파일이 없거나 깨져 있어도 나머지 기능(제작·미리보기)은 그대로 쓸 수 있게 합니다.
+    """
+    global _UPDATER
+    if _UPDATER is None:
+        import importlib
+        _UPDATER = importlib.import_module("updater")
+    return _UPDATER
+
+
+_UPDATER = None
+UPDATE_PAGE = "https://github.com/ju78young/Shortmaker/releases/latest"   # updater.py 가 없어도 보여 줄 주소
+
 # 글씨 크기 — 카드 제목 13pt, 항목 라벨 12pt(주요 라벨 굵게), 입력칸 12pt
 FONT_NAME = "맑은 고딕"
 F_BODY = (FONT_NAME, 13)              # 항목 라벨·체크박스·라디오
@@ -1187,6 +1255,18 @@ class App:
         """[🔄 업데이트 확인] — GitHub 최신 릴리즈를 백그라운드에서 봅니다"""
         if getattr(self, "_upd_busy", False):
             return
+        try:
+            updater = updater_module()
+        except Exception as e:                      # v1.3.1 — 이 파일이 없거나 깨져도 앱은 뜸
+            self.log(f"  ✖ 업데이트 확인 모듈을 불러오지 못했습니다: {e}")
+            messagebox.showwarning(
+                "업데이트",
+                "업데이트 확인 기능을 불러오지 못했습니다.\n"
+                "프로그램은 그대로 쓸 수 있습니다.\n\n"
+                "새 버전은 아래 주소에서 직접 받으세요.\n"
+                "https://github.com/ju78young/Shortmaker/releases/latest",
+                parent=self.root)
+            return
         self._upd_busy = True
         self._upd_pct = -1
         try:
@@ -1211,6 +1291,7 @@ class App:
             pass
 
     def on_update_info(self, rel):
+        updater = updater_module()
         self.update_idle()
         cur = sm.APP_VERSION
         if not updater.is_newer(rel.get("version"), cur):
@@ -1244,6 +1325,7 @@ class App:
             self.log(f"※ 주소를 열지 못했습니다: {e}")
 
     def download_update(self, rel, asset):
+        updater = updater_module()
         dest = updater.download_dir() / asset["name"]
         self._upd_busy = True
         try:
@@ -1269,6 +1351,7 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def on_update_progress(self, val):
+        updater = updater_module()
         got, total = val
         text = updater.human_size(got) + (f" / {updater.human_size(total)}" if total else "")
         try:
@@ -1278,6 +1361,7 @@ class App:
         self.v_status.set(f"업데이트 내려받는 중… {text}")
 
     def on_update_done(self, path, version):
+        updater = updater_module()
         self.update_idle()
         self.log(f"  ✔ 내려받음: {path}")
         try:
@@ -1301,11 +1385,16 @@ class App:
                                 parent=self.root)
 
     def on_update_error(self, msg):
+        page = UPDATE_PAGE
+        try:
+            page = updater_module().PAGE_LATEST
+        except Exception:
+            pass
         self.update_idle()
         self.log(f"  ✖ 업데이트 실패: {msg}")
         messagebox.showwarning("업데이트",
                                f"업데이트를 하지 못했습니다.\n{msg}\n\n"
-                               f"인터넷 연결을 확인하거나 아래 주소에서 직접 받으세요.\n{updater.PAGE_LATEST}",
+                               f"인터넷 연결을 확인하거나 아래 주소에서 직접 받으세요.\n{page}",
                                parent=self.root)
 
     def _on_topbar_configure(self, e):

@@ -1,4 +1,4 @@
-# 쇼츠 메이커 (Shorts Maker) v1.3.0
+# 쇼츠 메이커 (Shorts Maker) v1.3.1
 
 **9:16 쇼츠 · 16:9 가로 영상 · 썸네일까지 — 로고·자막·업로드 한 번에.**
 
@@ -33,6 +33,18 @@
 | **로컬 모델 선택** | 1번 누끼(rembg, 기본 — 설치 전에도 프레임·템플릿은 바로) · 2번 로컬 생성 AI(SDXL-Turbo, NVIDIA GPU 권장) · 3번 프레임 추출만. [모델 선택·설치]에서 한 번에 받습니다 |
 
 <img src="docs/workflow.png" width="520" alt="3단계 처리 흐름">
+
+## v1.3.1 — 설치형이 조용히 안 켜지던 문제 수정 (긴급)
+
+- **원인** — v1.3.0 윈도우 설치형의 파일 목록(`build_installer.py` 의 `APP_FILES`)에서 `updater.py` 가 빠졌습니다.
+  `ShortsMaker.pyw` 는 파일 맨 위에서 `import updater` 를 하므로 시작하자마자 예외가 났고, `pythonw.exe` 라 콘솔이 없어 **아무 안내도 없이 창이 뜨지 않았습니다.**
+- **고친 것**
+  - `APP_FILES` 에 `updater.py` 를 넣어 설치 파일에 들어가게 했습니다.
+  - `오류기록.txt` 를 여는 설정을 프로그램 파일 `import` **보다 앞**으로 옮겼습니다. 이제 시작이 실패하면 설치 폴더의 `오류기록.txt` 에 이유가 남고, 안내 창도 뜹니다.
+  - `import updater` 를 **지연 import** 로 바꿨습니다 — `[🔄 업데이트 확인]` 을 눌렀을 때만 불러오므로, 이 파일이 없거나 깨져도 제작·미리보기·업로드는 그대로 됩니다(누르면 받을 주소만 안내).
+  - 제거 프로그램이 지우는 파일 목록에 빠져 있던 `updater.py`·`mode_ui.py`·`landscape_maker.py`·`thumbnail_maker.py`·`ui_widgets.py`·`맥_사용법.txt`·`실행_맥.command` 를 넣었습니다.
+- **같은 문제가 다시 나오지 않게** — `verify_install_exe.py` 를 새로 만들어, 만든 `Setup.exe` 를 **7z 로 실제로 풀어** `ShortsMaker.pyw` 가 (간접적으로, 또는 `importlib.import_module("…")` 로) 쓰는 지역 모듈이 전부 설치 폴더에 있는지 확인합니다. 빌드(`build_installer.py`)가 이 검사를 통과하지 못하면 릴리즈하지 않습니다.
+- **검사** — `tests_v131.py` 로 **263항목 전부 통과** (v1.2.3·v1.3.0 검사 232항목 포함). 시작 import 목록·오류기록 위치·updater 없이 켜지는지·설치 목록 누락·v1.3.0 설치 파일에서 `updater.py` 누락을 잡아내는지까지 확인합니다.
 
 ## v1.3.0 에서 달라진 것
 

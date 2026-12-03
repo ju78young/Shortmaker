@@ -2,12 +2,12 @@
 # -*- coding: utf-8 -*-
 """쇼츠 메이커 — 윈도우 설치형(Setup.exe) 빌드
 
-    python3 build_installer.py                # dist/Shortmaker-Setup-v1.3.0.exe
+    python3 build_installer.py                # dist/Shortmaker-Setup-v1.3.1.exe
     python3 build_installer.py --stage only   # 묶을 내용(payload)만 만들고 멈춤
     python3 build_installer.py --verify       # 만든 Setup.exe 안을 다시 열어 확인
 
 만드는 것
-    dist/Shortmaker-Setup-v1.3.0.exe
+    dist/Shortmaker-Setup-v1.3.1.exe
       → %LOCALAPPDATA%\\Shortmaker 에 설치, 바탕화면·시작 메뉴 바로가기, 제거 프로그램
       → 파이썬이 없는 PC 에서도 실행되도록 윈도우용 파이썬 3.12(tkinter 포함)를 함께 넣습니다.
 
@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -63,10 +63,12 @@ FFMPEG_TOOLS = ("ffmpeg.exe", "ffprobe.exe")
 WITH_FFMPEG = True          # --no-ffmpeg 로 끄면 첫 실행 때 내려받는 예전 방식
 
 # 설치 파일에 넣을 프로그램 파일·폴더 (build_check.py 의 배포 목록과 같게)
+#   v1.3.1 — updater.py 가 빠져 설치형이 조용히 죽던 문제 수정. 프로그램 .py 는 하나도 빠뜨리지 않습니다.
+#            (verify() 와 verify_install_exe.py 가 ShortsMaker.pyw 가 쓰는 모듈이 전부 들어갔는지 검사합니다)
 APP_FILES = [
     "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "landscape_maker.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
-    "youtube_uploader.py", "bootstrap.py", "build_check.py",
+    "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",
     "license_config.json", "설정.ini", "사용법.txt", "맥_사용법.txt",
     "이용권_계약서.txt", "실행_맥.command",
     "THIRD_PARTY_LICENSES.txt", "README.md", "아이콘.ico", "아이콘.png", "후원_QR.png",
@@ -439,6 +441,11 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\오픈소스_라이선스"
   Delete "$INSTDIR\ShortsMaker.pyw"
   Delete "$INSTDIR\shorts_maker.py"
+  Delete "$INSTDIR\mode_ui.py"
+  Delete "$INSTDIR\landscape_maker.py"
+  Delete "$INSTDIR\thumbnail_maker.py"
+  Delete "$INSTDIR\ui_widgets.py"
+  Delete "$INSTDIR\updater.py"
   Delete "$INSTDIR\license_manager.py"
   Delete "$INSTDIR\license_ui.py"
   Delete "$INSTDIR\youtube_uploader.py"
@@ -446,6 +453,8 @@ Section "Uninstall"
   Delete "$INSTDIR\build_check.py"
   Delete "$INSTDIR\license_config.json"
   Delete "$INSTDIR\사용법.txt"
+  Delete "$INSTDIR\맥_사용법.txt"
+  Delete "$INSTDIR\실행_맥.command"
   Delete "$INSTDIR\이용권_계약서.txt"
   Delete "$INSTDIR\THIRD_PARTY_LICENSES.txt"
   Delete "$INSTDIR\README.md"
@@ -622,6 +631,8 @@ def verify(exe: Path) -> bool:
             "python/Lib/site-packages/pip/__init__.py",
             "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "landscape_maker.py",
             "thumbnail_maker.py", "bootstrap.py", "license_config.json",
+            "ui_widgets.py", "license_manager.py", "license_ui.py",
+            "youtube_uploader.py", "updater.py",
             "설정.ini", "사용법.txt", "이용권_계약서.txt", "THIRD_PARTY_LICENSES.txt",
             "읽어보기.txt", "아이콘.ico", "후원_QR.png", "쇼츠 메이커 실행.bat",
             "진단용(콘솔) 실행.bat", "폴더감시.bat",
@@ -676,6 +687,17 @@ def verify(exe: Path) -> bool:
             problems.append("license_config.json 에 test_keys 가 들어 있습니다")
     except Exception as e:
         problems.append(f"license_config.json 읽기 실패: {e}")
+
+    # v1.3.1 — 설치 파일을 실제로 풀어, 프로그램이 import 하는 모듈이 다 들어갔는지 확인합니다.
+    #   (v1.3.0 은 APP_FILES 목록에서 빠진 updater.py 때문에 설치형이 조용히 죽었습니다 —
+    #    목록과 대조하는 검사만으로는 잡히지 않아, 풀어 놓고 import 를 따라가는 검사를 더했습니다)
+    if files:
+        try:
+            import verify_install_exe as vie
+        except Exception as e:
+            problems.append(f"설치 내용 검사(verify_install_exe.py)를 읽지 못했습니다: {e}")
+        else:
+            problems.extend(vie.check_exe(exe))
 
     if problems:
         log("  ✖ 문제:")
