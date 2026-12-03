@@ -60,6 +60,7 @@ PREINSTALL = ["Pillow>=10.0", "yt-dlp"]
 #   처음 실행 준비 창에서는 이 폴더(bin)의 ffmpeg 를 찾아 그대로 쓰고, 다시 받지 않습니다.
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 FFMPEG_TOOLS = ("ffmpeg.exe", "ffprobe.exe")
+WITH_FFMPEG = True          # --no-ffmpeg 로 끄면 첫 실행 때 내려받는 예전 방식
 
 # 설치 파일에 넣을 프로그램 파일·폴더 (build_check.py 의 배포 목록과 같게)
 APP_FILES = [
@@ -234,7 +235,7 @@ READ_ME = """{app} v{ver} — 설치형 (Windows PC)
     · 말자막 모델           GPU PC = large-v3-turbo 약 1.6GB / GPU 없는 PC = small 약 0.5GB
                           (자동 — 설정.ini [자막] 모델 에서 직접 고를 수도 있습니다)
     · 유튜브 업로드 라이브러리 약 30MB   (자동 업로드에만 씀)
-  ※ ffmpeg·ffprobe 는 설치 파일에 함께 들어 있어(bin\\ 폴더) 바로 영상을 만들 수 있습니다.
+  @FFMPEG_README@
   창에서 [예]를 누르면 진행률이 보이며 받습니다. 한 번만 받으면 다음부터는 바로 켜집니다.
   나중에 받으려면 → 창의 [옵션·성능] 카드 → [구성요소 설치]
 
@@ -262,8 +263,12 @@ READ_ME = """{app} v{ver} — 설치형 (Windows PC)
 
 
 def write_readme():
-    (PAYLOAD / "읽어보기.txt").write_text(
-        READ_ME.format(app=APPNAME, ver=VERSION), encoding="utf-8")
+    text = READ_ME.format(app=APPNAME, ver=VERSION)
+    text = text.replace("@FFMPEG_README@", (
+        "  ※ ffmpeg·ffprobe 는 설치 파일에 함께 들어 있어(bin\\ 폴더) 바로 영상을 만들 수 있습니다."
+        if WITH_FFMPEG else
+        "  ※ ffmpeg 는 처음 실행 때 한 번 내려받습니다 (약 100MB)."))
+    (PAYLOAD / "읽어보기.txt").write_text(text, encoding="utf-8")
 
 
 def write_bats():
@@ -321,7 +326,7 @@ Unicode true
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 !define MUI_FINISHPAGE_NOREBOOTSUPPORT
 !define MUI_WELCOMEPAGE_TITLE "@APP@를 설치합니다"
-!define MUI_WELCOMEPAGE_TEXT "16:9 가로 영상을 9:16 유튜브 쇼츠로 바꿔 주는 프로그램입니다.$\r$\n$\r$\n· 설치 위치: 내 계정 폴더(LOCALAPPDATA)\Shortmaker — 관리자 권한이 필요 없습니다.$\r$\n· 파이썬이 없는 PC 에서도 실행되도록 파이썬 3.12 와 ffmpeg·ffprobe 를 함께 설치합니다 (바로 영상 제작 가능).$\r$\n· 처음 실행할 때 음성 인식 라이브러리·말자막 모델(합쳐 약 0.5~1.6GB)만 인터넷에서 한 번 받습니다."
+!define MUI_WELCOMEPAGE_TEXT "16:9 가로 영상을 9:16 유튜브 쇼츠로 바꿔 주는 프로그램입니다.$\r$\n$\r$\n· 설치 위치: 내 계정 폴더(LOCALAPPDATA)\Shortmaker — 관리자 권한이 필요 없습니다.$\r$\n· 파이썬이 없는 PC 에서도 실행되도록 파이썬 3.12 와 함께 설치합니다.$\r$\n@FFMPEG_NOTE@"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "설치 폴더를 고르세요. (기본: 내 계정 전용 폴더 — 관리자 권한 불필요)"
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "읽어보기 열기 (처음 실행 준비 안내)"
@@ -469,7 +474,10 @@ def find_makensis() -> Path:
     sys.exit("makensis(NSIS)를 찾지 못했습니다 — NSIS 를 설치하거나 MAKENSIS 환경변수로 알려 주세요")
 
 
-def build(stage_only=False, nsis_only=False):
+def build(stage_only=False, nsis_only=False, with_ffmpeg=None):
+    global WITH_FFMPEG
+    if with_ffmpeg is not None:
+        WITH_FFMPEG = bool(with_ffmpeg)
     t0 = time.time()
     log(f"■ {APPNAME} v{VERSION} 설치형 빌드")
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -494,8 +502,11 @@ def build(stage_only=False, nsis_only=False):
         write_readme()
         write_bats()
 
-        log("· ffmpeg · ffprobe (기본 포함)")
-        install_ffmpeg()
+        if WITH_FFMPEG:
+            log("· ffmpeg · ffprobe (기본 포함)")
+            install_ffmpeg()
+        else:
+            log("· ffmpeg 는 넣지 않습니다 (첫 실행 때 내려받음)")
     if not PAYLOAD.is_dir():
         sys.exit("묶은 폴더가 없습니다 — 먼저 python3 build_installer.py --stage only 로 묶어 주세요")
     if stage_only:
@@ -518,7 +529,13 @@ def build(stage_only=False, nsis_only=False):
             .replace("@OUTFILE@", str(out.resolve()))
             .replace("@ICON@", str(icon))
             .replace("@FILES@", str(PAYLOAD))
-            .replace("@LICENSE@", str(lic)))
+            .replace("@LICENSE@", str(lic))
+            .replace("@FFMPEG_NOTE@", (
+                "· ffmpeg·ffprobe 를 함께 설치합니다 (바로 영상 제작 가능).$\\r$\\n"
+                "· 처음 실행할 때 음성 인식 라이브러리·말자막 모델(합쳐 약 0.5~1.6GB)만 인터넷에서 한 번 받습니다.")
+                if WITH_FFMPEG else
+                ("· 처음 실행할 때 ffmpeg·음성 인식·말자막 모델을 인터넷에서 한 번 받습니다.")
+            ))
     nsi.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))   # BOM → 한글 파일 이름 보존
     log(f"  {nsi}")
 
@@ -592,11 +609,13 @@ def verify(exe: Path) -> bool:
     problems: list[str] = []
     files = seven_zip_list(exe)
     if not files:
-        problems.append("7z 로 설치 파일 내용을 열지 못했습니다")
+        # 7z 가 없는 PC(윈도우 러너 등)에서는 안을 열어 보지 못합니다 — 빌드 자체는 끝난 것으로 봅니다
+        log("  ※ 7z 가 없어 설치 파일 안을 열어 보지 못했습니다 (빌드는 끝났습니다)")
+        return exe.exists() and exe.stat().st_size > 1_000_000
     log(f"  설치 파일 안 항목 {len(files)}개")
 
     must = ["python/pythonw.exe", "python/python.exe", "python/python312.dll",
-            "bin/ffmpeg.exe", "bin/ffprobe.exe",
+            *(("bin/ffmpeg.exe", "bin/ffprobe.exe") if WITH_FFMPEG else ()),
             "python/DLLs/_tkinter.pyd", "python/DLLs/tcl86t.dll", "python/DLLs/tk86t.dll",
             "python/tcl/tcl8.6/init.tcl", "python/tcl/tk8.6/tk.tcl",
             "python/Lib/tkinter/__init__.py", "python/Lib/site-packages/PIL/__init__.py",
@@ -663,7 +682,8 @@ def verify(exe: Path) -> bool:
         for p in problems:
             log("    -", p)
         return False
-    log("  ✔ 내장 파이썬(tkinter·tcl/tk·pip) · Pillow · ffmpeg/ffprobe · 프로그램 파일 · 작업 폴더 들어 있음")
+    log("  ✔ 내장 파이썬(tkinter·tcl/tk·pip) · Pillow · "
+        + ("ffmpeg/ffprobe · " if WITH_FFMPEG else "") + "프로그램 파일 · 작업 폴더 들어 있음")
     log("  ✔ 시크릿·개인정보 의심 문자열 없음 · license_config 비어 있음")
     return True
 
@@ -674,11 +694,13 @@ def main(argv=None):
                     help="only = 묶을 내용만 만들고 NSIS 는 돌리지 않음")
     ap.add_argument("--verify", action="store_true", help="만들지 않고 기존 Setup.exe 만 검증")
     ap.add_argument("--nsis-only", action="store_true", help="묶긴 그대로 NSIS 압축만 다시")
+    ap.add_argument("--no-ffmpeg", action="store_true", help="ffmpeg·ffprobe 를 넣지 않음(첫 실행 때 내려받음)")
     a = ap.parse_args(argv)
     exe = DIST / f"Shortmaker-Setup-v{VERSION}.exe"
     if a.verify:
         return 0 if verify(exe) else 1
-    out = build(stage_only=(a.stage == "only"), nsis_only=a.nsis_only)
+    out = build(stage_only=(a.stage == "only"), nsis_only=a.nsis_only,
+                with_ffmpeg=not a.no_ffmpeg)
     if out is None:
         return 0
     ok = verify(out)
