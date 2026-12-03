@@ -9,6 +9,8 @@ ShortsMaker.pyw 가 이 파일의 두 패널을 불러 씁니다.
 v1.2.1 — 체크·라디오는 모두 ui_widgets 의 큰 단추(BigCheck · BigRadio)를 씁니다.
 v1.2.2 — 16:9 탭 유튜브 링크 받기 · 분할화면 템플릿 안내 · 썸네일 미리보기 백그라운드
          · AI 배경 그림 단추 · 모델 창 앞으로 올리기
+v1.3.0 — 미리보기 시간 탐색(±1·±10초 · 시작/끝 보기·반영) · 시각을 적으면 그 프레임을 바로
+         · 자동 찾기는 '그림(화면) 인식'만 기본(음성 보정은 필요할 때만 켜는 체크박스)
 """
 import json
 import os
@@ -149,6 +151,8 @@ class LandscapePanel(tk.Frame):
         self.v["size_out"] = tk.StringVar(value=st.get("size_out", S["출력크기"]))
         # v1.2.3 — 자동 찾기 최소 구간(초). 윈도 창에서 조절하고 설정.ini 에도 저장됩니다.
         self.v["minlen"] = sv("minlen", f"{S['자동감지최소']:g}")
+        # v1.3.0 — 음성("기자입니다") 보정 — 기본 꺼짐(그림 인식만으로 빠르게)
+        self.v["ment"] = bv("ment", bool(S.get("자동감지멘트", lm.MENT_DEFAULT)))
         # v1.2.3 — 구간 1~4 마다 유튜브 제목·썸네일을 따로 지정 (올릴 때 그대로 사용)
         for i in range(1, lm.SEGMENTS + 1):
             self.v[f"yt{i}_title"] = sv(f"yt{i}_title", "")
@@ -157,6 +161,18 @@ class LandscapePanel(tk.Frame):
         self.seg_hint = tk.StringVar(value="구간을 켜고 시작·끝을 적으세요. 끝을 비우면 영상 끝까지입니다.")
         self.found_text = tk.StringVar(value="")
         self._found = []
+        # v1.3.0 — 미리보기 시점 탐색(±10초·±1초) · 지금 어느 칸을 보고 있는지
+        self.pv_clock = tk.StringVar(value="00:00")
+        self.pv_basis_text = tk.StringVar(value="")
+        self.found_btn_text = tk.StringVar(value="찾은 구간 끝 보기")
+        self._basis = (1, "시작")      # (구간 번호, '시작'/'끝')
+        self._scrub_t = None           # 미리보기 시각(초) — None 이면 구간 시작
+        self._scrub_job = None
+        self._scrub_token = 0
+        self._writing_time = False
+        self._total = None             # (영상 경로, 길이) 캐시
+        self._found_i = 0
+        self._nav = {}
         self._build()
         self._watch()
 
@@ -191,6 +207,7 @@ class LandscapePanel(tk.Frame):
 
         b = card(self, "구간 자르기 (한 번에 4개)", "20:10(분:초) · 1:05:10(시:분:초) · 1200(초)")
         self.seg_labels = {}
+        self.seg_entries = {}
         for i in range(1, lm.SEGMENTS + 1):
             r = i - 1
             row = tk.Frame(b, bg=CARD)
@@ -199,13 +216,18 @@ class LandscapePanel(tk.Frame):
             BigCheck(row, text=f"구간 {i}", variable=v[f"s{i}_on"], bg=CARD, fg=TEXT,
                      font=F_BOLD, pady=1).pack(side="left")
             uw.BigRadio(row, text="", variable=self.pv_row, value=i, bg=CARD, size=20,
-                        pady=1, command=self.app.schedule_preview).pack(side="left", padx=(6, 2))
+                        pady=1, command=self.on_pv_row).pack(side="left", padx=(6, 2))
             tk.Label(row, text="시작", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            ttk.Entry(row, textvariable=v[f"s{i}_start"], width=9, font=F_INPUT).pack(
-                side="left", padx=(3, 6))
+            e_start = ttk.Entry(row, textvariable=v[f"s{i}_start"], width=9, font=F_INPUT)
+            e_start.pack(side="left", padx=(3, 6))
             tk.Label(row, text="끝", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            ttk.Entry(row, textvariable=v[f"s{i}_end"], width=9, font=F_INPUT).pack(
-                side="left", padx=(3, 6))
+            e_end = ttk.Entry(row, textvariable=v[f"s{i}_end"], width=9, font=F_INPUT)
+            e_end.pack(side="left", padx=(3, 6))
+            # v1.3.0 — 칸을 누르면 그 칸이 '미리보기 기준'이 되어 미리보기가 그 시각으로 이동
+            for entry, which in ((e_start, "시작"), (e_end, "끝")):
+                entry.bind("<FocusIn>", lambda _e, i=i, w=which: self.set_basis(i, w))
+                entry.bind("<Button-1>", lambda _e, i=i, w=which: self.set_basis(i, w))
+                self.seg_entries[(i, which)] = entry
             lb = tk.Label(row, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", width=12)
             lb.pack(side="left")
             self.seg_labels[i] = lb
@@ -220,21 +242,31 @@ class LandscapePanel(tk.Frame):
         ttk.Spinbox(tools, from_=10, to=600, increment=5, width=5,
                     textvariable=v["minlen"], font=F_INPUT).pack(side="left")
         tk.Label(tools, text="초", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(2, 0))
+        # v1.3.0 — 평소에는 그림(화면) 인식만. 음성 보정은 필요할 때만 켭니다(느려짐).
+        srow = tk.Frame(b, bg=CARD)
+        srow.grid(row=lm.SEGMENTS + 1, column=0, columnspan=4, sticky="ew", pady=(5, 0))
+        uw.BigCheck(srow, text="음성(\"기자입니다\") 보정 — 필요할 때만", variable=v["ment"],
+                    bg=CARD, fg=TEXT, font=F_BODY).pack(side="left")
+        tk.Label(srow, text="켜면 음성을 확인해 구간 끝을 맞춥니다 (몇 분 더 걸립니다)",
+                 bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(8, 0))
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 1, column=0, columnspan=4,
+                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 2, column=0, columnspan=4,
                                                     sticky="ew", pady=(4, 0))
         tk.Label(b, textvariable=self.found_text, bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 2, column=0, columnspan=4,
+                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 3, column=0, columnspan=4,
                                                     sticky="ew")
         for i in range(1, lm.SEGMENTS + 1):
             for key in (f"s{i}_start", f"s{i}_end"):
                 v[key].trace_add("write", lambda *_a: self._update_seg_labels())
+            for which, sfx in (("시작", "start"), ("끝", "end")):
+                v[f"s{i}_{sfx}"].trace_add(
+                    "write", lambda *_a, i=i, w=which: self._time_typed(i, w))
         self._update_seg_labels()
-        hint(b, lm.SEGMENTS + 3,
+        hint(b, lm.SEGMENTS + 4,
              "구간을 여러 개 켜면 파일이 구간마다 하나씩(_구간1.mp4 …) 만들어집니다."
              " [🔍 자동 찾기]는 파란 스튜디오 배경이 아닌 그림·영상 구간을 찾아 채웁니다"
-             " (최소 초보다 짧은 구간은 버리고, 음성 인식이 있으면 '○○○ 기자입니다' 멘트로 끝을 맞춥니다).")
-        hint(b, lm.SEGMENTS + 4, "말자막을 끄면 음성 인식 없이 훨씬 빨리 만듭니다.")
+             " (최소 초보다 짧은 구간은 버리고, 음성 보정을 켜면 '○○○ 기자입니다' 멘트로 끝을 맞춥니다).")
+        hint(b, lm.SEGMENTS + 5, "말자막을 끄면 음성 인식 없이 훨씬 빨리 만듭니다.")
 
         for i in (1, 2):
             b = card(self, f"로고 {i}", "위치 6가지 + 가로·세로 미세 이동(px)")
@@ -389,9 +421,11 @@ class LandscapePanel(tk.Frame):
 
     def _watch(self):
         for key, var in self.v.items():
-            if key == "url":          # 주소를 칠 때마다 미리보기를 다시 그리지 않게 (v1.2.2)
-                continue
+            if key in ("url", "desc", "tags", "privacy", "out"):
+                continue                # 미리보기와 무관한 칸 (v1.2.2 · v1.3.0)
             if key == "minlen" or key.startswith("yt"):   # 자동 찾기·올리기 값 — 미리보기와 무관 (v1.2.3)
+                continue
+            if key == "ment":          # 음성 보정 켜기/끄기 — 미리보기와 무관 (v1.3.0)
                 continue
             var.trace_add("write", lambda *_a: self.app.schedule_preview())
     # ------------------------------------------------------------ 값
@@ -400,7 +434,7 @@ class LandscapePanel(tk.Frame):
             ("동영상", " ".join("*" + e for e in sorted(sm.VIDEO_EXT))), ("모든 파일", "*.*")])
         if p:
             self.v["video"].set(p)
-            self.show_duration()
+            self.on_video_changed()
 
     def pick_logo(self, i):
         p = filedialog.askopenfilename(title=f"로고 {i} 고르기",
@@ -439,7 +473,7 @@ class LandscapePanel(tk.Frame):
         self.v["video"].set(str(path))
         self.dl_text.set(f"✔ 받음 — {Path(path).name}")
         self.status.set("유튜브 영상 준비 완료 — 구간을 정하고 [16:9 제작 시작]을 누르세요.")
-        self.show_duration()
+        self.on_video_changed()
         if title:
             self.seg_hint.set(f"받은 영상: {title[:80]}")
         try:
@@ -459,6 +493,10 @@ class LandscapePanel(tk.Frame):
             self.v[f"s{i}_end"].set("")
         self.pv_row.set(1)
         self.found_text.set("")
+        self._found = []
+        self._found_i = 0
+        self._scrub_t = 0.0
+        self._refresh_found_button()
         self._update_seg_labels()
 
     def clear_segments(self):
@@ -467,6 +505,10 @@ class LandscapePanel(tk.Frame):
             self.v[f"s{i}_start"].set("")
             self.v[f"s{i}_end"].set("")
         self.found_text.set("")
+        self._found = []
+        self._found_i = 0
+        self._scrub_t = None
+        self._refresh_found_button()
         self._update_seg_labels()
 
     def segment_settings(self):
@@ -509,6 +551,7 @@ class LandscapePanel(tk.Frame):
             n = len(self.segments())
         except ValueError as e:
             self.seg_hint.set(f"⚠ {e}")
+            self.refresh_clock_text()
             return
         if n == 0:
             self.seg_hint.set("켜진 구간이 없습니다 — 구간을 하나 이상 켜고 시작·끝을 적으세요.")
@@ -516,9 +559,328 @@ class LandscapePanel(tk.Frame):
             self.seg_hint.set("구간 1개 — 파일 하나로 만들어집니다.")
         else:
             self.seg_hint.set(f"켜진 구간 {n}개 — 파일이 {n}개(_구간1.mp4 …) 만들어집니다.")
+        self.refresh_clock_text()
+
+    # ------------------------------------------------------------ 미리보기 시점 탐색 (v1.3.0)
+    def video_total(self):
+        """원본 영상 길이(초) — 영상마다 한 번만 ffprobe"""
+        p = self.video_path()
+        if p is None:
+            return 0.0
+        key = str(p)
+        if isinstance(getattr(self, "_total", None), tuple) and self._total[0] == key:
+            return float(self._total[1] or 0.0)
+        total = 0.0
+        try:
+            if getattr(self.app, "ffprobe", None):
+                total = sm.video_duration(self.app.ffprobe, p) or 0.0
+        except Exception:
+            total = 0.0
+        self._total = (key, float(total))
+        return float(total)
+
+    def basis_key(self, i=None, which=None):
+        i = self._basis[0] if i is None else i
+        which = self._basis[1] if which is None else which
+        return f"s{int(i)}_{'start' if which == '시작' else 'end'}"
+
+    def basis_value(self, i=None, which=None):
+        """활성 칸의 시각 — '끝'이 비어 있으면 영상 끝(전체)으로 봅니다"""
+        which = self._basis[1] if which is None else which
+        var = self.v.get(self.basis_key(i, which))
+        text = var.get().strip() if var is not None else ""
+        if not text:
+            return self.video_total() if which == "끝" else 0.0
+        try:
+            return lm.clamp_clock(lm.parse_timecode(text), self.video_total())
+        except ValueError:
+            return None
+
+    def current_clock(self):
+        """지금 미리보기 시각(초)"""
+        if getattr(self, "_scrub_t", None) is not None:
+            return float(self._scrub_t)
+        try:
+            return lm.clamp_clock(self.preview_start(), self.video_total())
+        except Exception:
+            return 0.0
+
+    def refresh_clock_text(self):
+        clock = getattr(self, "pv_clock", None)
+        if clock is None:
+            return
+        t = self.current_clock()
+        try:
+            clock.set(lm.fmt_preview_clock(t))
+            self.pv_basis_text.set(lm.basis_label(*self._basis, t))
+        except Exception:
+            pass
+
+    def set_basis(self, i, which, move=True):
+        """'구간 N 시작/끝' 칸을 미리보기 기준으로 — 칸을 누르면 그 시각으로 이동"""
+        try:
+            i = max(1, min(lm.SEGMENTS, int(i)))
+        except (TypeError, ValueError):
+            i = 1
+        which = "끝" if str(which).strip() == "끝" else "시작"
+        self._basis = (i, which)
+        self._refresh_basis_buttons()
+        if not move:
+            self.refresh_clock_text()
+            return
+        t = self.basis_value(i, which)
+        if t is None:
+            self.refresh_clock_text()
+            return
+        self.set_scrub(t)
+
+    def set_scrub(self, t, apply_to_field=False, schedule=True):
+        """미리보기 시각을 t 로 — 라벨·프레임·(원하면) 활성 칸 값을 함께 갱신"""
+        total = self.video_total()
+        t = lm.clamp_clock(t, total)
+        self._scrub_t = t
+        if apply_to_field:
+            self.write_basis(t)
+        self.refresh_clock_text()
+        if schedule:
+            try:
+                self.app.schedule_preview()
+            except Exception:
+                pass
+            self._schedule_scrub()
+
+    def write_basis(self, t=None):
+        """지금 미리보기 시각을 활성 칸(구간 N 시작/끝)에 적기"""
+        if t is None:
+            t = self.current_clock()
+        var = self.v.get(self.basis_key())
+        if var is None:
+            return
+        self._writing_time = True
+        try:
+            var.set(lm.fmt_clock(lm.clamp_clock(t, self.video_total())))
+        finally:
+            self._writing_time = False
+
+    def _time_typed(self, i, which):
+        """칸에 시각을 적으면 그 칸이 기준이 되어 미리보기가 따라감"""
+        if getattr(self, "_writing_time", False) or (i, which) != self._basis:
+            return
+        var = self.v.get(self.basis_key(i, which))
+        text = var.get().strip() if var is not None else ""
+        if not text:
+            return
+        try:
+            t = lm.parse_timecode(text)
+        except ValueError:
+            return                      # 아직 치는 중 — 다음 글자에서 다시
+        self.set_scrub(t)
+
+    def nudge(self, delta):
+        """◀ -10초 · ◀ -1초 · +1초 ▶ · +10초 ▶ — 활성 칸과 미리보기가 함께 움직입니다"""
+        t = lm.shift_clock(self.current_clock(), delta, self.video_total())
+        self.set_scrub(t, apply_to_field=True)
+
+    def on_pv_row(self):
+        """'미리' 구간을 바꾸면 그 구간 시작 지점으로 미리보기도 이동"""
+        try:
+            i = int(self.pv_row.get() or 1)
+        except (TypeError, ValueError):
+            i = 1
+        self.set_basis(i, "시작")
+        try:
+            self.app.schedule_preview()
+        except Exception:
+            pass
+
+    def show_start(self):
+        """[시작 보기] — 보고 있는 구간의 시작으로"""
+        self.set_basis(self.pv_row.get(), "시작")
+
+    def show_end(self):
+        """[끝 보기] · 구간 끝으로 이동 — 보고 있는 구간의 끝으로"""
+        self.set_basis(self.pv_row.get(), "끝")
+
+    def apply_to(self, which):
+        """[시작에 반영]/[끝에 반영] — 지금 시각을 그 칸에 적기"""
+        self.set_basis(self.pv_row.get(), which, move=False)
+        self.write_basis(self.current_clock())
+        self.refresh_clock_text()
+        try:
+            self.app.schedule_preview()
+        except Exception:
+            pass
+
+    def _refresh_basis_buttons(self):
+        """[▶ 시작 보기]/[▶ 끝 보기] — 지금 기준을 앞의 ▶ 로 보여 줌"""
+        nav = getattr(self, "_nav", {}) or {}
+        for which, key, text in (("시작", "show_start", "시작 보기"),
+                                 ("끝", "show_end", "끝 보기")):
+            b = nav.get(key)
+            if b is None:
+                continue
+            try:
+                b.configure(text=("▶ " + text) if self._basis[1] == which else text)
+            except Exception:
+                pass
+
+    def _refresh_found_button(self):
+        found = list(getattr(self, "_found", []) or [])[:lm.SEGMENTS]
+        if not found:
+            self.found_btn_text.set("찾은 구간 끝 보기")
+            state = "disabled"
+        else:
+            i = max(0, min(len(found) - 1, int(getattr(self, "_found_i", 0))))
+            self.found_btn_text.set(f"찾은 구간 {i + 1}/{len(found)} 끝 보기")
+            state = "normal"
+        btn = getattr(self, "found_btn", None)
+        if btn is None:
+            return
+        try:
+            btn.configure(state=state)
+        except Exception:
+            pass
+
+    def jump_found_end(self):
+        """찾은 구간들의 끝을 차례로 — 누를 때마다 다음 구간"""
+        found = list(getattr(self, "_found", []) or [])[:lm.SEGMENTS]
+        if not found:
+            return
+        idx = max(0, min(len(found) - 1, int(getattr(self, "_found_i", 0))))
+        seg = found[idx] if isinstance(found[idx], dict) else {}
+        end = float(seg.get("end") or 0.0)
+        self.set_basis(idx + 1, "끝", move=False)
+        self.set_scrub(end, apply_to_field=True)
+        self._found_i = (idx + 1) % len(found)
+        self._refresh_found_button()
+
+    def build_nav(self, parent):
+        """16:9 미리보기 아래 시간 탐색줄 (v1.3.0)
+
+        ◀ -10초 · ◀ -1초 · 현재 시각 · +1초 ▶ · +10초 ▶
+        시작 보기 · 끝 보기 · 시작에 반영 · 끝에 반영 · (찾은 구간 끝 보기)
+        """
+        nav = tk.Frame(parent, bg=CARD)
+        nav.pack(fill="x", padx=10, pady=(0, 2))
+        self._nav = {"frame": nav}
+        row = tk.Frame(nav, bg=CARD)
+        row.pack(fill="x")
+        self._nav["m10"] = ttk.Button(row, text="◀ -10초", width=8, command=lambda: self.nudge(-lm.NUDGE_BIG))
+        self._nav["m10"].pack(side="left")
+        self._nav["m1"] = ttk.Button(row, text="◀ -1초", width=8, command=lambda: self.nudge(-lm.NUDGE_SMALL))
+        self._nav["m1"].pack(side="left", padx=(4, 0))
+        tk.Label(row, textvariable=self.pv_clock, bg=CARD, fg=HEAD, font=(FONT_NAME, 15, "bold"),
+                 width=7).pack(side="left", padx=(6, 6))
+        self._nav["p1"] = ttk.Button(row, text="+1초 ▶", width=8, command=lambda: self.nudge(lm.NUDGE_SMALL))
+        self._nav["p1"].pack(side="left")
+        self._nav["p10"] = ttk.Button(row, text="+10초 ▶", width=8, command=lambda: self.nudge(lm.NUDGE_BIG))
+        self._nav["p10"].pack(side="left", padx=(4, 0))
+        row2 = tk.Frame(nav, bg=CARD)
+        row2.pack(fill="x", pady=(5, 0))
+        self._nav["show_start"] = ttk.Button(row2, text="▶ 시작 보기", width=10, command=self.show_start)
+        self._nav["show_start"].pack(side="left", padx=(0, 4))
+        self._nav["show_end"] = ttk.Button(row2, text="끝 보기", width=9, command=self.show_end)
+        self._nav["show_end"].pack(side="left", padx=(0, 4))
+        ttk.Button(row2, text="시작에 반영", width=9,
+                   command=lambda: self.apply_to("시작")).pack(side="left", padx=(0, 4))
+        ttk.Button(row2, text="끝에 반영", width=9,
+                   command=lambda: self.apply_to("끝")).pack(side="left")
+        self.found_btn = ttk.Button(nav, textvariable=self.found_btn_text,
+                                    command=self.jump_found_end, state="disabled")
+        self.found_btn.pack(anchor="w", pady=(5, 0))
+        tk.Label(nav, textvariable=self.pv_basis_text, bg=CARD, fg=ACCENT, font=F_SMALL,
+                 anchor="w", justify="left", wraplength=420).pack(fill="x", pady=(4, 0))
+        self._refresh_basis_buttons()
+        self._refresh_found_button()
+        self.refresh_clock_text()
+
+    def _schedule_scrub(self, delay=140):
+        """프레임 추출은 조금 기다렸다가 한 번만 (디바운스 140ms)"""
+        root = getattr(self.app, "root", None)
+        if root is None:
+            return
+        if getattr(self, "_scrub_job", None):
+            try:
+                root.after_cancel(self._scrub_job)
+            except Exception:
+                pass
+        try:
+            self._scrub_job = root.after(delay, self._fire_scrub)
+        except Exception:
+            self._scrub_job = None
+
+    def _fire_scrub(self):
+        """현재 시각의 실제 프레임을 백그라운드에서 한 장 뽑기"""
+        self._scrub_job = None
+        video = self.video_path()
+        t = getattr(self, "_scrub_t", None)
+        ff = getattr(self.app, "ffmpeg", None)
+        if video is None or t is None or not ff:
+            return
+        self._scrub_token = int(getattr(self, "_scrub_token", 0)) + 1
+        token = self._scrub_token
+        total = self.video_total()
+        try:
+            size = self.app._fit_preview_size()
+        except Exception:
+            size = (960, 540)
+        out = sm.BASE / f"미리보기_탐색_{token}.png"
+
+        def work():
+            try:
+                lm.extract_frame(ff, video, t, out, size=size, total=total)
+                self.app.q.put(("pv_scrub", (str(out), token)))
+            except Exception:
+                pass            # 프레임을 못 읽어도 미리보기는 그대로 둡니다
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_scrub(self, path, token):
+        """탐색 프레임 표시 — 가장 최근 요청 것만 (늦게 온 예전 프레임은 버림)"""
+        if token != int(getattr(self, "_scrub_token", 0)):
+            self._clean_frames(keep=None)
+            return
+        app = self.app
+        if getattr(app, "land_panel", None) is not self or getattr(app, "mode", "land") != "land":
+            self._clean_frames(keep=None)
+            return
+        try:
+            img = tk.PhotoImage(file=path)
+        except Exception:
+            return
+        try:
+            app.preview_img = img
+            app.pv_w, app.pv_h = img.width(), img.height()
+            app.pv_hold.configure(width=img.width() + 2, height=img.height() + 2)
+            app.pv_label.configure(image=img, text="")
+        except Exception:
+            return
+        self._clean_frames(keep=path)
+
+    def _clean_frames(self, keep=None):
+        """미리보기_탐색_*.png 중 지금 것만 남기고 정리"""
+        try:
+            for p in sm.BASE.glob("미리보기_탐색_*.png"):
+                if keep is not None and str(p) == str(keep):
+                    continue
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def on_video_changed(self):
+        """원본 영상이 바뀌면 — 길이·미리보기 시각을 새로"""
+        self._scrub_t = None
+        self._total = None
+        self.show_duration()
+        self.set_basis(self.pv_row.get() if hasattr(self, "pv_row") else 1, "시작")
 
     def preview_start(self):
-        """미리보기 장면 — '미리' 표시한 구간의 시작(없으면 켜진 첫 구간)"""
+        """미리보기 장면 — 탐색 시각(있으면) · 아니면 '미리' 표시한 구간의 시작"""
+        if getattr(self, "_scrub_t", None) is not None:
+            return float(self._scrub_t)
         i = int(self.pv_row.get() or 1)
         try:
             if self.v[f"s{i}_on"].get() or self.v[f"s{i}_start"].get().strip():
@@ -548,15 +910,19 @@ class LandscapePanel(tk.Frame):
         S = self.settings()
         thr = float(S.get("자동감지파랑") or 0.35)
         mind = float(S.get("자동감지최소") or lm.MIN_SEGMENT_DEFAULT)
-        speech = bool(S.get("자동감지멘트", True))
+        speech = bool(S.get("자동감지멘트", lm.MENT_DEFAULT))
         self._found = []
+        self._found_i = 0
         self.found_text.set("")
-        self.seg_hint.set("그림·영상 배경 구간을 찾는 중… (영상 길이에 따라 1~3분 걸립니다)")
-        self.status.set("파란 배경이 아닌 구간을 찾는 중…")
+        self._refresh_found_button()
+        self.seg_hint.set("그림(화면)으로 구간을 찾는 중… 4초에 1장씩 빠르게 훑고 경계만 1초 단위로 맞춥니다."
+                          if not speech else
+                          "그림으로 구간을 찾은 뒤 「기자입니다」 음성까지 확인합니다…")
+        self.status.set("그림 배경이 아닌 구간을 찾는 중…")
         self.app.stop_flag.clear()
         self.app.set_busy(True, "그림 배경 구간 찾는 중…")
-        self.app.log(f"━━ 그림 배경 구간 자동 찾기: {video.name} (파랑 비율 {thr:.2f}, 최소 {mind:g}초"
-                     + (", 「기자입니다」 멘트 기준 보정" if speech else "") + ")")
+        self.app.log(f"━━ 그림 배경 구간 자동 찾기: {video.name} (파랑 비율 {thr:.2f}, 최소 {mind:g}초 · "
+                     + ("그림 인식만 — 빠름" if not speech else "음성(「기자입니다」) 보정 포함") + ")")
 
         def work():
             try:
@@ -579,12 +945,17 @@ class LandscapePanel(tk.Frame):
     def apply_detected(self, segs):
         self.app.set_busy(False)
         self._found = list(segs)
+        self._found_i = 0
         slots = lm.detection_slots(segs)
-        for i, slot in enumerate(slots, 1):
-            self.v[f"s{i}_on"].set(slot["on"])
-            self.v[f"s{i}_start"].set(slot["start"])
-            self.v[f"s{i}_end"].set(slot["end"])
-        self.pv_row.set(1)
+        self._writing_time = True          # 찾은 값을 채우는 동안에는 미리보기를 흔들지 않음
+        try:
+            for i, slot in enumerate(slots, 1):
+                self.v[f"s{i}_on"].set(slot["on"])
+                self.v[f"s{i}_start"].set(slot["start"])
+                self.v[f"s{i}_end"].set(slot["end"])
+            self.pv_row.set(1)
+        finally:
+            self._writing_time = False
         if not segs:
             self.found_text.set("파란 배경이 아닌 구간을 찾지 못했습니다.")
             self.status.set("찾은 구간이 없습니다 — 직접 시작·끝을 적어 주세요.")
@@ -599,10 +970,18 @@ class LandscapePanel(tk.Frame):
             extra = (" — 구간 4개까지만 넣었습니다. 나머지는 위 기록에서 확인하세요."
                      if len(segs) > lm.SEGMENTS else "")
             marked = sum(1 for s in segs if s.get("보정"))
+            first = segs[0]
             self.found_text.set(f"찾은 구간 {len(segs)}개: {text}{more}{extra}"
-                               + (f" · 「기자입니다」 멘트 기준 보정 {marked}개" if marked else ""))
-            self.status.set(f"구간 {min(len(segs), lm.SEGMENTS)}개를 채웠습니다 — [16:9 제작 시작]을 누르세요.")
+                               + (f" · 「기자입니다」 멘트 기준 보정 {marked}개" if marked else "")
+                               + f" — 미리보기를 첫 구간 시작({lm.fmt_clock(first['start'])})으로 "
+                                 "옮겼습니다. [찾은 구간 1/N 끝 보기]로 끝도 확인하세요.")
+            self.status.set(f"구간 {min(len(segs), lm.SEGMENTS)}개를 채웠습니다 — 미리보기로 확인하고 "
+                            "[16:9 제작 시작]을 누르세요.")
         self._update_seg_labels()
+        if segs:
+            # v1.3.0 — 첫 구간 시작 지점으로 미리보기 자동 이동
+            self.set_basis(1, "시작")
+            self._refresh_found_button()
         self.app.schedule_preview()
 
     def show_duration(self):
@@ -612,6 +991,7 @@ class LandscapePanel(tk.Frame):
             return
         total = sm.video_duration(self.app.ffprobe, Path(p))
         size = sm.probe_size(self.app.ffprobe, Path(p)) if self.app.ffprobe else None
+        self._total = (str(Path(p)), float(total or 0.0))
         self.l_dur.configure(text=(f"길이 {sm.fmt_time(total)}" if total else "길이 확인 중")
                              + (f" · {size[0]}x{size[1]}" if size else ""))
 
@@ -654,6 +1034,7 @@ class LandscapePanel(tk.Frame):
             "유튜브태그": self.v["tags"].get().strip(),
             "자동감지최소": num(self.v["minlen"].get(), 10, 600,
                             lm.MIN_SEGMENT_DEFAULT) if "minlen" in self.v else lm.MIN_SEGMENT_DEFAULT,
+            "자동감지멘트": bool(self.v["ment"].get()) if "ment" in self.v else lm.MENT_DEFAULT,
             "썸네일": getattr(self.app, "thumb_file", "") or "",
         })
         S.update(segs)

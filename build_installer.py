@@ -2,12 +2,12 @@
 # -*- coding: utf-8 -*-
 """쇼츠 메이커 — 윈도우 설치형(Setup.exe) 빌드
 
-    python3 build_installer.py                # dist/Shortmaker-Setup-v1.2.3.exe
+    python3 build_installer.py                # dist/Shortmaker-Setup-v1.3.0.exe
     python3 build_installer.py --stage only   # 묶을 내용(payload)만 만들고 멈춤
     python3 build_installer.py --verify       # 만든 Setup.exe 안을 다시 열어 확인
 
 만드는 것
-    dist/Shortmaker-Setup-v1.2.3.exe
+    dist/Shortmaker-Setup-v1.3.0.exe
       → %LOCALAPPDATA%\\Shortmaker 에 설치, 바탕화면·시작 메뉴 바로가기, 제거 프로그램
       → 파이썬이 없는 PC 에서도 실행되도록 윈도우용 파이썬 3.12(tkinter 포함)를 함께 넣습니다.
 
@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.2.3"
+VERSION = "1.3.0"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -55,6 +55,11 @@ PY_URL = ("https://github.com/astral-sh/python-build-standalone/releases/downloa
 # 미리 넣어 둘 윈도우 휠 (바로 화면이 떠야 하므로)
 #   yt-dlp — 유튜브 링크로 영상을 받는 도구 (설치형은 pip 로 못 받으므로 미리 넣는다)
 PREINSTALL = ["Pillow>=10.0", "yt-dlp"]
+
+# v1.3.0 — ffmpeg·ffprobe 를 설치 파일에 기본으로 넣습니다 (맥 .dmg 처럼 첫 실행부터 바로 동작)
+#   처음 실행 준비 창에서는 이 폴더(bin)의 ffmpeg 를 찾아 그대로 쓰고, 다시 받지 않습니다.
+FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+FFMPEG_TOOLS = ("ffmpeg.exe", "ffprobe.exe")
 
 # 설치 파일에 넣을 프로그램 파일·폴더 (build_check.py 의 배포 목록과 같게)
 APP_FILES = [
@@ -170,6 +175,37 @@ def install_wheels(py: Path):
 
 
 # ------------------------------------------------------------------ 프로그램 파일
+def install_ffmpeg():
+    """윈도우용 ffmpeg.exe · ffprobe.exe 를 설치 폴더 bin 폴더에 넣습니다 (v1.3.0)
+
+    처음 실행 때 따로 내려받지 않아도 바로 영상을 만들 수 있습니다.
+    내려받은 zip 은 build/installer/cache 에 하나만 두고 다음 빌드에서 다시 씁니다."""
+    out = PAYLOAD / "bin"
+    out.mkdir(parents=True, exist_ok=True)
+    zpath = CACHE / "ffmpeg-win64-essentials.zip"
+    if not (zpath.exists() and zpath.stat().st_size > 20_000_000):
+        log(f"  ffmpeg 내려받는 중: {FFMPEG_URL}")
+        tmp = zpath.with_suffix(".part")
+        with urllib.request.urlopen(FFMPEG_URL, timeout=300) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        tmp.replace(zpath)
+    else:
+        log(f"  ffmpeg 캐시 사용: {zpath.name} ({zpath.stat().st_size/1048576:.1f}MB)")
+    with zipfile.ZipFile(zpath) as z:
+        for info in z.infolist():
+            clean = info.filename.replace("\\", "/")
+            base = clean.rsplit("/", 1)[-1]
+            if base in FFMPEG_TOOLS and "/bin/" in clean:
+                with z.open(info) as src, open(out / base, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+    for name in FFMPEG_TOOLS:
+        if not (out / name).exists():
+            sys.exit(f"설치 파일에 넣을 {name} 를 ffmpeg zip 에서 찾지 못했습니다: {zpath.name}")
+    log("  넣음: " + ", ".join(f"bin/{n} ({os.path.getsize(out / n)/1048576:.1f}MB)"
+                              for n in FFMPEG_TOOLS))
+    return out
+
+
 def copy_app():
     for name in APP_FILES:
         src = HERE / name
@@ -194,11 +230,11 @@ READ_ME = """{app} v{ver} — 설치형 (Windows PC)
 
 ■ 처음 한 번만: 구성요소 내려받기
   처음 열면 [처음 실행 준비] 창이 뜨고, 아래 것을 인터넷에서 받아 설치합니다.
-    · ffmpeg               약 100MB   영상 자르기·합치기 (필수)
     · 음성 인식 라이브러리   약 300MB   AI 말자막 (필수)
     · 말자막 모델           GPU PC = large-v3-turbo 약 1.6GB / GPU 없는 PC = small 약 0.5GB
                           (자동 — 설정.ini [자막] 모델 에서 직접 고를 수도 있습니다)
     · 유튜브 업로드 라이브러리 약 30MB   (자동 업로드에만 씀)
+  ※ ffmpeg·ffprobe 는 설치 파일에 함께 들어 있어(bin\\ 폴더) 바로 영상을 만들 수 있습니다.
   창에서 [예]를 누르면 진행률이 보이며 받습니다. 한 번만 받으면 다음부터는 바로 켜집니다.
   나중에 받으려면 → 창의 [옵션·성능] 카드 → [구성요소 설치]
 
@@ -285,7 +321,7 @@ Unicode true
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 !define MUI_FINISHPAGE_NOREBOOTSUPPORT
 !define MUI_WELCOMEPAGE_TITLE "@APP@를 설치합니다"
-!define MUI_WELCOMEPAGE_TEXT "16:9 가로 영상을 9:16 유튜브 쇼츠로 바꿔 주는 프로그램입니다.$\r$\n$\r$\n· 설치 위치: 내 계정 폴더(LOCALAPPDATA)\Shortmaker — 관리자 권한이 필요 없습니다.$\r$\n· 파이썬이 없는 PC 에서도 실행되도록 파이썬 3.12 를 함께 설치합니다.$\r$\n· 처음 실행할 때 ffmpeg·음성 인식 라이브러리·말자막 모델(모두 합쳐 약 1~2GB)을 인터넷에서 한 번 받습니다."
+!define MUI_WELCOMEPAGE_TEXT "16:9 가로 영상을 9:16 유튜브 쇼츠로 바꿔 주는 프로그램입니다.$\r$\n$\r$\n· 설치 위치: 내 계정 폴더(LOCALAPPDATA)\Shortmaker — 관리자 권한이 필요 없습니다.$\r$\n· 파이썬이 없는 PC 에서도 실행되도록 파이썬 3.12 와 ffmpeg·ffprobe 를 함께 설치합니다 (바로 영상 제작 가능).$\r$\n· 처음 실행할 때 음성 인식 라이브러리·말자막 모델(합쳐 약 0.5~1.6GB)만 인터넷에서 한 번 받습니다."
 !define MUI_DIRECTORYPAGE_TEXT_TOP "설치 폴더를 고르세요. (기본: 내 계정 전용 폴더 — 관리자 권한 불필요)"
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "읽어보기 열기 (처음 실행 준비 안내)"
@@ -296,7 +332,9 @@ OutFile "@OUTFILE@"
 InstallDir "$LOCALAPPDATA\Shortmaker"
 InstallDirRegKey HKCU "${REGKEY}" "InstallLocation"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+; v1.3.0 — ffmpeg(100MB×2)를 넣으면서 파일마다 따로 압축합니다.
+;   /SOLID 는 큰 파일 두 개를 넣을 때 메모리를 많이 써서(2GB PC) 빌드가 죽었습니다.
+SetCompressor lzma
 SetCompressorDictSize 16
 BrandingText "@APP@ v@VER@ · 유튜브 쇼츠 제작기"
 VIProductVersion "@VIER@"
@@ -326,8 +364,26 @@ Function OpenReadme
   ExecShell "open" "$INSTDIR\읽어보기.txt"
 FunctionEnd
 
+Function un.KillRunning
+  System::Call 'kernel32::SetEnvironmentVariable(t "SM_INSTALL_DIR", t "$INSTDIR")'
+  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
+  Pop $0
+  Sleep 900
+FunctionEnd
+
+Function KillRunning
+  ; v1.3.0 — 설치 폴더에서 돌고 있는 프로그램만 조용히 닫습니다.
+  ;   덮어쓰기 설치 때 pythonw.exe 가 파일을 띠고 있어 오류가 나는 것을 막습니다.
+  ;   (다른 폴더의 파이썬 프로그램은 건드리지 않습니다)
+  System::Call 'kernel32::SetEnvironmentVariable(t "SM_INSTALL_DIR", t "$INSTDIR")'
+  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
+  Pop $0
+  Sleep 900
+FunctionEnd
+
 Section "@APP@" SecMain
   SetShellVarContext current
+  Call KillRunning        ; 돌고 있는 예전 버전을 먼저 닫고 덮어쓰기 (v1.3.0)
   SetOutPath "$INSTDIR"
   File /r "@FILES@\*.*"
 
@@ -357,6 +413,7 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  Call un.KillRunning     ; 파일을 지우기 전에 돌고 있는 프로그램을 닫음 (v1.3.0)
   Delete "$DESKTOP\@APP@.lnk"
   Delete "$SMPROGRAMS\@APP@\@APP@.lnk"
   Delete "$SMPROGRAMS\@APP@\진단용(콘솔) 실행.lnk"
@@ -369,6 +426,7 @@ Section "Uninstall"
   ; 프로그램 파일만 지운다 — 작업물(입력·완성·처리완료)과 설정.ini 는 남긴다
   RMDir /r "$INSTDIR\python"
   RMDir /r "$INSTDIR\ffmpeg"
+  RMDir /r "$INSTDIR\bin"
   RMDir /r "$INSTDIR\글꼴"
   RMDir /r "$INSTDIR\배경"
   RMDir /r "$INSTDIR\프리셋"
@@ -411,24 +469,38 @@ def find_makensis() -> Path:
     sys.exit("makensis(NSIS)를 찾지 못했습니다 — NSIS 를 설치하거나 MAKENSIS 환경변수로 알려 주세요")
 
 
-def build():
+def build(stage_only=False, nsis_only=False):
     t0 = time.time()
     log(f"■ {APPNAME} v{VERSION} 설치형 빌드")
-    if BUILD.exists():
-        shutil.rmtree(BUILD)
-    PAYLOAD.mkdir(parents=True)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    if not nsis_only:
+        if BUILD.exists():
+            # 내려받은 파이썬·휠·ffmpeg 캐시는 지우지 않습니다 (다시 빌드할 때 훨씬 빠름)
+            for p in BUILD.iterdir():
+                if p.name == "cache":
+                    continue
+                shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+        PAYLOAD.mkdir(parents=True, exist_ok=True)
 
-    log("· 내장 파이썬 준비")
-    tar = fetch_python()
-    py = PAYLOAD / "python"
-    extract_python(tar, py)
-    strip_python(py)
-    install_wheels(py)
+        log("· 내장 파이썬 준비")
+        tar = fetch_python()
+        py = PAYLOAD / "python"
+        extract_python(tar, py)
+        strip_python(py)
+        install_wheels(py)
 
-    log("· 프로그램 파일 복사")
-    copy_app()
-    write_readme()
-    write_bats()
+        log("· 프로그램 파일 복사")
+        copy_app()
+        write_readme()
+        write_bats()
+
+        log("· ffmpeg · ffprobe (기본 포함)")
+        install_ffmpeg()
+    if not PAYLOAD.is_dir():
+        sys.exit("묶은 폴더가 없습니다 — 먼저 python3 build_installer.py --stage only 로 묶어 주세요")
+    if stage_only:
+        log("· 묶기만 마쳤습니다 (--stage only) — 압축(NSIS)은 하지 않았습니다.")
+        return None
 
     log("· 라이선스 문서")
     lic = BUILD / "license.txt"
@@ -524,6 +596,7 @@ def verify(exe: Path) -> bool:
     log(f"  설치 파일 안 항목 {len(files)}개")
 
     must = ["python/pythonw.exe", "python/python.exe", "python/python312.dll",
+            "bin/ffmpeg.exe", "bin/ffprobe.exe",
             "python/DLLs/_tkinter.pyd", "python/DLLs/tcl86t.dll", "python/DLLs/tk86t.dll",
             "python/tcl/tcl8.6/init.tcl", "python/tcl/tk8.6/tk.tcl",
             "python/Lib/tkinter/__init__.py", "python/Lib/site-packages/PIL/__init__.py",
@@ -590,7 +663,7 @@ def verify(exe: Path) -> bool:
         for p in problems:
             log("    -", p)
         return False
-    log("  ✔ 내장 파이썬(tkinter·tcl/tk·pip) · Pillow · 프로그램 파일 · 작업 폴더 들어 있음")
+    log("  ✔ 내장 파이썬(tkinter·tcl/tk·pip) · Pillow · ffmpeg/ffprobe · 프로그램 파일 · 작업 폴더 들어 있음")
     log("  ✔ 시크릿·개인정보 의심 문자열 없음 · license_config 비어 있음")
     return True
 
@@ -600,11 +673,14 @@ def main(argv=None):
     ap.add_argument("--stage", choices=["all", "only"], default="all",
                     help="only = 묶을 내용만 만들고 NSIS 는 돌리지 않음")
     ap.add_argument("--verify", action="store_true", help="만들지 않고 기존 Setup.exe 만 검증")
+    ap.add_argument("--nsis-only", action="store_true", help="묶긴 그대로 NSIS 압축만 다시")
     a = ap.parse_args(argv)
     exe = DIST / f"Shortmaker-Setup-v{VERSION}.exe"
     if a.verify:
         return 0 if verify(exe) else 1
-    out = build()
+    out = build(stage_only=(a.stage == "only"), nsis_only=a.nsis_only)
+    if out is None:
+        return 0
     ok = verify(out)
     return 0 if ok else 1
 

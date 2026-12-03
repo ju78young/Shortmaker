@@ -126,7 +126,8 @@ def test_min_segment():
             sm.설정파일 = old
             sm.invalidate_settings_cache()
             lm._LAND_CACHE.clear()
-    check("자동감지멘트 기본값은 켜짐", lm.DEFAULT["자동감지멘트"] is True)
+    check("자동감지멘트 기본값은 v1.3.0 기본(그림 인식만)과 같음",
+          lm.DEFAULT["자동감지멘트"] is lm.MENT_DEFAULT, str(lm.DEFAULT["자동감지멘트"]))
 
 
 # ================================================================ 3) 기자입니다

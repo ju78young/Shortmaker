@@ -25,6 +25,7 @@ import shorts_maker as sm  # noqa: E402
 import license_manager as lic  # noqa: E402   정품 인증
 import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
 import mode_ui  # noqa: E402                  v1.2.2 — 구간 4개 · 썸네일 17종 · 16:9 유튜브 받기
+import updater  # noqa: E402                  v1.3.0 — 최신 릴리즈 확인·내려받기
 import ui_widgets as uw  # noqa: E402         v1.2.1 — 큰 체크·라디오 · 창 크기 맞춤
 
 # 창 프로그램(pythonw·.app)은 콘솔이 없어 출력할 곳이 없음 → 쓰는 폴더의 오류기록.txt 로 보냄
@@ -321,7 +322,7 @@ class App:
         sm.LOG_HOOK = lambda line: self.q.put(line)
         self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
 
-        root.title("쇼츠 메이커 v1.2.3 · 제작자 Jang Juyoung")
+        root.title(f"쇼츠 메이커 v{sm.APP_VERSION} · 제작자 Jang Juyoung")
         try:
             sw, sh = int(root.winfo_screenwidth()), int(root.winfo_screenheight())
         except Exception:
@@ -1036,7 +1037,7 @@ class App:
             w = max(420, self.pv_w + 60)
         if not isinstance(h, int) or h <= 1:
             h = max(560, self.pv_h + 230)
-        return max(140, w - 54), max(150, h - 170)
+        return max(140, w - 54), max(150, h - (272 if self.mode == "land" else 170))
 
     def _fit_preview_size(self):
         """미리보기 비율 — 쇼츠는 9:16, 가로·썸네일은 16:9 로 그 칸에 가장 크게"""
@@ -1124,7 +1125,7 @@ class App:
         left.pack(side="left", padx=(14, 6), pady=9)
         self.tb_left = left
         tk.Label(left, text="🎬 쇼츠 메이커", bg=CARD, fg=HEAD, font=F_APP).pack(side="left")
-        tk.Label(left, text="v1.2.3", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
+        tk.Label(left, text=f"v{sm.APP_VERSION}", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
             side="left", padx=(6, 10), pady=(9, 0))
         self.l_credit = tk.Label(left, text="제작자 Jang Juyoung", bg=CARD, fg="#5b6b7c",
                                  font=(FONT_NAME, 10, "bold"))
@@ -1152,6 +1153,9 @@ class App:
         self.l_badge = tk.Label(row1, text="GPU 확인 중…", bg="#eef1f6", fg=MUTED,
                                 font=(FONT_NAME, 11, "bold"), padx=12, pady=5)
         self.l_badge.pack(side="right", anchor="e")
+        # v1.3.0 — 최신 릴리즈 확인·설치 파일 내려받기
+        self.b_update = ttk.Button(row1, text="🔄 업데이트 확인", command=self.check_update)
+        self.b_update.pack(side="right", padx=(0, 8))
         # 무료 배포(후원) 모드에서만 보이는 [☕ 제작자 후원하기]
         try:
             if lic.is_free_mode(self.lic_cfg) and lic.sponsor_info(self.lic_cfg).get("enabled"):
@@ -1177,6 +1181,132 @@ class App:
         self.l_gpu_note = tk.Label(row2, textvariable=self.v_gpu_note, bg=CARD, fg=MUTED, font=F_SMALL,
                                    anchor="e", justify="right", wraplength=self.px(300))
         self.l_gpu_note.pack(side="right", padx=(0, self.px(4)))
+
+    # ------------------------------------------------------------ 업데이트 확인 (v1.3.0)
+    def check_update(self):
+        """[🔄 업데이트 확인] — GitHub 최신 릴리즈를 백그라운드에서 봅니다"""
+        if getattr(self, "_upd_busy", False):
+            return
+        self._upd_busy = True
+        self._upd_pct = -1
+        try:
+            self.b_update.configure(state="disabled", text="🔄 확인 중…")
+        except Exception:
+            pass
+        self.log("━━ 업데이트 확인: GitHub 최신 릴리즈를 보고 있습니다…")
+
+        def work():
+            try:
+                self.q.put(("upd", updater.latest()))
+            except Exception as e:
+                self.q.put(("upd_err", str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_idle(self, text="🔄 업데이트 확인"):
+        self._upd_busy = False
+        try:
+            self.b_update.configure(state="normal", text=text)
+        except Exception:
+            pass
+
+    def on_update_info(self, rel):
+        self.update_idle()
+        cur = sm.APP_VERSION
+        if not updater.is_newer(rel.get("version"), cur):
+            self.log(f"  · 지금 버전 v{cur} 이 최신입니다.")
+            messagebox.showinfo("업데이트 확인", f"지금 버전(v{cur})이 최신입니다.", parent=self.root)
+            return
+        asset = updater.pick_asset(rel.get("assets"))
+        self.log(f"  · 새 버전 v{rel.get('version')} 이 있습니다 (지금 v{cur}).")
+        if not asset:
+            if messagebox.askyesno(
+                    "업데이트",
+                    f"새 버전 v{rel.get('version')} 이 있습니다(지금 v{cur}).\n"
+                    "이 PC 에 맞는 설치 파일을 찾지 못했습니다.\n\n내려받기 페이지를 열까요?",
+                    parent=self.root):
+                self.open_link(rel.get("page") or updater.PAGE_LATEST)
+            return
+        size = updater.human_size(asset.get("size"))
+        if not messagebox.askyesno(
+                "업데이트",
+                f"새 버전 v{rel.get('version')} 이 있습니다 (지금 v{cur}).\n\n"
+                f"{asset['name']} ({size}) 을 내려받아 설치할까요?\n"
+                "내려받는 동안 이 창에서 진행률이 보입니다.", parent=self.root):
+            return
+        self.download_update(rel, asset)
+
+    def open_link(self, url):
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception as e:
+            self.log(f"※ 주소를 열지 못했습니다: {e}")
+
+    def download_update(self, rel, asset):
+        dest = updater.download_dir() / asset["name"]
+        self._upd_busy = True
+        try:
+            self.b_update.configure(state="disabled", text="⬇ 받는 중…")
+        except Exception:
+            pass
+        self.log(f"  · 내려받는 중: {asset['name']} → {dest}")
+
+        def progress(got, total):
+            pct = int(got * 100 / total) if total else -1
+            if pct // 3 == self._upd_pct // 3 and pct >= 0:
+                return                      # 3% 마다만 화면에 (큐가 밀리지 않게)
+            self._upd_pct = pct
+            self.q.put(("upd_prog", (got, total)))
+
+        def work():
+            try:
+                path = updater.download(asset["url"], dest, progress=progress)
+                self.q.put(("upd_done", (str(path), rel.get("version"))))
+            except Exception as e:
+                self.q.put(("upd_err", str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_progress(self, val):
+        got, total = val
+        text = updater.human_size(got) + (f" / {updater.human_size(total)}" if total else "")
+        try:
+            self.b_update.configure(text=f"⬇ {text}")
+        except Exception:
+            pass
+        self.v_status.set(f"업데이트 내려받는 중… {text}")
+
+    def on_update_done(self, path, version):
+        self.update_idle()
+        self.log(f"  ✔ 내려받음: {path}")
+        try:
+            kind = updater.run_installer(path)
+        except Exception as e:
+            self.log(f"  ✖ 설치 파일을 열지 못했습니다: {e}")
+            messagebox.showerror("업데이트", f"설치 파일을 열지 못했습니다.\n{e}\n\n{path}",
+                                 parent=self.root)
+            return
+        if kind == "installer":
+            self.log("  · 설치 창을 열었습니다 — 설치가 끝나면 새 버전으로 다시 열립니다.")
+            messagebox.showinfo("업데이트", "설치 창을 열었습니다.\n설치가 끝나면 새 버전으로 다시 열립니다.",
+                                parent=self.root)
+            try:
+                self.root.after(1200, self.root.destroy)   # 파일 잠금을 피하려고 지금 창을 답는다
+            except Exception:
+                pass
+        else:
+            messagebox.showinfo("업데이트",
+                                "디스크 이미지를 열었습니다.\n프로그램을 '응용 프로그램' 폴더로 옮겨 주세요.",
+                                parent=self.root)
+
+    def on_update_error(self, msg):
+        self.update_idle()
+        self.log(f"  ✖ 업데이트 실패: {msg}")
+        messagebox.showwarning("업데이트",
+                               f"업데이트를 하지 못했습니다.\n{msg}\n\n"
+                               f"인터넷 연결을 확인하거나 아래 주소에서 직접 받으세요.\n{updater.PAGE_LATEST}",
+                               parent=self.root)
 
     def _on_topbar_configure(self, e):
         """창이 좁아지면 제작자·인증 배지와 상세 상태를 잠시 감춰 자리를 비켜 준다"""
@@ -1622,6 +1752,13 @@ class App:
         self.pv_label = tk.Label(hold, bg=PREVIEW_BG, fg="#8b96a3", font=F_BODY,
                                  text="미리보기를 준비하는 중…", compound="center")
         self.pv_label.pack(fill="both", expand=True)
+
+        # v1.3.0 — 16:9 미리보기 아래 시간 탐색줄(±10초·±1초·시작/끝 보기·반영)
+        if self.mode == "land" and self.land_panel is not None:
+            try:
+                self.land_panel.build_nav(outer)
+            except Exception as e:
+                self.pv_hint.configure(text=f"시간 탐색줄을 만들지 못했습니다: {e}")
 
         sum_lb = tk.Label(outer, textvariable=self.v_summary, bg=CARD, fg=TEXT, font=(FONT_NAME, 11),
                           anchor="w", justify="left", wraplength=380)
@@ -2552,9 +2689,22 @@ class App:
 
     # ------------------------------------------------------------ 처음 실행 준비
     def check_setup(self, ask=True):
+        """구성요소 확인 — 음성 인식 라이브러리 import·모델 폴더 확인이 느려서 뒤에서 합니다 (v1.3.0)"""
         import bootstrap
         model = self.v_model.get().strip() or "large-v3-turbo"
-        items = bootstrap.missing(model)
+
+        def work():
+            try:
+                items = bootstrap.missing(model)
+            except Exception as e:
+                self.q.put(f"※ 구성요소 확인 중 오류: {e}")
+                items = []
+            self.q.put(("setup_check", (items, model, ask)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_setup_check(self, items, model, ask=True):
+        import bootstrap
         if not items:
             if not ask:
                 self.log("필요한 구성요소가 모두 준비되어 있습니다.")
@@ -3347,7 +3497,8 @@ class App:
         self.logbox.configure(state="disabled")
 
     def pump(self):
-        again = 100
+        # v1.3.0 — 할 일이 없을 때는 200ms 에 한 번만 깨어나게 (idle 10회/초 → 5회/초)
+        again = 200
         try:
             for _n in range(self.PUMP_BATCH):
                 item = self.q.get_nowait()
@@ -3362,6 +3513,17 @@ class App:
                         if self.pv_pending:
                             self.pv_pending = False
                             self.schedule_preview(force=True)
+                    elif kind == "pv_scrub":
+                        if self.land_panel is not None:
+                            self.land_panel.show_scrub(*val)
+                    elif kind == "upd":
+                        self.on_update_info(val)
+                    elif kind == "upd_err":
+                        self.on_update_error(val)
+                    elif kind == "upd_prog":
+                        self.on_update_progress(val)
+                    elif kind == "upd_done":
+                        self.on_update_done(*val)
                     elif kind == "gpu":
                         self.apply_gpu(val)
                     elif kind == "ytstate":
@@ -3372,6 +3534,8 @@ class App:
                         self.set_busy(False)
                     elif kind == "setup":
                         self.setup_done(val)
+                    elif kind == "setup_check":
+                        self.on_setup_check(*val)
                     elif kind == "edit":
                         self.open_editor(val)
                     elif kind == "publish_done":
@@ -3402,7 +3566,7 @@ class App:
                 else:
                     self.log(item)
             else:
-                again = 15            # 아직 남았을 수 있으니 곧바로 다시 (그 사이 화면은 반응함)
+                again = 15            # 한 번에 다 처리하지 못했을 수 있으니 곧바로 다시
         except queue.Empty:
             pass
         except Exception as e:

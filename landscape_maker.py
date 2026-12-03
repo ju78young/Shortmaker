@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""가로 영상 편집 (16:9) — 쇼츠 메이커 v1.2.3
+"""가로 영상 편집 (16:9) — 쇼츠 메이커 v1.3.0
 
 9:16 쇼츠 모드는 그대로 두고, 이 파일은 16:9 가로 영상만 맡습니다.
   · 원본의 16:9 비율·해상도를 지킨 채 구간만 잘라 냅니다 (ffmpeg)
@@ -32,6 +32,22 @@ REPORTER_PAD = 1.2            # "기자입니다" 가 끝난 뒤 남기는 여�
 REPORTER_MARKS = ("기자입니다", "기자였습니다", "기잡니다")
 SPEECH_MAX_SECONDS = 1500.0   # 멘트 확인에 쓰는 음성 인식 총 길이 상한(초) — 30분을 넘으면 그림 판정만
 
+# v1.3.0 — 자동 찾기 첫 화면은 '그림(화면) 인식'만. 음성("기자입니다") 보정은 필요할 때만 켭니다.
+MENT_DEFAULT = False
+MENT_SETTING_MARK = "v1.3.0"   # 설정.ini 의 자동감지멘트기본 — 한 번만 새 기본값으로 옮깁니다
+
+# v1.3.0 — 2단계 고속 탐색
+COARSE_FPS = 0.25             # 1단계(성긴 탐색) — 4초에 1장
+FINE_FPS = 1.0                # 2단계(경계 정밀화) — 1초에 1장
+SHORT_SCAN_SECONDS = 120.0    # 이보다 짧은 영상은 예전처럼 한 번에 1초 단위로
+REFINE_WINDOW = 5.0           # 전환점 ±5초만 다시 봅니다
+TAIL_SPAN = 30.0              # 마지막 몇 초(키프레임 건너뛰기로 놓칠 수 있는 곳)를 다시 보는 길이
+
+# v1.3.0 — 음성("기자입니다") 보정은 구간 끝 20초만
+SPEECH_TAIL = 20.0            # 후보 구간 끝 20초만 잘라 확인
+SPEECH_LONG = 180.0           # 3분 이상 긴 구간(리포트 2개 이상이 붙은 경우)만
+SPEECH_MID_SKIP = 80.0        # 앞 80초(앵커·인트로)는 건너뛰고 그 뒤를 확인
+
 # 로고 위치 — 여섯 자리 + 가로/세로 미세 이동(px)
 POSITIONS = ("좌상단", "우상단", "좌하단", "우하단", "중앙 상단", "중앙 하단")
 POSITION_ALIASES = {
@@ -52,7 +68,8 @@ DEFAULT = {
     "구간4사용": False, "구간4시작": "", "구간4끝": "",
     "자동감지최소": 60.0,      # 자동 찾기: 이보다 짧은 구간은 버림(초) — 리포트는 보통 1분 이상
     "자동감지파랑": 0.35,      # 자동 찾기: 파란 배경으로 볼 비율(0~1)
-    "자동감지멘트": True,      # 자동 찾기: "기자입니다" 멘트로 끝점 보정·붙은 구간 나누기
+    "자동감지멘트": False,     # v1.3.0 — 음성("기자입니다") 보정은 기본 꺼짐(필요할 때만)
+    "자동감지멘트기본": "",     # v1.3.0 — 새 기본값으로 한 번 옮겼는지 표시
     "로고1사용": False, "로고1파일": "", "로고1크기": 100.0, "로고1위치": "우상단",
     "로고1가로": 0.0, "로고1세로": 0.0,
     "로고2사용": False, "로고2파일": "", "로고2크기": 100.0, "로고2위치": "좌상단",
@@ -167,7 +184,17 @@ def load_land_settings(path=None, base=None):
                    "(1분보다 짧은 단편은 리포트로 보지 않습니다)")
     S["자동감지최소"] = max(10.0, min(600.0, S["자동감지최소"]))
     S["자동감지파랑"] = max(0.05, min(0.95, S["자동감지파랑"]))
-    S["자동감지멘트"] = _b(S.get("자동감지멘트"), True)
+    S["자동감지멘트"] = _b(S.get("자동감지멘트"), MENT_DEFAULT)
+    # v1.3.0 — 처음 화면은 '그림(화면) 인식'만 빠르게. 예전 기본값(켜짐)이 남아 있으면
+    #   한 번만 꺼 두고, 쓰는 분이 구간 카드에서 직접 켜면 그때부터 그대로 씁니다.
+    if str(S.get("자동감지멘트기본") or "").strip() != MENT_SETTING_MARK:
+        if S["자동감지멘트"]:
+            S["자동감지멘트"] = False
+            if not _MIGRATED.get("ment"):
+                _MIGRATED["ment"] = True
+                sm.log("  · 그림 배경 자동 찾기는 이제 화면(그림) 인식만으로 빠르게 돕니다 — "
+                       "음성(\"기자입니다\") 보정이 필요할 때만 구간 카드에서 켜세요")
+        S["자동감지멘트기본"] = MENT_SETTING_MARK
     S["로고1크기"] = max(10.0, min(300.0, S["로고1크기"]))
     S["로고2크기"] = max(10.0, min(300.0, S["로고2크기"]))
     S["자막여백"] = max(0.0, min(300.0, S["자막여백"]))
@@ -176,7 +203,8 @@ def load_land_settings(path=None, base=None):
     S["최대글자"] = max(6, min(60, int(_f(S.get("최대글자"), DEFAULT["최대글자"]))))
     S["로고1위치"] = _pos(S.get("로고1위치"))
     S["로고2위치"] = _pos(S.get("로고2위치"))
-    for k in ("로고1사용", "로고2사용", "자막사용", "반응형", "부호제거", "srt저장"):
+    for k in ("로고1사용", "로고2사용", "자막사용", "반응형", "부호제거", "srt저장",
+              "자동감지멘트"):
         S[k] = _b(S.get(k), DEFAULT[k])
     if str(S.get("자막스타일")) not in ("박스", "바", "테두리"):
         S["자막스타일"] = "박스"
@@ -437,6 +465,70 @@ def fmt_clock(sec):
     h, rem = divmod(sec, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+# ---------------------------------------------------------------- 미리보기 시점 탐색 (v1.3.0)
+NUDGE_SMALL = 1.0
+NUDGE_BIG = 10.0
+FRAME_TAIL = 0.05      # 영상 길이 정확히 끝에서는 프레임이 없으니 살짝 앞
+
+
+def clamp_clock(t, total=None):
+    """미리보기 시각 — 0 ~ 영상 길이 안으로"""
+    t = max(0.0, _f(t, 0.0))
+    if total and float(total) > 0:
+        t = min(t, float(total))
+    return round(t, 3)
+
+
+def shift_clock(t, delta, total=None):
+    """현재 시각 ±delta — 영상 밖으로 나가지 않게"""
+    return clamp_clock(clamp_clock(t, total) + _f(delta, 0.0), total)
+
+
+def fmt_preview_clock(sec):
+    """'03:12' — 미리보기 시각 표시용(분 두 자리, 한 시간 넘으면 '1:03:12')"""
+    sec = int(round(max(0.0, _f(sec, 0.0))))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def basis_label(seg_no, which, sec):
+    """화면에 보여 줄 '지금 미리보기가 어느 칸을 보고 있는지' 한 줄"""
+    which = "끝" if str(which).strip() == "끝" else "시작"
+    try:
+        no = int(seg_no)
+    except (TypeError, ValueError):
+        no = 1
+    return f"미리보기 기준: 구간 {no} {which} ({fmt_preview_clock(sec)})"
+
+
+def extract_frame(ffmpeg, video, t, out_png, size=None, total=None):
+    """그 시각의 실제 영상 프레임 한 장 — -ss 를 입력 앞에 두어 빠르게(수십 ms)."""
+    video = Path(video)
+    out_png = Path(out_png)
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    t = clamp_clock(t, total)
+    tries = [t]
+    if total and float(total) > 0:
+        # 영상 끝 정각에는 다음 프레임이 없어 한 장이 안 나올 수 있습니다 — 조금씩 앞당겨 재시도
+        tries = [min(t, max(0.0, float(total) - FRAME_TAIL)),
+                 min(t, max(0.0, float(total) - 0.5)),
+                 min(t, max(0.0, float(total) - 2.0))]
+    last = ""
+    for at in dict.fromkeys(round(float(x), 3) for x in tries):
+        cmd = [ffmpeg or "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+               "-ss", f"{at:.3f}", "-i", str(video), "-frames:v", "1", "-an", "-sn",
+               "-threads", "0"]
+        if size:
+            cmd += ["-vf", f"scale={max(2, int(size[0]))}:{max(2, int(size[1]))}:flags=lanczos"]
+        cmd += [str(out_png)]
+        r = subprocess.run(cmd, capture_output=True, creationflags=sm.NOWIN)
+        if r.returncode == 0 and out_png.exists() and out_png.stat().st_size > 0:
+            return out_png
+        last = (r.stderr or b"").decode("utf-8", "replace")[-200:]
+    raise RuntimeError("프레임을 읽지 못했습니다: " + last)
 
 
 def segment_rows(S):
@@ -725,35 +817,30 @@ def refine_with_reporter_marks(segments, transcribe, min_len=REPORT_MIN, max_len
     return out
 
 
-def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=1.0,
-                             width=160, height=90, blue_thr=0.35,
-                             min_duration=MIN_SEGMENT_DEFAULT,
-                             hold=2.5, merge_gap=1.0, progress=None, should_stop=None,
-                             ffprobe=None, S=None, speech=True):
-    """파란 스튜디오 배경이 아닌(그림·영상 배경) 구간을 찾습니다.
+def _sample_flags(ffmpeg, video, start, dur, sample_fps=FINE_FPS, width=160, height=90,
+                  blue_thr=0.35, progress=None, should_stop=None,
+                  label="그림 배경 찾는 중…", skip_nokey=False):
+    """영상 일부를 작은 그림으로 받아 [샘플별 '그림 배경' 판정]을 만듭니다.
 
-    · 1초에 한 장(sample_fps)씩 작은 크기(160x90)로 받아, 화면 위쪽 좌·우 배경의
-      진한 파랑 비율을 '각각' 봅니다. 양쪽이 모두 파랑이면 스튜디오 화면입니다.
-      (한쪽에만 하늘·바다·CG 가 나오는 리포트는 끊기지 않습니다)
-    · hold 초 넘게 파랑이 이어져야 구간을 닫고(번쩍임 무시), min_duration 보다 짧은 구간은 버립니다.
-    · speech=True 이고 음성 인식을 쓸 수 있으면 "○○○ 기자입니다" 멘트로 끝점을 맞추고,
-      붙어 나온 긴 구간(예: 4분)을 리포트별로 나눕니다.
-    돌려주는 값: [{'start','end','duration','blue_ratio','멘트','보정'}, …]"""
+    · 양쪽 위(좌·우)가 모두 진한 파랑이면 '파란 스튜디오' — 한쪽만 파란 리포트는 끊기지 않습니다.
+    · skip_nokey=True 이면 키프레임만 받아 훨씬 빠릅니다(성긴 1단계 전용).
+    돌려주는 값: (times, flags, ratios, err) — times[i] 는 영상 기준 시각(초)"""
     import numpy as np
-    video = Path(video).resolve()
-    total = (sm.video_duration(ffprobe, video) if ffprobe else 0.0) or _video_seconds(ffmpeg, video)
-    s0, dur = clamp_range(start, end, total)
-    if not dur or not total:
-        raise RuntimeError("영상 길이를 알 수 없어 구간을 찾지 못했습니다.")
-    step = 1.0 / max(0.1, float(sample_fps))
-    w, h = int(width), int(height)
+    w, h = max(8, int(width)), max(8, int(height))
+    step = 1.0 / max(0.05, float(sample_fps))
+    start = max(0.0, _f(start, 0.0))
+    dur = max(0.05, _f(dur, 0.0))
     frame_bytes = w * h * 3
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{s0:.3f}",
-           "-t", f"{dur:.3f}", "-i", str(video),
-           "-vf", f"fps={sample_fps:g},scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    cmd = [ffmpeg or "ffmpeg", "-hide_banner", "-loglevel", "error"]
+    if skip_nokey:
+        cmd += ["-skip_frame", "nokey"]
+    cmd += ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-threads", "0",
+            "-i", str(video), "-an", "-sn",
+            "-vf", f"fps={float(sample_fps):g},scale={w}:{h}",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             creationflags=sm.NOWIN)
-    flags, ratios = [], []
+    flags, ratios, times = [], [], []
     n = 0
     try:
         while True:
@@ -767,12 +854,12 @@ def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=1.0,
             left, right = _blue_ratios(arr)
             ratio = min(left, right)      # 양쪽이 모두 파랑일 때만 '파란 스튜디오'
             # 아주 어두운 화면(검은 자막·페이드)은 파랑으로 봐서 잘못 자르지 않게 합니다
-            is_picture = (ratio < float(blue_thr)) and bright >= 0.05
-            flags.append(is_picture)
+            flags.append(bool((ratio < float(blue_thr)) and bright >= 0.05))
             ratios.append(ratio)
+            times.append(start + n * step)
             n += 1
-            if progress and n % 10 == 0:
-                progress(f"그림 배경 찾는 중… {n * step:.0f}초 / {dur:.0f}초")
+            if progress and n % 40 == 0:
+                progress(f"{label} {n * step:.0f}초 / {dur:.0f}초")
     finally:
         try:
             proc.stdout.close()
@@ -782,18 +869,188 @@ def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=1.0,
             proc.kill()
         err = (proc.stderr.read() or b"").decode("utf-8", "replace")[-300:] if proc.stderr else ""
         proc.wait()
+    return times, flags, ratios, err
+
+
+def _refine_edge(ffmpeg, video, t, s0, dur, kind, blue_thr, width, height,
+                 should_stop=None, window=REFINE_WINDOW):
+    """성긴 탐색이 찾은 전환점(t)을 ±window 초만 1초 단위로 다시 봐 정확히 맞춥니다.
+
+    kind='start' → 파랑→그림으로 바뀌는 순간, kind='end' → 그림→파랑으로 바뀌는 순간.
+    확실한 전환을 못 찾으면 성긴 값(t)을 그대로 돌려줍니다."""
+    rel = max(0.0, min(float(dur), _f(t, 0.0) - s0))
+    a = max(0.0, rel - float(window))
+    b = min(float(dur), rel + float(window))
+    if b - a < 1.0:
+        return t
+    times, flags, _ratios, _err = _sample_flags(
+        ffmpeg, video, s0 + a, b - a, sample_fps=FINE_FPS, width=width, height=height,
+        blue_thr=blue_thr, should_stop=should_stop, label="경계 확인(2/2)…")
+    n = len(flags)
+    if n == 0:
+        return t
+    step = FINE_FPS and (1.0 / FINE_FPS)
+    cands = []
+    if kind == "start":
+        for i in range(1, n):                 # 파랑 → 그림 (창 첫 샘플은 판단하지 않음)
+            if flags[i] and not flags[i - 1]:
+                cands.append(s0 + a + i * step)
+    else:
+        for i in range(0, n - 1):             # 그림 → 파랑
+            if flags[i] and not flags[i + 1]:
+                cands.append(s0 + a + (i + 1) * step)
+    if not cands:
+        return t
+    return min(cands, key=lambda x: abs(x - float(t)))
+
+
+def keyframe_interval(ffprobe, video, max_packets=600):
+    """키프레임 간격(초)을 앞부분 패킷만 읽어 빠르게 어림합니다 (v1.3.0).
+
+    1단계는 키프레임만 받아 빠르게 훑기 때문에, 키프레임 간격이 길면 경계가 그만큼
+    어긋날 수 있습니다. 그 폭을 알기 위해 전환점 주변을 다시 볼 범위를 넓히는 데 씁니다."""
+    if not ffprobe:
+        return 0.0
+    try:
+        r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
+                            "-read_intervals", f"%+#{int(max_packets)}", str(video)],
+                           capture_output=True, text=True, creationflags=sm.NOWIN, timeout=30)
+        times = []
+        for line in (r.stdout or "").splitlines():
+            parts = line.strip().split(",")
+            if len(parts) >= 2 and "K" in parts[1]:
+                try:
+                    times.append(float(parts[0]))
+                except ValueError:
+                    pass
+        gaps = [b - a for a, b in zip(times, times[1:]) if b - a > 0.05]
+        if gaps:
+            gaps.sort()
+            return float(gaps[len(gaps) // 2])
+    except Exception:
+        pass
+    return 0.0
+
+
+def _merge_runs(runs, gap=1.0):
+    """가까운 구간을 하나로 — [(시작, 끝)]"""
+    out = []
+    for a, b in sorted(runs):
+        if b <= a:
+            continue
+        if out and a - out[-1][1] <= float(gap):
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _extend_tail(ffmpeg, video, run, s0, dur, blue_thr, width, height,
+                 should_stop=None, span=TAIL_SPAN):
+    """영상 마지막 부분을 1초 단위로 다시 봐 끝을 맞춥니다.
+
+    1단계는 키프레임만 받아 마지막 몇 초(키프레임 간격)를 놓칠 수 있어,
+    마지막 구간이 영상 끝까지 이어지면 실제 마지막 그림 시점까지 늘려 줍니다."""
+    a, b = run
+    tail = min(float(span), float(dur))
+    if tail <= 0 or b < s0 + dur - 2 * (1.0 / COARSE_FPS) - 1.0:
+        return run
+    times, flags, _ratios, _err = _sample_flags(
+        ffmpeg, video, s0 + dur - tail, tail, sample_fps=FINE_FPS, width=width, height=height,
+        blue_thr=blue_thr, should_stop=should_stop, label="마지막 부분 확인…")
     if not flags:
-        raise RuntimeError("영상에서 장면을 읽지 못했습니다" + (f": {err}" if err else ""))
-    runs = _non_blue_runs(flags, step, float(min_duration), float(hold), float(merge_gap))
+        return run
+    last = max((i for i, f in enumerate(flags) if f), default=None)
+    if last is None:
+        return run
+    end = min(s0 + dur, s0 + dur - tail + (last + 1) * (1.0 / FINE_FPS))
+    return (a, max(b, end)) if end > b else run
+
+
+def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=FINE_FPS,
+                             width=160, height=90, blue_thr=0.35,
+                             min_duration=MIN_SEGMENT_DEFAULT,
+                             hold=2.5, merge_gap=1.0, progress=None, should_stop=None,
+                             ffprobe=None, S=None, speech=False, two_stage=True):
+    """파란 스튜디오 배경이 아닌(그림·영상 배경) 구간을 찾습니다.
+
+    v1.3.0 — 두 단계로 빠르게 찾습니다(화면 인식만, 기본).
+      1단계: 4초에 1장(0.25fps) · 키프레임만 받아 전체를 빠르게 훑어 대략의 구간을 잡습니다.
+      2단계: 파랑↔그림이 바뀐 지점 ±5초만 1초 단위로 다시 봐 시작·끝을 정확히 맞춥니다.
+      120초보다 짧은 영상은 예전처럼 한 번에 1초 단위로 봅니다.
+    · speech=True 로 직접 부를 때만 "○○○ 기자입니다" 멘트 보정을 합니다(프로그램 기본값은 꺼짐).
+    돌려주는 값: [{'start','end','duration','blue_ratio','멘트','보정'}, …]"""
+    video = Path(video).resolve()
+    total = (sm.video_duration(ffprobe, video) if ffprobe else 0.0) or _video_seconds(ffmpeg, video)
+    s0, dur = clamp_range(start, end, total)
+    if not dur or not total:
+        raise RuntimeError("영상 길이를 알 수 없어 구간을 찾지 못했습니다.")
+    min_dur = float(min_duration)
+    fast = bool(two_stage) and dur >= SHORT_SCAN_SECONDS
+    if fast:
+        cw, ch = max(48, int(width) // 2), max(27, int(height) // 2)
+        if progress:
+            progress(f"빠른 탐색(1/2)… {fmt_clock(s0)} ~ {fmt_clock(s0 + dur)} "
+                     f"(4초에 1장씩 훑습니다)")
+        _times, flags, ratios, err = _sample_flags(
+            ffmpeg, video, s0, dur, sample_fps=COARSE_FPS, width=cw, height=ch,
+            blue_thr=blue_thr, progress=progress, should_stop=should_stop,
+            label="빠른 탐색(1/2)…", skip_nokey=True)
+        if not flags:                      # 키프레임 건너뛰기가 안 되는 형식 — 보통 방식으로
+            _times, flags, ratios, err = _sample_flags(
+                ffmpeg, video, s0, dur, sample_fps=COARSE_FPS, width=cw, height=ch,
+                blue_thr=blue_thr, progress=progress, should_stop=should_stop,
+                label="빠른 탐색(1/2)…")
+        if not flags:
+            raise RuntimeError("영상에서 장면을 읽지 못했습니다" + (f": {err}" if err else ""))
+        step = 1.0 / COARSE_FPS
+        # 키프레임 간격이 길면 1단계 경계가 그만큼 어긋날 수 있어, 다시 볼 범위를 넓힙니다.
+        gop = keyframe_interval(ffprobe, video)
+        window = max(REFINE_WINDOW, (gop + 1.0) if gop else 0.0)
+        coarse = _non_blue_runs(flags, step, max(1.0, min_dur - max(step * 1.5, gop)),
+                                max(float(hold), step), max(float(merge_gap), step * 1.5))
+        coarse = [(s0 + a, min(s0 + dur, s0 + b)) for a, b in coarse]
+        if coarse and progress:
+            progress(f"대략 {len(coarse)}개 구간을 찾았습니다 — 경계를 1초 단위로 맞추는 중…")
+        runs = []
+        for k, (a, b) in enumerate(coarse, 1):
+            if should_stop and should_stop():
+                break
+            if progress:
+                progress(f"경계 확인(2/2)… {k}/{len(coarse)} ({fmt_clock(a)} 부근)")
+            na = _refine_edge(ffmpeg, video, a, s0, dur, "start", blue_thr, width, height,
+                              should_stop=should_stop, window=window)
+            nb = _refine_edge(ffmpeg, video, b, s0, dur, "end", blue_thr, width, height,
+                              should_stop=should_stop, window=window)
+            if nb - na >= 1.0:
+                runs.append((na, nb))
+        if runs:
+            runs[-1] = _extend_tail(ffmpeg, video, runs[-1], s0, dur, blue_thr, width, height,
+                                    should_stop=should_stop)
+        runs = _merge_runs(runs, float(merge_gap))
+        sample_times = [s0 + i * step for i in range(len(flags))]
+    else:
+        if progress:
+            progress(f"그림 배경 찾는 중… {fmt_clock(s0)} ~ {fmt_clock(s0 + dur)} (1초에 1장)")
+        _times, flags, ratios, err = _sample_flags(
+            ffmpeg, video, s0, dur, sample_fps=sample_fps, width=width, height=height,
+            blue_thr=blue_thr, progress=progress, should_stop=should_stop)
+        if not flags:
+            raise RuntimeError("영상에서 장면을 읽지 못했습니다" + (f": {err}" if err else ""))
+        step = 1.0 / max(0.1, float(sample_fps))
+        runs = [(s0 + a, s0 + b) for a, b in
+                _non_blue_runs(flags, step, min_dur, float(hold), float(merge_gap))]
+        sample_times = [s0 + i * step for i in range(len(flags))]
     out = []
     for a, b in runs:
-        a = min(dur, max(0.0, a))
-        b = min(dur, max(0.0, b))
-        if b - a < 1.0:
+        a = min(s0 + dur, max(s0, a))
+        b = min(s0 + dur, max(s0, b))
+        if b - a < 1.0 or b - a < min_dur - 1e-6:
             continue
-        idx = [i for i in range(len(flags)) if a - 0.01 <= i * step <= b]
+        idx = [i for i, t in enumerate(sample_times) if a - 0.01 <= t <= b]
         mean_ratio = (sum(ratios[i] for i in idx) / len(idx)) if idx else 0.0
-        out.append({"start": round(s0 + a, 1), "end": round(s0 + b, 1),
+        out.append({"start": round(a, 1), "end": round(b, 1),
                     "duration": round(b - a, 1), "blue_ratio": round(mean_ratio, 3),
                     "멘트": 0, "보정": ""})
     if progress:
@@ -803,8 +1060,86 @@ def detect_non_blue_segments(ffmpeg, video, start=0.0, end=0.0, sample_fps=1.0,
     return out
 
 
+def speech_windows(start, end, tail=SPEECH_TAIL, long=SPEECH_LONG, skip=SPEECH_MID_SKIP):
+    """음성 확인에 쓸 [구간] 목록 [(창 시작, 길이)] — 전체를 다 듣지 않습니다.
+
+    · 보통은 구간 끝 tail(20초)만 — "기자입니다" 는 리포트가 끝나는 곳에 있습니다.
+    · 3분(long) 이상 긴 구간만 앞 skip(80초) 뒤부터 끝 전 tail 까지를 더 확인해
+      붙어 있는 리포트 2개를 나눌 수 있게 합니다.
+    v1.3.0 — CPU 에서도 몇 분이 아니라 몇 초 안에 끝나게 하는 핵심입니다."""
+    s, e = float(start), float(end)
+    dur = e - s
+    if dur <= 0:
+        return []
+    if dur <= tail + 1.0:
+        return [(s, dur)]
+    out = [(e - tail, tail)]
+    if dur >= float(long):
+        a = s + float(skip)
+        b = e - tail
+        if b - a >= 20.0:
+            out.insert(0, (a, b - a))
+    return out
+
+
+def refine_with_speech_windows(segments, transcribe, min_len=REPORT_MIN, max_len=REPORT_MAX,
+                               pad=REPORTER_PAD, progress=None, should_stop=None,
+                               max_seconds=SPEECH_MAX_SECONDS):
+    """구간 끝만 골라 듣고 "기자입니다" 로 끝점을 맞춥니다 (v1.3.0).
+
+    transcribe(창 시작, 길이) → [(창 기준 시작, 끝, 글자), …]
+    · 창을 나눠 듣기 때문에 음성 인식 시간이 구간 길이와 상관없이 짧습니다.
+    · 긴 구간은 가운데도 들어 붙어 있는 리포트를 나눕니다.
+    """
+    out = []
+    used = 0.0
+    skipped = 0
+    for seg in segments or []:
+        if should_stop and should_stop():
+            break
+        s, e = float(seg["start"]), float(seg["end"])
+        marks = []
+        windows = speech_windows(s, e)
+        for (wa, wd) in windows:
+            if should_stop and should_stop():
+                break
+            if transcribe and used + wd <= float(max_seconds):
+                used += wd
+                if progress:
+                    progress(f"「기자입니다」 멘트 확인 중… {fmt_clock(wa)} ~ {fmt_clock(wa + wd)} "
+                             f"({wd:.0f}초)")
+                try:
+                    words = transcribe(wa, wd) or []
+                except Exception as exc:
+                    sm.log(f"  ※ 그 구간의 멘트 확인을 건너뜁니다: {exc}")
+                    words = []
+                marks += [wa + t for t in find_reporter_endings(words)]
+            elif transcribe:
+                skipped += 1
+        marks = sorted(set(round(m, 3) for m in marks))
+        parts = [(s, e)]
+        if marks:
+            parts = snap_and_split(s, e, marks, min_len, max_len, pad)
+        for a, b in parts:
+            item = dict(seg)
+            item["start"] = round(a, 1)
+            item["end"] = round(b, 1)
+            item["duration"] = round(b - a, 1)
+            item["멘트"] = len(marks)
+            item["보정"] = "멘트" if marks else ""
+            out.append(item)
+        if marks and len(parts) > 1:
+            sm.log(f"  · 「기자입니다」 멘트 {len(marks)}곳 기준으로 {fmt_clock(s)}~{fmt_clock(e)} "
+                   f"구간을 {len(parts)}개로 나눴습니다")
+    if skipped and progress:
+        progress(f"  ※ 음성 인식 길이 상한을 넘어 {skipped}개는 그림 판정만으로 정리했습니다")
+    return out
+
+
 def _refine_speech(ffmpeg, video, segs, S, progress=None, should_stop=None):
-    """음성 인식으로 "기자입니다" 멘트를 찾아 구간을 다듬습니다 (없으면 그대로)."""
+    """음성 인식으로 "기자입니다" 멘트를 찾아 구간을 다듬습니다 (없으면 그대로).
+
+    v1.3.0 — 구간 전체가 아니라 끝 20초(긴 구간은 가운데도)만 듣습니다."""
     S = dict(S or {})
     if not sm.whisper_available():
         if progress:
@@ -819,7 +1154,7 @@ def _refine_speech(ffmpeg, video, segs, S, progress=None, should_stop=None):
         def run(s, d):
             return sm.transcribe(ffmpeg, video, s, d, tmp, sub)
 
-        refined = refine_with_reporter_marks(segs, run, progress=progress,
+        refined = refine_with_speech_windows(segs, run, progress=progress,
                                             should_stop=should_stop)
     changed = sum(1 for s in refined if s.get("보정"))
     if progress:

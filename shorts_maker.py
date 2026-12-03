@@ -47,6 +47,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
+APP_VERSION = "1.3.0"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 
 def _bundle_dir():
