@@ -272,6 +272,8 @@ class LandscapePanel(tk.Frame):
         ttk.Spinbox(tools, from_=10, to=600, increment=5, width=5,
                     textvariable=v["minlen"], font=F_INPUT).pack(side="left")
         tk.Label(tools, text="초", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(2, 0))
+        ttk.Button(tools, text="🤖 AI로 정하기",
+                   command=self.ai_segments).pack(side="left", padx=(8, 0))
         # v1.3.2 — 기준 스튜디오 화면 등록: '파란색인가' 대신 '이 화면과 같은가'로 판단
         strow = tk.Frame(b, bg=CARD)
         strow.grid(row=lm.SEGMENTS + 1, column=0, columnspan=4, sticky="ew", pady=(5, 0))
@@ -1196,6 +1198,14 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
         return 0.0
+
+    # ------------------------------------------------------------ 외부 AI 로 구간 정하기
+    def ai_segments(self):
+        try:
+            import ai_cut
+            ai_cut.open_dialog(self)
+        except Exception as e:
+            messagebox.showwarning("AI로 구간 정하기", f"창을 열지 못했습니다: {e}")
 
     # ------------------------------------------------------------ 그림 배경 자동 찾기
     def auto_detect(self):

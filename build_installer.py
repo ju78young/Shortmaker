@@ -54,7 +54,7 @@ PY_URL = ("https://github.com/astral-sh/python-build-standalone/releases/downloa
 
 # 미리 넣어 둘 윈도우 휠 (바로 화면이 떠야 하므로)
 #   yt-dlp — 유튜브 링크로 영상을 받는 도구 (설치형은 pip 로 못 받으므로 미리 넣는다)
-PREINSTALL = ["Pillow>=10.0", "yt-dlp"]
+PREINSTALL = ["Pillow>=10.0", "numpy", "yt-dlp"]
 
 # v1.3.0 — ffmpeg·ffprobe 를 설치 파일에 기본으로 넣습니다 (맥 .dmg 처럼 첫 실행부터 바로 동작)
 #   처음 실행 준비 창에서는 이 폴더(bin)의 ffmpeg 를 찾아 그대로 쓰고, 다시 받지 않습니다.
@@ -67,7 +67,7 @@ WITH_FFMPEG = True          # --no-ffmpeg 로 끄면 첫 실행 때 내려받는
 #            (verify() 와 verify_install_exe.py 가 ShortsMaker.pyw 가 쓰는 모듈이 전부 들어갔는지 검사합니다)
 APP_FILES = [
     "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "landscape_maker.py",
-    "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
+    "thumbnail_maker.py", "ai_cut.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
     "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",
     "license_config.json", "설정.ini", "사용법.txt", "맥_사용법.txt",
     "이용권_계약서.txt", "실행_맥.command",
