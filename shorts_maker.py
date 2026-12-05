@@ -47,7 +47,12 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.3"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "1.4.0"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+
+# v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
+#          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
+import edit_tools as et         # noqa: E402
+import nle_export as nle        # noqa: E402
 
 
 def _bundle_dir():
@@ -285,6 +290,34 @@ GPU정밀도 = float16
 강조색 = FF2B2B
 출력형식 = PNG
 
+[편집]
+; ── v1.4.0 — 영상 손질 · 편집 프로그램 연동 (쇼츠·16:9 공통)
+; 무음·공백 자동 컷: 예 / 아니오  (라디오·토크 쇼츠에서 긴 정적을 잘라 냅니다)
+;   말소리 사이가 아래 기준보다 조용하고 '최소 길이'보다 길면 그 부분을 잘라 이어 붙입니다.
+무음컷 = 아니오
+; 무음으로 볼 기준 (dB) — -35 = 조용한 방송실, -30 = 소음이 조금 있는 곳
+무음컷_임계_dB = -35
+; 이보다 짧은 틈은 그냥 둡니다 (초)
+무음컷_최소길이_초 = 0.8
+; 잘라 낼 때 말이 잘리지 않도록 앞뒤로 남기는 여백 (초)
+무음컷_여백_초 = 0.15
+; 유튜브 표준 음량 맞추기 (-14 LUFS · 최대 -1 dBTP): 예 / 아니오
+;   영상마다 소리 크기가 달라지는 것을 막고, 큰 소리가 찢어지지 않게 합니다.
+음량정규화 = 예
+음량정규화_LUFS = -14
+음량정규화_TP = -1.0
+; 쇼츠 안전영역: 예 / 아니오  (유튜브 쇼츠·릴스·틱톡의 오른쪽 버튼·아래 설명 자리를 피함)
+;   예 = 미리보기에 안전영역 점선이 보이고, 말자막이 아래 UI 자리 위로 올라갑니다.
+안전영역 = 아니오
+; 자막 효과: 없음 / 팝 / 카라오케
+;   팝 = 새 줄이 '톡' 하고 커지며 나타남 / 카라오케 = 말하는 단어까지 색이 차례로 칠해짐
+자막효과 = 팝
+; 다빈치 리졸브·프리미어용 프로젝트(XML)와 자막(SRT)도 함께 저장: 예 / 아니오
+;   만든 영상 옆 'NLE' 폴더에 같은 이름으로 저장됩니다.
+NLE내보내기 = 아니오
+; 만든 MP4 를 자동으로 확인(길이·해상도·소리·용량): 예 / 아니오
+출력검증 = 예
+
 [유튜브]
 ; 제작이 끝나면 유튜브 쇼츠로 바로 올리기 (창의 '자동 업로드' 체크박스가 이 값을 기억합니다)
 자동업로드 = False
@@ -311,8 +344,10 @@ PRESET_KEYS = (
     "제목", "제목크기", "제목가로비율", "제목최대크기",
     "제목색", "제목테두리색", "제목테두리두께", "제목Y",
     "자막", "자막스타일", "글자크기", "글자색", "박스색", "테두리색", "테두리두께",
-    "바높이", "간격", "반응형", "강조색", "최대글자", "자막Y",
+    "바높이", "간격", "반응형", "강조색", "최대글자", "자막Y", "자막효과",
     "모델", "가속", "영상인코더", "GPU정밀도",
+    "무음컷", "무음임계", "무음최소", "무음여백", "음량정규화", "음량LUFS", "음량TP",
+    "안전영역", "NLE내보내기", "출력검증",
 )
 
 # 기본 프리셋 3종 (프리셋 폴더에 없으면 처음 한 번 만들어 둡니다)
@@ -452,6 +487,16 @@ def _pct(v):
         return max(10.0, min(300.0, float(v)))
     except (TypeError, ValueError):
         return 100.0
+
+
+def _fx(value):
+    """자막 효과 이름 정리 — 없음 / 팝 / 카라오케"""
+    v = (value or "").strip().lower()
+    if v in ("없음", "none", "off", "사용안함", "사용 안 함", "기본"):
+        return "없음"
+    if v in ("카라오케", "karaoke", "k", "노래방"):
+        return "카라오케"
+    return "팝"
 
 
 def _px(v):
@@ -620,6 +665,18 @@ def load_settings():
         "유튜브설명": s("유튜브", "기본설명"),
         "유튜브태그": s("유튜브", "기본태그"),
         "유튜브카테고리": s("유튜브", "카테고리") or "22",
+        # ── v1.4.0 영상 손질
+        "무음컷": yes("편집", "무음컷"),
+        "무음임계": max(-60.0, min(-10.0, n("편집", "무음컷_임계_dB", float))),
+        "무음최소": max(0.2, min(10.0, n("편집", "무음컷_최소길이_초", float))),
+        "무음여백": max(0.0, min(1.5, n("편집", "무음컷_여백_초", float))),
+        "음량정규화": yes("편집", "음량정규화"),
+        "음량LUFS": max(-30.0, min(-5.0, n("편집", "음량정규화_LUFS", float))),
+        "음량TP": max(-9.0, min(0.0, n("편집", "음량정규화_TP", float))),
+        "안전영역": yes("편집", "안전영역"),
+        "자막효과": _fx(s("편집", "자막효과")),
+        "NLE내보내기": yes("편집", "NLE내보내기"),
+        "출력검증": yes("편집", "출력검증"),
     }
     # v1.2.3 — 모델 칸이 비었거나 '자동'이면 이 PC 에 맞는 값을 고릅니다.
     #   GPU PC = large-v3-turbo · beam 5 / GPU 가 없는 PC = small · beam 2
@@ -1101,9 +1158,11 @@ def transcribe_mlx(wav, S, name=None):
     try:
         log(f"  음성 인식 중... (Apple GPU MLX · {name.rsplit('/', 1)[-1]})")
         t0 = time.time()
+        _prompt = str(S.get("초기프롬프트") or "").strip()[:800]
         res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=name,
                                      language=(S.get("언어") or None),
-                                     word_timestamps=True)
+                                     word_timestamps=True,
+                                     **(dict(initial_prompt=_prompt) if _prompt else {}))
         words = []
         for seg in (res.get("segments") or []):
             ws = seg.get("words") or []
@@ -1620,7 +1679,8 @@ def parse_time(s):
     v1.3.2 — 콜론도 단위도 없는 숫자만 있으면 자리수로 분·초를 알아듣습니다
       '45' → 45초 · '530' → 5분 30초 · '1020' → 10분 20초 · '102030' → 10:20:30
     """
-    s = s.strip()
+    s = s.strip().replace(",", "")
+    s = re.sub(r"\s+", " ", s).rstrip(" .;,").strip()   # '1020.'·'1,020' 도 받아 줌
     if re.fullmatch(_COLON, s):
         sec = 0.0
         for part in s.split(":"):
@@ -1823,10 +1883,13 @@ def _file_key(path):
 
 
 def probe_size(ffprobe, path):
-    """영상/이미지의 (가로, 세로). 실패하면 None
+    """영상/이미지의 (가로, 세로) — 실제로 보이는 방향. 실패하면 None
 
     같은 파일이면 ffprobe 를 다시 띄우지 않고 지난 값을 씁니다.
     그림 파일은 ffprobe 없이 Pillow 로 바로 읽습니다(훨씬 빠름).
+    v1.4.0 — 폰으로 세로로 찍은 영상(회전 정보 90°/270°)은 가로·세로를 바꿔 돌려줍니다.
+      ffmpeg 는 필터에 넣기 전에 회전을 이미 반영하므로, 여기서도 같은 방향이어야
+      자르기·로고 자리·미리보기가 결과와 맞습니다.
     """
     if not path:
         return None
@@ -1835,17 +1898,45 @@ def probe_size(ffprobe, path):
     key = _file_key(path)
     if key is not None and key in _probe_cache:
         return _probe_cache[key]
+    raw = ""
     try:
-        out = subprocess.run(
+        raw = subprocess.run(
             [ffprobe, "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(path)],
+             "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
+             "-of", "json", str(path)],
             capture_output=True, text=True, check=True, creationflags=NOWIN,
-        ).stdout.strip().splitlines()[0]
-        w, h = out.split("x")[:2]
-        size = int(w), int(h)
+        ).stdout
     except Exception as e:
         log(f"  ※ ffprobe 로 크기를 읽지 못해 Pillow 로 확인합니다 ({Path(str(path)).name}): {e}")
         return pil_size(path)
+    size = None
+    try:
+        info = (json.loads(raw).get("streams") or [{}])[0]
+        w, h = int(info.get("width")), int(info.get("height"))
+        rot = 0
+        for side in (info.get("side_data_list") or []):
+            if "rotation" in side:
+                try:
+                    rot = int(round(float(side["rotation"])))
+                except (TypeError, ValueError):
+                    rot = 0
+        if not rot:
+            try:
+                rot = int(float((info.get("tags") or {}).get("rotate", 0)))
+            except (TypeError, ValueError):
+                rot = 0
+        if abs(rot) % 180 == 90:
+            w, h = h, w
+        size = (w, h)
+    except Exception:
+        # 예전 방식(글 한 줄 “1920x1080”)으로도 읽어 봅니다 — 오래된 ffprobe·검사 대역용
+        try:
+            line = raw.strip().splitlines()[0]
+            w, h = line.split("x")[:2]
+            size = int(w), int(h)
+        except Exception as e:
+            log(f"  ※ ffprobe 로 크기를 읽지 못해 Pillow 로 확인합니다 ({Path(str(path)).name}): {e}")
+            return pil_size(path)
     if key is not None:
         if len(_probe_cache) > 64:
             _probe_cache.clear()
@@ -2010,6 +2101,9 @@ def compute_layout(S, vsize, top_size, bot_size=None, bot2_size=None):
         # 박스: 글자 높이 절반 + 여백 만큼 내려야 박스 윗변이 '간격' 위치에 옴
         pad = S["테두리두께"] if S["자막스타일"] == "박스" else 0
         sub_y = video_y + dh + S["간격"] + S["글자크기"] * 0.65 + pad
+    if S.get("안전영역"):
+        # v1.4.0 — 쇼츠·릴스·틱톡의 아래 설명·버튼 자리에 글자가 가리지 않게 위로 올림
+        sub_y = et.clamp_subtitle_y(sub_y, 세로, S["글자크기"], True)
     return {"video_y": video_y, "video_h": dh, "video_w": dw,
             "title_y": round(title_y), "sub_y": round(sub_y), "bar_h": bar_h,
             "top_h": top_h, "bot_h": bot_h, "top_box": top_box, "bot_box": bot_box,
@@ -2178,9 +2272,12 @@ def transcribe(ffmpeg, video, start, dur, tmp, S):
         where = f"GPU {ctype}" if dev == "cuda" else f"CPU {ctype}"
         log(f"  음성 인식 중... ({where} · {model_name} · beam {beam})")
         t0 = time.time()
+        # v1.4.0 — 기사 원고를 초기 프롬프트로 넘기면 고유명사·인명 오타가 줄어듭니다
+        prompt = str(S.get("초기프롬프트") or "").strip()[:800]
+        extra = {"initial_prompt": prompt} if prompt else {}
         segments, _ = model.transcribe(
             audio, language=S["언어"] or None, word_timestamps=True,
-            vad_filter=True, beam_size=beam,
+            vad_filter=True, beam_size=beam, **extra,
         )
         words = []
         for seg in segments:
@@ -2268,6 +2365,26 @@ def highlight_color(S):
     return "FFE400" if S["자막스타일"] == "테두리" else "E8251F"
 
 
+def karaoke_events(a, b, words, pos, S):
+    """카라오케: 말하는 만큼 색이 차례로 칠해지는 ASS 자막 (\\k 태그)
+
+    한 줄을 이벤트 하나로 두고, 단어마다 \\k<centisecond> 로 시간을 나눔니다.
+    아직 말하지 않은 글자는 SecondaryColour, 지나간 글자는 PrimaryColour 로 보입니다.
+    """
+    toks = [w[2] for w in words]
+    if S["부호제거"] and toks:
+        toks[-1] = toks[-1].rstrip(".,。")
+    toks[0] = toks[0].lstrip()
+    parts = []
+    for k, tok in enumerate(toks):
+        s = a if k == 0 else words[k][0]
+        e = b if k == len(words) - 1 else words[k + 1][0]
+        cs = max(1, int(round(max(0.01, e - s) * 100)))
+        lead = tok[:len(tok) - len(tok.lstrip())]
+        parts.append(f"{lead}{{\\k{cs}}}{ass_escape(tok.lstrip())}")
+    return [f"Dialogue: 1,{ass_time(a)},{ass_time(b)},Karaoke,,0,0,0,,{{{pos}}}{''.join(parts)}"]
+
+
 def reactive_events(a, b, words, pos, S, animate=True):
     """반응형: 단어마다 이벤트를 만들어 지금 말하는 단어만 강조색으로"""
     base = ass_color(S["글자색"], "000000") + "&"
@@ -2326,6 +2443,23 @@ def write_overlay(chunks, title, dur, tmp, S, srt_out, L, animate=True):
         f"{ass_color(S['제목테두리색'], '000000')},&H80000000,"
         f"0,0,0,0,100,100,0,0,1,{S['제목테두리두께']},0,5,20,20,0,1"
     )
+    # v1.4.0 — 카라오케 스타일: Primary = 이미 말한 글자(강조색), Secondary = 아직 안 말한 글자
+    if S["자막스타일"] == "바":
+        _kb, _ko = 1, 0
+        _kbox = "&H00000000"
+    elif S["자막스타일"] == "박스":
+        _kb, _ko = 3, S["테두리두께"]
+        _kbox = ass_color(S["박스색"], "FFFFFF")
+    else:
+        _kb, _ko = 1, S["테두리두께"]
+        _kbox = ass_color(S["테두리색"], "000000")
+    kara_style = (
+        f"Style: Karaoke,{sub_font},{S['글자크기']},"
+        f"{ass_color(highlight_color(S), 'E8251F')},"
+        f"{ass_color(S['글자색'], '000000')},"
+        f"{_kbox},&H80000000,"
+        f"-1,0,0,0,100,100,0,0,{_kb},{_ko},0,5,60,60,0,1"
+    )
     lines = [
         "[Script Info]", "ScriptType: v4.00+",
         f"PlayResX: {가로}", f"PlayResY: {세로}",
@@ -2334,7 +2468,7 @@ def write_overlay(chunks, title, dur, tmp, S, srt_out, L, animate=True):
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        sub_style, title_style, "",
+        sub_style, title_style, kara_style, "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
@@ -2354,13 +2488,17 @@ def write_overlay(chunks, title, dur, tmp, S, srt_out, L, animate=True):
         )
     srt = []
     pos = f"\\an5\\pos({가로 // 2},{L['sub_y']})"
+    fx = S.get("자막효과") or ("팝" if S["반응형"] else "없음")
+    animate = animate and fx != "없음"          # '효과 없음' = 톡 커지는 움직임도 없음
     for i, c in enumerate(chunks, 1):
         a, b, t = c[0], c[1], c[2]
         words = c[3] if len(c) > 3 else None
-        if S["반응형"] and words:
+        if fx == "카라오케" and words:
+            lines += karaoke_events(a, b, words, pos, S)
+        elif S["반응형"] and words:
             lines += reactive_events(a, b, words, pos, S, animate)
         else:
-            pop = POP_IN if (S["반응형"] and animate) else ""
+            pop = POP_IN if (fx == "팝" and animate) else ""
             lines.append(
                 f"Dialogue: 1,{ass_time(a)},{ass_time(b)},Default,,0,0,0,,"
                 f"{{{pos}{pop}}}{ass_escape(t)}"
@@ -2418,6 +2556,9 @@ def build_filter(idx, has_sub, S, L=None, bg_idx=None):
     px = float(L.get("pan_x", S.get("가로이동", 0) or 0))
     py = float(L.get("pan_y", S.get("원본세로이동", 0) or 0))
     g = "[0:v]setpts=PTS-STARTPTS"
+    if L.get("hdr"):
+        # HDR(HLG·PQ) 원본 → SDR: 그대로 줄이면 색이 바래거나 하얗게 뜨므로 먼저 톤매핑
+        g += "," + et.hdr_tonemap_chain()
     if sw and sh and (t or b or z > 1.005 or abs(px) >= 0.5 or abs(py) >= 0.5):
         # 원본에서 보여 줄 창만큼만 잘라냄 — 위·아래 자르기까지 이 한 번에 반영됨
         # (iw·ih 기준 식이라 실제 원본 크기를 몰라도 그대로 맞음 — source_window 와 같은 값)
@@ -2426,7 +2567,8 @@ def build_filter(idx, has_sub, S, L=None, bg_idx=None):
         fx = f"{(1 + max(-100.0, min(100.0, px)) / 100) / 2:.4f}"
         fy = f"{(1 + max(-100.0, min(100.0, py)) / 100) / 2:.4f}"
         g += (f",crop=trunc(iw/{zz}/2)*2:trunc(ih*{keep}/{zz}/2)*2:"
-              f"trunc((iw-ow)*{fx}):trunc(ih*{t:.4f}+(ih*{keep}-oh)*{fy})[v0];")
+              f"x=trunc((iw-ow)*{fx}):"
+              f"y=trunc(ih*{t:.4f}+(ih*{keep}-oh)*{fy})[v0];")
     else:
         g += "[v0];"
     if mode == "crop":
@@ -2485,8 +2627,15 @@ def encoder_args(name, S):
     return ["-c:v", "libx264", "-preset", CPU_X264_PRESET, "-crf", str(S["crf"])]
 
 
-def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, bg=None):
+def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, bg=None,
+               ffprobe=None, probe=None):
+    """영상 한 개 만들기 — 실제로 쓴 인코더 이름을 돌려줍니다.
+    v1.4.0 — 음량 정규화(-14 LUFS) · 출력 자동 검증을 함께 합니다."""
     global _nvenc_broken
+    if probe is None:
+        probe = et.probe_media(ffprobe, video) if ffprobe else {}
+    # 작업 폴더(cwd)를 바꿔 실행하므로 상대 경로는 미리 절대 경로로 바꿔 둡니다
+    video, out = Path(video).resolve(), Path(out).resolve()
     img_args, idx, bg_idx = image_inputs(images, bg)
     head = [
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
@@ -2496,7 +2645,10 @@ def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, 
         "-filter_complex", build_filter(idx, has_sub, S, L, bg_idx),
         "-map", "[v]", "-map", "0:a:0?", "-t", f"{dur:.3f}",
     ]
-    tail = ["-pix_fmt", "yuv420p", "-r", "30",
+    audio = []
+    if S.get("음량정규화") and probe.get("has_audio", True):
+        audio = et.loudnorm_args(S.get("음량LUFS", -14), S.get("음량TP", -1.0))
+    tail = [*audio, "-pix_fmt", "yuv420p", "-r", "30",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
             "-movflags", "+faststart", str(out)]
     enc = video_encoder(ffmpeg, S)
@@ -2507,6 +2659,17 @@ def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, 
         r = subprocess.run(head + encoder_args(name, S) + tail, cwd=str(tmp),
                            creationflags=NOWIN, stderr=subprocess.PIPE)
         if r.returncode == 0:
+            if S.get("출력검증") and ffprobe:
+                chk = et.verify_output(ffprobe, out, expect_duration=dur,
+                                       width=가로, height=세로,
+                                       need_audio=bool(probe.get("has_audio")))
+                if chk["ok"]:
+                    log(f"  ✔ 출력 확인: {chk['size'] / 1024 / 1024:.1f}MB · "
+                        f"{(chk['info'].get('duration') or 0):.1f}초 · "
+                        f"{chk['info'].get('width')}x{chk['info'].get('height')} · "
+                        f"소리 {'있음' if chk['info'].get('has_audio') else '없음'}")
+                else:
+                    log("  ⚠ 출력 확인에서 문제를 찾았습니다: " + " / ".join(chk["problems"])[:300])
             return name
         detail = (r.stderr or b"").decode("utf-8", "replace").strip()[-500:]
         if i + 1 < len(tries):
@@ -2810,17 +2973,20 @@ def render_preview(ffmpeg, video, start, images, title, S, out_png, ffprobe=None
     with tempfile.TemporaryDirectory(prefix="shorts_pv_") as t:
         tmp = Path(t)
         if video:
-            return _preview_ffmpeg(ffmpeg, video, start, images, title, S, out_png, L, tmp,
-                                   size, is_image=False, bg=bg)
+            res = _preview_ffmpeg(ffmpeg, video, start, images, title, S, out_png, L, tmp,
+                                  size, is_image=False, bg=bg)
+            return et.draw_safe_zone(res, enabled=bool(S.get("안전영역")))
         dummy = tmp / "dummy.png"
         dummy_frame_png(dummy)
         if ffmpeg:
             try:
-                return _preview_ffmpeg(ffmpeg, dummy, 0.0, images, title, S, out_png, L, tmp,
-                                       size, is_image=True, bg=bg)
+                res = _preview_ffmpeg(ffmpeg, dummy, 0.0, images, title, S, out_png, L, tmp,
+                                      size, is_image=True, bg=bg)
+                return et.draw_safe_zone(res, enabled=bool(S.get("안전영역")))
             except Exception as e:
                 log(f"  ※ ffmpeg 미리보기가 안 되어 그림으로 대신합니다: {e}")
-        return _preview_pillow(out_png, dummy, images, title, S, L, size, subtitle_sample, bg=bg)
+        res = _preview_pillow(out_png, dummy, images, title, S, L, size, subtitle_sample, bg=bg)
+        return et.draw_safe_zone(res, enabled=bool(S.get("안전영역")))
 
 
 # ---------------------------------------------------------------- 처리 흐름
@@ -2908,6 +3074,13 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
     if bg and S["화면모드"] != "image":
         log("  ※ 배경 사진은 화면모드가 'image'일 때만 깔립니다 — 지금은 쓰지 않습니다.")
     L = layout_for(ffprobe, video, images, S)
+    probe = et.probe_media(ffprobe, video) if ffprobe else {}
+    if probe.get("hdr"):
+        if et.has_filter(ffmpeg, "zscale"):
+            L["hdr"] = True
+            log("  HDR 영상입니다 — SDR 색으로 맞춰 만듭니다(톤매핑).")
+        else:
+            log("  ※ HDR 영상이지만 ffmpeg 에 zscale 이 없어 색이 조금 다를 수 있습니다.")
     log(f"  상단: {top.name if top else '없음'} / 하단: {bot.name if bot else '없음'}"
         f" / 하단2: {bot2.name if bot2 else '없음'}"
         f" / 자막: {'켜짐 (' + S['모델'] + ')' if S['자막'] else '꺼짐'}"
@@ -2957,21 +3130,46 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
 
         with tempfile.TemporaryDirectory(prefix="shorts_") as t:
             tmp = Path(t)
+            # v1.4.0 — 무음·공백 자동 컷: 긴 정적을 뺀 임시 영상으로 바꿔서 만듭니다
+            src_video, src_start, src_dur = Path(video), float(start), float(dur)
+            seg_list = [(float(start), float(start + dur))]
+            silence_used = False
+            if S.get("무음컷") and probe.get("has_audio"):
+                sil = et.detect_silences(ffmpeg, src_video, start, dur,
+                                         S.get("무음임계", -35), S.get("무음최소", 0.8))
+                keep = et.keep_ranges(sil, 0.0, dur, S.get("무음여백", 0.15))
+                kept = et.ranges_duration(keep)
+                log(f"  무음 {len(sil)}곳 탐지 — 남길 길이 {kept:.1f}초 / {dur:.1f}초")
+                if keep and 0.3 < kept < dur - 0.2:
+                    if kept < max(1.0, dur * 0.25):
+                        log(f"  ※ 무음이 너무 많아(남는 길이 {kept:.1f}초) 무음 컷을 건너뜁니다.")
+                    else:
+                        abs_keep = [(start + a, start + b) for a, b in keep]
+                        try:
+                            new_dur = et.compact_silence(ffmpeg, src_video, tmp / "무음컷.mp4",
+                                                         abs_keep, has_audio=True, log=log)
+                            src_video, src_start, src_dur = tmp / "무음컷.mp4", 0.0, new_dur
+                            seg_list = abs_keep
+                            silence_used = True
+                        except Exception as e:
+                            log(f"  ※ 무음 컷을 하지 못해 원본 그대로 만듭니다: {e}")
+            Lj = dict(L)
             chunks = []
             if S["자막"]:
-                key = cache_key(video, start, dur)
+                key = cache_key(video, start, dur) + ("_s" if silence_used else "")
                 cached = load_cache(key) if edit_cb else None
                 while True:
                     if cached is not None:
                         chunks, from_cache, cached = cached, True, None
                         log(f"  이전에 수정한 자막을 불러왔습니다 ({len(chunks)}줄)")
                     else:
-                        chunks, from_cache = make_chunks(transcribe(ffmpeg, video, start, dur, tmp, S), S), False
+                        chunks, from_cache = make_chunks(
+                            transcribe(ffmpeg, src_video, src_start, src_dur, tmp, S), S), False
                         log(f"  자막 {len(chunks)}줄 생성" if chunks else "  인식된 말이 없습니다.")
                     if not edit_cb:
                         break
                     log("  자막 확인·수정 창에서 확인해 주세요...")
-                    res = edit_cb(idx, len(jobs), label, start, dur, chunks, from_cache)
+                    res = edit_cb(idx, len(jobs), label, start, src_dur, chunks, from_cache)
                     if res == "retry":
                         log("  다시 인식합니다...")
                         continue
@@ -2986,8 +3184,20 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
             if has_overlay:
                 # .srt 를 영상 옆(같은 이름)에 두면 재생기가 자동으로 불러와 자막이 2개로 보이므로 하위 폴더에 저장
                 srt_out = (out.parent / "자막파일" / f"{out.stem}.srt") if S["srt저장"] else None
-                write_overlay(chunks, title, dur, tmp, S, srt_out, L)
-            make_short(ffmpeg, video, start, dur, out, images, has_overlay, tmp, S, L, bg=bg)
+                write_overlay(chunks, title, src_dur, tmp, S, srt_out, Lj)
+            make_short(ffmpeg, src_video, src_start, src_dur, out, images, has_overlay, tmp, S, Lj,
+                       bg=bg, ffprobe=ffprobe, probe=probe)
+            # v1.4.0 — 다빈치 리졸브·프리미어용 프로젝트(XML) + 자막(SRT)
+            if S.get("NLE내보내기"):
+                try:
+                    res = nle.export_nle(out.parent / "NLE", out.stem, Path(video), seg_list,
+                                         chunks, fps=float(probe.get("fps") or 30),
+                                         width=가로, height=세로, title=title.replace("|", " "),
+                                         has_audio=bool(probe.get("has_audio")), source_duration=total)
+                    log(f"  ✔ 편집용 프로젝트: NLE\\{res['xml'].name}"
+                        + (f" + {res['srt'].name}" if res.get("srt") else ""))
+                except Exception as e:
+                    log(f"  ※ 편집용 프로젝트를 만들지 못했습니다: {e}")
         made.append(out)
         log(f"  ✔ 저장: {out}")
         if upload_cb:

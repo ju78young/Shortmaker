@@ -22,6 +22,7 @@ import tkinter as tk
 
 import shorts_maker as sm
 import landscape_maker as lm
+import article_segments as art
 import thumbnail_maker as tm
 import youtube_uploader as yu
 import ui_widgets as uw
@@ -151,18 +152,22 @@ class LandscapePanel(tk.Frame):
         self.v["desc"] = sv("desc", st.get("desc", S["유튜브설명"]))
         self.v["tags"] = sv("tags", st.get("tags", S["유튜브태그"]))
         self.v["size_out"] = tk.StringVar(value=st.get("size_out", S["출력크기"]))
-        # v1.2.3 — 자동 찾기 최소 구간(초). 윈도 창에서 조절하고 설정.ini 에도 저장됩니다.
-        self.v["minlen"] = sv("minlen", f"{S['자동감지최소']:g}")
-        # v1.3.0 — 음성("기자입니다") 보정 — 기본 꺼짐(그림 인식만으로 빠르게)
-        self.v["ment"] = bv("ment", bool(S.get("자동감지멘트", lm.MENT_DEFAULT)))
+        # v1.4.0 — 구간 1~4 기사 원고 (첫 줄 = 제목) — 창설정.json 에 남습니다
+        self._articles = {}
+        for i in range(1, lm.SEGMENTS + 1):
+            text = ""
+            saved = st.get("articles") or {}
+            if isinstance(saved, dict):
+                text = str(saved.get(str(i), saved.get(i, "")) or "")
+            if not text:
+                text = str(S.get(f"기사{i}") or "")
+            self._articles[i] = text
+            self.v[f"art{i}"] = sv(f"art{i}", art.article_title(text) if text else "")
         # v1.2.3 — 구간 1~4 마다 유튜브 제목·썸네일을 따로 지정 (올릴 때 그대로 사용)
         for i in range(1, lm.SEGMENTS + 1):
             self.v[f"yt{i}_title"] = sv(f"yt{i}_title", "")
             self.v[f"yt{i}_thumb"] = sv(f"yt{i}_thumb", "")
-        # v1.3.2 — 자동 찾기 기준 스튜디오 화면(최대 4장). 설정.ini 와 창설정.json 에 남습니다.
-        for n in range(1, lm.STUDIO_SLOTS + 1):
-            self.v[f"stu{n}"] = sv(f"stu{n}", str(st.get(f"stu{n}", S.get(f"스튜디오기준{n}", "")) or ""))
-        self.studio_text = tk.StringVar(value="")
+        self.article_note = tk.StringVar(value="")
         # v1.3.2 — ▶ 1초 넘김 (느린 재생) 상태
         self.playing_text = tk.StringVar(value=lm.PLAY_LABEL_OFF)
         self._playing = False
@@ -187,7 +192,7 @@ class LandscapePanel(tk.Frame):
         self._nav = {}
         self._build()
         self._watch()
-        self.refresh_studio_text()
+        self.refresh_article_note()
         # v1.3.2 — 세 칸이 서로 맞춰지도록 지금 값으로 한 번 계산
         for _i in range(1, lm.SEGMENTS + 1):
             self._update_len_from_range(_i)
@@ -226,13 +231,14 @@ class LandscapePanel(tk.Frame):
                  bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left", wraplength=430).grid(
             row=4, column=0, columnspan=2, sticky="ew", pady=(2, 0))
 
-        b = card(self, "구간 자르기 (한 번에 4개)", "20:10 · 1020 · 45 · 1:05:10 — 길이 칸도 같이 맞춰집니다")
+        b = card(self, "구간 자르기 (한 번에 5개)", "20:10 · 1020 · 45 · 1:05:10 — 길이 칸도 같이 맞춰집니다")
         self.seg_labels = {}
         self.seg_entries = {}
+        self.art_labels = {}
         for i in range(1, lm.SEGMENTS + 1):
-            r = i - 1
+            r = (i - 1) * 2
             row = tk.Frame(b, bg=CARD)
-            row.grid(row=r, column=0, columnspan=4, sticky="ew", pady=1)
+            row.grid(row=r, column=0, columnspan=4, sticky="ew", pady=(1, 0))
             BigCheck = uw.BigCheck
             BigCheck(row, text=f"구간 {i}", variable=v[f"s{i}_on"], bg=CARD, fg=TEXT,
                      font=F_BOLD, pady=1).pack(side="left")
@@ -261,46 +267,40 @@ class LandscapePanel(tk.Frame):
             lb = tk.Label(row, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w", width=8)
             lb.pack(side="left")
             self.seg_labels[i] = lb
+            # v1.4.0 — 기사 원고: 첫 줄이 제목, [📄] 로 .txt 를 고르면 이 구간의 기사가 됩니다
+            arow = tk.Frame(b, bg=CARD)
+            arow.grid(row=r + 1, column=0, columnspan=4, sticky="ew", pady=(0, 5))
+            # v1.4.0 — 이 구간의 시작/끝 지점으로 미리보기를 바로 옮깁니다
+            ttk.Button(arow, text="▶시작", width=6,
+                       command=lambda i=i: self.goto_seg(i, "시작")).pack(side="left", padx=(24, 2))
+            ttk.Button(arow, text="▶끝", width=5,
+                       command=lambda i=i: self.goto_seg(i, "끝")).pack(side="left", padx=(2, 8))
+            tk.Label(arow, text="기사", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(0, 4))
+            alab = tk.Label(arow, textvariable=v[f"art{i}"], bg=CARD, fg=TEXT, font=F_SMALL,
+                            anchor="w", width=34)
+            alab.pack(side="left")
+            self.art_labels[i] = alab
+            ttk.Button(arow, text="📄 .txt", width=7,
+                       command=lambda i=i: self.load_article_file(i)).pack(side="left", padx=(4, 0))
+            ttk.Button(arow, text="✕", width=3,
+                       command=lambda i=i: self.clear_article(i)).pack(side="left", padx=(3, 0))
+        base = lm.SEGMENTS * 2
         tools = tk.Frame(b, bg=CARD)
-        tools.grid(row=lm.SEGMENTS, column=0, columnspan=4, sticky="ew", pady=(7, 2))
-        ttk.Button(tools, text="🔍 그림 배경 구간 자동 찾기",
-                   command=self.auto_detect).pack(side="left")
+        tools.grid(row=base, column=0, columnspan=4, sticky="ew", pady=(7, 2))
+        ttk.Button(tools, text="🔍 기사로 구간 찾기", command=self.find_by_articles).pack(side="left")
+        ttk.Button(tools, text="📄 기사 4개 한 번에 (.txt · --- 구분)",
+                   command=self.load_articles_bundle).pack(side="left", padx=(8, 0))
         ttk.Button(tools, text="전체 구간", command=self.reset_range).pack(side="left", padx=(8, 0))
         ttk.Button(tools, text="✕ 지우기", command=self.clear_segments).pack(side="left", padx=(8, 0))
-        # v1.2.3 — 자동 찾기 최소 구간(초). 짧은 단편이 리포트로 잡히지 않게 합니다.
-        tk.Label(tools, text="최소", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(10, 2))
-        ttk.Spinbox(tools, from_=10, to=600, increment=5, width=5,
-                    textvariable=v["minlen"], font=F_INPUT).pack(side="left")
-        tk.Label(tools, text="초", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(2, 0))
-        # v1.3.2 — 기준 스튜디오 화면 등록: '파란색인가' 대신 '이 화면과 같은가'로 판단
-        strow = tk.Frame(b, bg=CARD)
-        strow.grid(row=lm.SEGMENTS + 1, column=0, columnspan=4, sticky="ew", pady=(5, 0))
-        self.studio_buttons = {}
-        btn = ttk.Button(strow, text="📷 스튜디오 기준 화면 등록",
-                         command=self.register_studio_current)
-        btn.pack(side="left")
-        self.studio_buttons["now"] = btn
-        btn = ttk.Button(strow, text="📁 파일로 등록", command=self.pick_studio_files)
-        btn.pack(side="left", padx=(8, 0))
-        self.studio_buttons["file"] = btn
-        btn = ttk.Button(strow, text="✕ 기준 지우기", command=self.clear_studio_refs)
-        btn.pack(side="left", padx=(8, 0))
-        self.studio_buttons["clear"] = btn
-        tk.Label(strow, textvariable=self.studio_text, bg=CARD, fg=MUTED, font=F_SMALL,
-                 anchor="w", justify="left").pack(side="left", padx=(8, 0))
-        # v1.3.0 — 평소에는 그림(화면) 인식만. 음성 보정은 필요할 때만 켭니다(느려짐).
-        srow = tk.Frame(b, bg=CARD)
-        srow.grid(row=lm.SEGMENTS + 2, column=0, columnspan=4, sticky="ew", pady=(5, 0))
-        uw.BigCheck(srow, text="음성(\"기자입니다\") 보정 — 필요할 때만", variable=v["ment"],
-                    bg=CARD, fg=TEXT, font=F_BODY).pack(side="left")
-        tk.Label(srow, text="켜면 음성을 확인해 구간 끝을 맞춥니다 (몇 분 더 걸립니다)",
-                 bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(8, 0))
+        tk.Label(b, textvariable=self.article_note, bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
+                 justify="left", wraplength=560).grid(row=base + 1, column=0, columnspan=4,
+                                                     sticky="ew", pady=(2, 0))
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 3, column=0, columnspan=4,
-                                                    sticky="ew", pady=(4, 0))
+                 justify="left", wraplength=560).grid(row=base + 2, column=0, columnspan=4,
+                                                     sticky="ew", pady=(4, 0))
         tk.Label(b, textvariable=self.found_text, bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=560).grid(row=lm.SEGMENTS + 4, column=0, columnspan=4,
-                                                    sticky="ew")
+                 justify="left", wraplength=560).grid(row=base + 3, column=0, columnspan=4,
+                                                     sticky="ew")
         for i in range(1, lm.SEGMENTS + 1):
             for key in (f"s{i}_start", f"s{i}_end"):
                 v[key].trace_add("write", lambda *_a: self._update_seg_labels())
@@ -312,12 +312,11 @@ class LandscapePanel(tk.Frame):
                 v[key].trace_add("write", lambda *_a, i=i: self._update_len_from_range(i))
             v[f"s{i}_len"].trace_add("write", lambda *_a, i=i: self._apply_len_to_end(i))
         self._update_seg_labels()
-        hint(b, lm.SEGMENTS + 5,
-             "시작·끝·길이 어느 칸에 적어도 나머지가 맞춰집니다(길이 칸은 칸을 나가거나 Enter 를 누르면 정리)."
-             " [🔍 자동 찾기]는 '스튜디오 기준 화면'을 등록해 두면 그 화면과 비교해 그림·영상 구간만 찾습니다"
-             " — 등록이 없으면 파란색 비율로 판단합니다. 음성 보정을 켜면 '○○○ 기자입니다'·'○○○입니다' 끝 멘트로 끝을 맞춥니다.")
-        hint(b, lm.SEGMENTS + 6, "구간을 여러 개 켜면 파일이 구간마다 하나씩(_구간1.mp4 …) 만들어집니다."
-                                " 말자막을 끄면 음성 인식 없이 훨씬 빨리 만듭니다.")
+        hint(b, base + 4,
+             "기사 원고를 넣고 [🔍 기사로 구간 찾기]를 누르면, 각 기사의 첫 문장과 마지막 문장을 "
+             "영상 음성과 대조해 시작·끝을 채웁니다. 기사 첫 줄은 그 구간의 유튜브 제목으로도 쓰입니다.")
+        hint(b, base + 5, "구간을 여러 개 켜면 파일이 구간마다 하나씩(_구간1.mp4 …) 만들어집니다."
+                         " 말자막을 끄면 음성 인식 없이 훨씬 빨리 만듭니다.")
 
         for i in (1, 2):
             b = card(self, f"로고 {i}", "위치 6가지 + 가로·세로 미세 이동(px)")
@@ -474,9 +473,7 @@ class LandscapePanel(tk.Frame):
         for key, var in self.v.items():
             if key in ("url", "desc", "tags", "privacy", "out"):
                 continue                # 미리보기와 무관한 칸 (v1.2.2 · v1.3.0)
-            if key == "minlen" or key.startswith("yt"):   # 자동 찾기·올리기 값 — 미리보기와 무관 (v1.2.3)
-                continue
-            if key == "ment":          # 음성 보정 켜기/끄기 — 미리보기와 무관 (v1.3.0)
+            if key.startswith("yt") or key.startswith("art"):   # 올리기·기사 값 — 미리보기와 무관
                 continue
             var.trace_add("write", lambda *_a: self.app.schedule_preview())
     # ------------------------------------------------------------ 값
@@ -565,7 +562,7 @@ class LandscapePanel(tk.Frame):
         self._update_seg_labels()
 
     def segment_settings(self):
-        """화면의 구간 4칸만 → 설정 모양 dict (파일을 읽지 않아 빠름)"""
+        """화면의 구간 5칸만 → 설정 모양 dict (파일을 읽지 않아 빠름)"""
         S = {}
         for i in range(1, lm.SEGMENTS + 1):
             S[f"구간{i}사용"] = bool(self.v[f"s{i}_on"].get())
@@ -733,94 +730,79 @@ class LandscapePanel(tk.Frame):
             return                      # 아직 치는 중 — 다음 글자에서 다시
         self.set_scrub(t)
 
-    # ------------------------------------------------------------ 기준 스튜디오 화면 (v1.3.2)
-    def studio_refs(self):
-        """등록한 기준 화면 경로 목록 (없는 것은 빼고)"""
+    # ------------------------------------------------------------ 기사 원고 (v1.4.0)
+    def articles(self):
+        """넣어 둔 기사 [(구간번호, 글)] — 빈 칸은 뺌"""
         out = []
-        for n in range(1, lm.STUDIO_SLOTS + 1):
-            p = self.v.get(f"stu{n}")
-            text = p.get().strip() if p is not None else ""
-            if text and Path(text).is_file():
-                out.append(text)
+        for i in range(1, lm.SEGMENTS + 1):
+            text = (self._articles.get(i) or "").strip()
+            if text:
+                out.append((i, text))
         return out
 
-    def refresh_studio_text(self):
-        refs = self.studio_refs()
-        if refs:
-            self.studio_text.set(f"기준 {len(refs)}장 — 이 화면들과 비교해 판단합니다")
+    def set_article(self, i, text, quiet=False):
+        """구간 i 의 기사 — 첫 줄은 그 구간 유튜브 제목이 비었을 때 자동으로 채웁니다"""
+        text = str(text or "").strip()
+        self._articles[i] = text
+        self.v[f"art{i}"].set(art.article_title(text) if text else "")
+        key = f"yt{i}_title"
+        if text and key in self.v and not self.v[key].get().strip():
+            self.v[key].set(art.article_title(text))
+        self.refresh_article_note()
+        if text and not quiet:
+            self.app.log(f"  · 구간 {i} 기사: {art.article_title(text)[:40]} ({len(text)}자)")
+
+    def clear_article(self, i):
+        self.set_article(i, "", quiet=True)
+
+    def load_article_file(self, i):
+        """구간 i 의 기사 .txt 고르기"""
+        path = filedialog.askopenfilename(
+            title=f"구간 {i} 기사 원고 (.txt)", filetypes=[("텍스트", "*.txt *.md"), ("모든 파일", "*.*")])
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig", errors="replace").strip()
+        except Exception as e:
+            messagebox.showwarning("기사 원고", f"파일을 읽지 못했습니다:\n{e}")
+            return
+        if not text:
+            messagebox.showwarning("기사 원고", "빈 파일입니다.")
+            return
+        self.set_article(i, text)
+        self.app.save_state()
+
+    def load_articles_bundle(self):
+        """기사 4개를 한 파일에 --- 로 구분해 넣은 .txt — 구간 1~4 에 차례로 채웁니다"""
+        path = filedialog.askopenfilename(
+            title="기사 4개 한 번에 (.txt · --- 로 구분)",
+            filetypes=[("텍스트", "*.txt *.md"), ("모든 파일", "*.*")])
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+        except Exception as e:
+            messagebox.showwarning("기사 원고", f"파일을 읽지 못했습니다:\n{e}")
+            return
+        parts = art.split_articles(text)
+        if not parts:
+            messagebox.showwarning("기사 원고", "기사가 없습니다.")
+            return
+        for n, part in enumerate(parts[:lm.SEGMENTS], 1):
+            self.set_article(n, part, quiet=True)
+        self.app.log(f"  · 기사 {min(len(parts), lm.SEGMENTS)}개를 구간 1~{min(len(parts), lm.SEGMENTS)} 에 넣었습니다"
+                     f" ({Path(path).name})")
+        if len(parts) > lm.SEGMENTS:
+            messagebox.showinfo("기사 원고", f"기사 {len(parts)}개 중 앞 4개만 구간에 넣었습니다.")
+        self.app.save_state()
+
+    def refresh_article_note(self):
+        n = len(self.articles())
+        if n:
+            self.article_note.set(f"기사 {n}개 넣음 — [🔍 기사로 구간 찾기]를 누르면 시작·끝을 자동으로 채웁니다.")
         else:
-            self.studio_text.set("기준 없음 — 파란색 비율로 판단(파란 CG·하늘을 스튜디오로 볼 수 있음)")
-
-    def _add_studio_ref(self, path):
-        """기준 화면을 빈 칸에 넣기 — 이미 있으면 그대로, 자리가 없으면 안내"""
-        path = str(path)
-        refs = [self.v[f"stu{n}"].get().strip() for n in range(1, lm.STUDIO_SLOTS + 1)]
-        if path in refs:
-            self.refresh_studio_text()
-            return True
-        for n in range(1, lm.STUDIO_SLOTS + 1):
-            var = self.v[f"stu{n}"]
-            if not var.get().strip():
-                var.set(path)
-                self.refresh_studio_text()
-                return True
-        messagebox.showinfo("스튜디오 기준 화면",
-                            f"기준 화면은 {lm.STUDIO_SLOTS}장까지입니다 — [✕ 기준 지우기]로 비우고 다시 등록하세요.")
-        return False
-
-    def register_studio_current(self):
-        """지금 미리보기 화면을 기준으로 저장 (파일로 남겨 두고 경로를 기억)"""
-        video = self.video_path()
-        ff = getattr(self.app, "ffmpeg", None)
-        if video is None or not ff:
-            messagebox.showwarning("스튜디오 기준 화면",
-                                   "먼저 원본 영상을 고르고 미리보기에서 기준으로 삼을 스튜디오 장면에 멈춰 주세요.")
-            return
-        t = self.current_clock()
-        folder = sm.BASE / "스튜디오기준"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
-        n = 1
-        while (folder / f"기준{n}.png").exists():
-            n += 1
-        out = folder / f"기준{n}.png"
-        try:
-            lm.extract_frame(ff, video, t, out, size=(960, 540), total=self.video_total())
-        except Exception as e:
-            messagebox.showwarning("스튜디오 기준 화면", f"지금 화면을 저장하지 못했습니다: {e}")
-            return
-        if self._add_studio_ref(str(out)):
-            self.app.log(f"  · 스튜디오 기준 화면 등록: {out.name} ({lm.fmt_preview_clock(t)} 장면)")
-            self._save_studio_settings()
-
-    def pick_studio_files(self):
-        """이미 만들어 둔 스튜디오 화면 사진들로 등록"""
-        paths = filedialog.askopenfilenames(
-            title="스튜디오 기준 화면 고르기 (여러 장 가능)",
-            filetypes=[("이미지", " ".join("*" + e for e in sm.IMAGE_EXT))])
-        if not paths:
-            return
-        got = [self._add_studio_ref(p) for p in paths]
-        if any(got):
-            self.app.log("  · 스튜디오 기준 화면 " + str(len(self.studio_refs())) + "장으로 자동 찾기")
-            self._save_studio_settings()
-
-    def clear_studio_refs(self):
-        for n in range(1, lm.STUDIO_SLOTS + 1):
-            self.v[f"stu{n}"].set("")
-        self.refresh_studio_text()
-        self._save_studio_settings()
-
-    def _save_studio_settings(self):
-        """기준 화면 경로를 설정.ini 에 바로 남기기 (앱을 꺼도 유지)"""
-        try:
-            vals = {f"스튜디오기준{n}": self.v[f"stu{n}"].get().strip()
-                    for n in range(1, lm.STUDIO_SLOTS + 1)}
-            lm.save_land_settings(vals)
-        except Exception as e:
-            self.app.log(f"※ 설정.ini 에 기준 화면을 저장하지 못했습니다: {e}")
+            self.article_note.set("기사 원고가 없습니다 — [📄 .txt]로 구간마다 넣거나, "
+                                  "[📄 기사 4개 한 번에]로 한 파일(--- 구분)을 채우세요.")
 
     # ------------------------------------------------------------ ▶ 1초 넘김 (v1.3.2)
     def toggle_play(self):
@@ -948,7 +930,9 @@ class LandscapePanel(tk.Frame):
         finally:
             self._syncing_len = False
         self._refresh_basis_buttons()
-        self._update_len_from_range(i, total)
+        # v1.4.0 — 치는 중인 '길이' 글자를 '02:00' 으로 덮어쓰지 않습니다.
+        #   (칸을 나가거나 Enter 를 누를 때 _format_field 가 정리)
+        self._update_seg_labels()
         self.set_scrub(end, schedule=True)
 
     def _format_field(self, i, which):
@@ -977,6 +961,17 @@ class LandscapePanel(tk.Frame):
             self._len_guard = False
         self._update_len_from_range(i)
         self._update_seg_labels()
+
+    def goto_seg(self, i, which):
+        """구간 i 의 시작/끝 지점으로 미리보기를 옮깁니다 (행의 ▶시작 · ▶끝)"""
+        self.set_basis(i, which)
+        try:
+            t = self.basis_value(int(i), which)
+        except Exception:
+            t = None
+        if t is not None:
+            self.status.set(f"구간 {i} {which} 지점({lm.fmt_preview_clock(t)})의 화면입니다")
+            self.set_scrub(t, schedule=True)
 
     def on_pv_row(self):
         """'미리' 구간을 바꾸면 그 구간 시작 지점으로 미리보기도 이동"""
@@ -1197,50 +1192,56 @@ class LandscapePanel(tk.Frame):
             pass
         return 0.0
 
-    # ------------------------------------------------------------ 그림 배경 자동 찾기
-    def auto_detect(self):
+    # ------------------------------------------------------------ 기사로 구간 찾기 (v1.4.0)
+    def set_video(self, path):
+        """밖(폴더 감시)에서 새 영상을 이 패널의 원본으로 잡을 때"""
+        self.v["video"].set(str(path))
+        self.on_video_changed()
+
+    def find_by_articles(self, auto_start=False):
         video = self.video_path()
         if video is None:
             messagebox.showwarning("가로 영상", "먼저 원본 영상을 고르세요.")
             return
         if not self.app.ffmpeg:
-            messagebox.showwarning("가로 영상", "ffmpeg 가 없어 구간을 자동으로 찾지 못합니다.")
+            messagebox.showwarning("가로 영상", "ffmpeg 가 없어 구간을 찾지 못합니다.")
             return
         if getattr(self.app, "busy", False):
             messagebox.showinfo("가로 영상", "지금 다른 작업이 돌고 있습니다 — 끝난 뒤에 눌러 주세요.")
             return
+        articles = self.articles()
+        if not articles:
+            messagebox.showwarning("기사로 구간 찾기",
+                                   "구간 카드에 기사 원고를 먼저 넣어 주세요.\n"
+                                   "[📄 .txt] 또는 [📄 기사 4개 한 번에]")
+            return
+        if not sm.whisper_available():
+            messagebox.showwarning("기사로 구간 찾기",
+                                   "음성 인식(faster-whisper)이 없습니다.\n"
+                                   "'실행.bat' 또는 [구성요소 설치]로 먼저 받아 주세요.")
+            return
         S = self.settings()
-        thr = float(S.get("자동감지파랑") or 0.35)
-        mind = float(S.get("자동감지최소") or lm.MIN_SEGMENT_DEFAULT)
-        speech = bool(S.get("자동감지멘트", lm.MENT_DEFAULT))
-        refs = lm.load_studio_refs([S.get(f"스튜디오기준{n}") for n in range(1, lm.STUDIO_SLOTS + 1)])
+        self._auto_start = bool(auto_start)
         self._found = []
         self._found_i = 0
         self.found_text.set("")
         self._refresh_found_button()
-        how = (f"등록한 스튜디오 기준 화면 {len(refs)}장과 비교" if refs
-               else "파란색 비율로 판단(기준 화면을 등록하면 더 정확합니다)")
-        self.seg_hint.set(f"그림(화면)으로 구간을 찾는 중… {how} — 4초에 1장씩 빠르게 훑습니다."
-                          if not speech else
-                          f"그림으로 구간을 찾은 뒤 «기자입니다» 음성까지 확인합니다… ({how})")
-        self.status.set("그림 배경이 아닌 구간을 찾는 중…")
+        self.seg_hint.set("영상 음성을 받아써 기사의 첫 문장·마지막 문장과 대조하는 중… "
+                          "(영상 길이에 따라 몇 분 걸립니다)")
+        self.status.set("기사로 구간을 찾는 중…")
         self.app.stop_flag.clear()
-        self.app.set_busy(True, "그림 배경 구간 찾는 중…")
-        self.app.log(f"━━ 그림 배경 구간 자동 찾기: {video.name} ("
-                     + (f"스튜디오 기준 {len(refs)}장 비교" if refs else f"파랑 비율 {thr:.2f}")
-                     + f", 최소 {mind:g}초 · "
-                     + ("그림 인식만 — 빠름" if not speech else "음성(«기자입니다») 보정 포함") + ")")
+        self.app.set_busy(True, "기사로 구간 찾는 중…")
+        self.app.log(f"━━ 기사로 구간 찾기: {video.name} (기사 {len(articles)}개)")
 
         def work():
             try:
-                segs = lm.detect_non_blue_segments(
-                    self.app.ffmpeg, video, ffprobe=self.app.ffprobe, blue_thr=thr,
-                    min_duration=mind, progress=lambda m: self.app.q.put(f"  {m}"),
-                    should_stop=self.app.stop_flag.is_set, S=S, speech=speech,
-                    studio_refs=refs)
-                self.app.q.put(("call", lambda: self.apply_detected(segs)))
+                segs = lm.find_articles(
+                    self.app.ffmpeg, video, S, articles,
+                    progress=lambda m: self.app.q.put(f"  {m}"),
+                    should_stop=self.app.stop_flag.is_set)
+                self.app.q.put(("call", lambda: self.apply_articles(segs)))
             except Exception as e:
-                self.app.q.put(f"✖ 구간 자동 찾기 실패: {e}")
+                self.app.q.put(f"✖ 기사 구간 찾기 실패: {e}")
                 self.app.q.put(("call", lambda err=e: self._detect_failed(err)))
 
         threading.Thread(target=work, daemon=True).start()
@@ -1248,51 +1249,63 @@ class LandscapePanel(tk.Frame):
     def _detect_failed(self, e):
         self.app.set_busy(False)
         self.status.set(f"구간을 찾지 못했습니다: {e}")
+        self.seg_hint.set("기사로 구간을 찾지 못했습니다 — 시간을 직접 적어 주세요.")
         self._update_seg_labels()
 
-    def apply_detected(self, segs):
+    def apply_articles(self, found):
+        """찾은 기사 구간 → 구간 1~4 칸에 채우기"""
         self.app.set_busy(False)
-        self._found = list(segs)
+        ok = [f for f in found if f.get("찾음")]
+        self._found = ok
         self._found_i = 0
-        slots = lm.detection_slots(segs)
-        self._writing_time = True          # 찾은 값을 채우는 동안에는 미리보기를 흔들지 않음
+        self._writing_time = True
         try:
-            for i, slot in enumerate(slots, 1):
-                self.v[f"s{i}_on"].set(slot["on"])
-                self.v[f"s{i}_start"].set(slot["start"])
-                self.v[f"s{i}_end"].set(slot["end"])
-                if f"s{i}_len" in self.v and not slot["start"] and not slot["end"]:
-                    self.v[f"s{i}_len"].set("")
-            self.pv_row.set(1)
+            for i in range(1, lm.SEGMENTS + 1):
+                hit = next((f for f in ok if int(f["no"]) == i), None)
+                if hit:
+                    self.v[f"s{i}_on"].set(True)
+                    self.v[f"s{i}_start"].set(lm.fmt_clock(hit["start"]))
+                    self.v[f"s{i}_end"].set(lm.fmt_clock(hit["end"]))
+                    title = hit.get("제목") or ""
+                    if title and f"yt{i}_title" in self.v and not self.v[f"yt{i}_title"].get().strip():
+                        self.v[f"yt{i}_title"].set(title)
+                elif any(int(f["no"]) == i and not f.get("찾음") for f in found):
+                    self.v[f"s{i}_on"].set(False)
         finally:
             self._writing_time = False
-        if not segs:
-            self.found_text.set("파란 배경이 아닌 구간을 찾지 못했습니다.")
-            self.status.set("찾은 구간이 없습니다 — 직접 시작·끝을 적어 주세요.")
-            self.app.log("  · 파란 배경이 아닌 구간이 없습니다 (스튜디오 화면만 있는 영상일 수 있습니다)")
-        else:
-            for n, s in enumerate(segs, 1):
-                mark = " · 「기자입니다」 보정" if s.get("보정") else ""
-                self.app.log(f"  · 찾은 구간 {n}: {lm.fmt_clock(s['start'])} ~ {lm.fmt_clock(s['end'])}"
-                             f" ({s['duration']:.0f}초, 파랑 {s['blue_ratio']:.2f}{mark})")
-            text = " · ".join(f"{lm.fmt_clock(s['start'])}~{lm.fmt_clock(s['end'])}" for s in segs[:6])
-            more = f" … 외 {len(segs) - 6}개" if len(segs) > 6 else ""
-            extra = (" — 구간 4개까지만 넣었습니다. 나머지는 위 기록에서 확인하세요."
-                     if len(segs) > lm.SEGMENTS else "")
-            marked = sum(1 for s in segs if s.get("보정"))
-            first = segs[0]
-            self.found_text.set(f"찾은 구간 {len(segs)}개: {text}{more}{extra}"
-                               + (f" · 「기자입니다」 멘트 기준 보정 {marked}개" if marked else "")
-                               + f" — 미리보기를 첫 구간 시작({lm.fmt_clock(first['start'])})으로 "
-                                 "옮겼습니다. [찾은 구간 1/N 끝 보기]로 끝도 확인하세요.")
-            self.status.set(f"구간 {min(len(segs), lm.SEGMENTS)}개를 채웠습니다 — 미리보기로 확인하고 "
-                            "[16:9 제작 시작]을 누르세요.")
+        if ok:
+            self.pv_row.set(int(ok[0]["no"]))
         self._update_seg_labels()
-        if segs:
-            # v1.3.0 — 첫 구간 시작 지점으로 미리보기 자동 이동
-            self.set_basis(1, "시작")
+        for f in found:
+            if f.get("찾음"):
+                mark = ""
+                if not f.get("첫문장찾음") or not f.get("끝문장찾음"):
+                    mark = " (일부 문장만 찾음 — 미리보기로 확인하세요)"
+                self.app.log(f"  · 구간 {f['no']}: {lm.fmt_clock(f['start'])} ~ {lm.fmt_clock(f['end'])}"
+                             f" ({f['end'] - f['start']:.0f}초 · 일치 {f.get('score', 0):.2f}){mark}")
+            else:
+                self.app.log(f"  · 구간 {f['no']}: {f.get('이유') or '찾지 못함'}")
+        if ok:
+            text = " · ".join(f"{f['no']}: {lm.fmt_clock(f['start'])}~{lm.fmt_clock(f['end'])}" for f in ok)
+            self.found_text.set(f"기사로 찾은 구간 {len(ok)}개 — {text}. 미리보기로 확인하고 "
+                                f"[16:9 제작 시작]을 누르세요.")
+            self.status.set(f"구간 {len(ok)}개를 채웠습니다.")
+            self.set_basis(int(ok[0]["no"]), "시작")
+            try:
+                self.set_scrub(float(ok[0]["start"]))
+            except Exception:
+                pass
             self._refresh_found_button()
+        else:
+            self.found_text.set("기사 문장을 영상 음성에서 찾지 못했습니다 — 시간을 직접 적어 주세요.")
+            self.status.set("찾은 구간이 없습니다.")
         self.app.schedule_preview()
+        if ok and getattr(self, "_auto_start", False):
+            self._auto_start = False
+            self.app.log("  · 기사 구간을 찾았습니다 — 16:9 제작을 이어서 시작합니다")
+            self.start()
+        elif not ok:
+            self._auto_start = False
 
     def show_duration(self):
         p = self.v["video"].get().strip()
@@ -1342,16 +1355,18 @@ class LandscapePanel(tk.Frame):
                              "private"),
             "유튜브설명": self.v["desc"].get().strip(),
             "유튜브태그": self.v["tags"].get().strip(),
-            "자동감지최소": num(self.v["minlen"].get(), 10, 600,
-                            lm.MIN_SEGMENT_DEFAULT) if "minlen" in self.v else lm.MIN_SEGMENT_DEFAULT,
-            "자동감지멘트": bool(self.v["ment"].get()) if "ment" in self.v else lm.MENT_DEFAULT,
+            **{f"기사{i}": (self._articles.get(i) or "") for i in range(1, lm.SEGMENTS + 1)},
             "썸네일": getattr(self.app, "thumb_file", "") or "",
         })
-        # v1.3.2 — 기준 스튜디오 화면 경로(최대 4장) — 설정.ini 에 함께 저장
-        for n in range(1, lm.STUDIO_SLOTS + 1):
-            var = self.v.get(f"stu{n}")
-            S[f"스튜디오기준{n}"] = (var.get().strip() if var is not None else "")
         S.update(segs)
+        # v1.4.0 — 쇼츠 탭의 [편집] 옵션(무음 컷·음량·출력 검증)을 함께 넘깁니다
+        try:
+            main = self.app.settings() if hasattr(self.app, "settings") else {}
+            for k in lm.EDIT_KEYS:
+                if k in main:
+                    S[k] = main[k]
+        except Exception:
+            pass
         for i in (1, 2):
             S[f"로고{i}사용"] = bool(self.v[f"l{i}_on"].get())
             S[f"로고{i}파일"] = self.v[f"l{i}_path"].get().strip()
@@ -1364,6 +1379,8 @@ class LandscapePanel(tk.Frame):
     def state(self):
         out = {k: (bool(var.get()) if isinstance(var, tk.BooleanVar) else var.get())
                for k, var in self.v.items()}
+        # v1.4.0 — 기사 원고(여러 줄)는 창설정.json 에 그대로 담아 둡니다
+        out["articles"] = {str(i): (self._articles.get(i) or "") for i in range(1, lm.SEGMENTS + 1)}
         return out
 
     def summary(self):
@@ -1423,20 +1440,8 @@ class LandscapePanel(tk.Frame):
                     self.app.q.put("  중지했습니다.")
                     self.app.q.put(("call", lambda: self.done([], [])))
                     return
-                ups = []
-                if self.v["yt"].get():
-                    for item in made:
-                        if self.app.stop_flag.is_set():
-                            break
-                        plan = self.upload_plan(item)
-                        title, thumb = plan["title"], plan["thumbnail"]
-                        self.app.q.put(f"  ▶ 유튜브 업로드 중… {item['path'].name} (#Shorts 태그 없이)")
-                        ups.append(yu.upload_video(str(item["path"]), title=title,
-                                                   description=S["유튜브설명"], tags=S["유튜브태그"],
-                                                   privacy=S["유튜브공개"], category="22",
-                                                   add_shorts=False,
-                                                   thumbnail=(thumb if thumb else None),
-                                                   base=sm.BASE))
+                self.ensure_thumbnails(made)
+                ups = self.upload_made(made, S) if self.v["yt"].get() else []
                 self.app.q.put(("call", lambda: self.done(made, ups)))
             except Exception as e:
                 self.app.q.put(f"✖ 실패: {e}")
@@ -1469,8 +1474,78 @@ class LandscapePanel(tk.Frame):
         common = getattr(self.app, "thumb_file", "") or ""
         if common and not Path(common).is_file():
             common = ""
+        if item.get("thumb"):
+            return {"title": title or Path(item["path"]).stem, "thumbnail": item["thumb"]}
         return {"title": title or Path(item["path"]).stem,
                 "thumbnail": thumb or common}
+
+    def ensure_thumbnails(self, made):
+        """v1.4.0 — 구간 썸네일을 따로 고르지 않았으면 '첫 화면 + 뉴스 2줄 민트형'으로 만듭니다.
+
+        만든 파일은 <완성>/썸네일/<영상이름>_썸네일.jpg 에 남아 업로드·미리보기에 바로 쓰입니다.
+        """
+        video = self.video_path()
+        if not made or video is None:
+            return made
+        out_dir = Path(self.v["out"].get().strip() or sm.완성) / "썸네일"
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as e:
+            self.app.q.put(f"  ※ 썸네일 폴더를 만들지 못했습니다: {e}")
+            return made
+        logo = None
+        try:
+            first = self.logos()[0]
+            if first:
+                logo = {"on": True, "path": str(first), "pos": "좌상단",
+                        "scale": float(self.v["l1_scale"].get() or 100), "dx": 0, "dy": 0}
+        except Exception:
+            logo = None
+        for item in made:
+            plan = self.upload_plan(item)
+            if plan.get("thumbnail"):
+                item["thumb"] = plan["thumbnail"]      # 이미 고른 썸네일이 있으면 그대로
+                continue
+            stem = Path(item["path"]).stem
+            out = out_dir / f"{stem}_썸네일.jpg"
+            frame = out_dir / f".{stem}_frame.png"
+            try:
+                lm.extract_frame(self.app.ffmpeg, video, float(item.get("start") or 0.0),
+                                 frame, size=(1280, 720), total=self.video_total())
+                tm.news_thumb_from_frame(frame, plan["title"], out, logo=logo)
+                try:
+                    frame.unlink()
+                except OSError:
+                    pass
+                item["thumb"] = str(out)
+                self.app.q.put(f"  · 썸네일 자동 생성: {out.name}")
+            except Exception as e:
+                self.app.q.put(f"  ※ 썸네일을 만들지 못했습니다({stem}): {e}")
+        return made
+
+    def upload_made(self, made, S):
+        """만든 구간들을 유튜브에 차례로 — 한 구간이 실패해도 나머지 구간은 계속 올립니다"""
+        ups = []
+        for item in made or []:
+            if self.app.stop_flag.is_set():
+                break
+            plan = self.upload_plan(item)
+            title, thumb = plan["title"], plan["thumbnail"]
+            self.app.q.put(f"  ▶ 유튜브 업로드 중… {item['path'].name} (#Shorts 태그 없이)")
+            try:
+                res = yu.upload_video(str(item["path"]), title=title,
+                                      description=S.get("유튜브설명", ""),
+                                      tags=S.get("유튜브태그", ""),
+                                      privacy=S.get("유튜브공개", "private"), category="22",
+                                      add_shorts=False,
+                                      thumbnail=(thumb if thumb else None),
+                                      base=sm.BASE)
+                ups.append(res if isinstance(res, dict) else {"ok": bool(res)})
+            except Exception as ue:
+                ups.append({"ok": False, "error": str(ue), "path": str(item["path"]),
+                            "title": title})
+                self.app.q.put(f"  ✖ 업로드 실패({item['path'].name}): {ue} — 다음 구간으로 넘어갑니다")
+        return ups
 
     def done(self, made, uploads):
         self.app.set_busy(False)
@@ -1495,6 +1570,11 @@ class LandscapePanel(tk.Frame):
                 self.app.log(f"  ✔ 유튜브 업로드: {up.get('url')}")
             else:
                 self.app.log(f"  ✖ 유튜브 업로드 실패: {up.get('error')}")
+        if uploads:
+            ok_n = sum(1 for u in uploads if u.get("ok"))
+            bad_n = len(uploads) - ok_n
+            self.app.log(f"  · 유튜브 업로드 결과: 성공 {ok_n} · 실패 {bad_n}"
+                         + (" — 실패한 구간의 파일은 완성 폴더에 그대로 있습니다" if bad_n else ""))
 
 
 class ThumbnailPanel(tk.Frame):

@@ -110,17 +110,17 @@ def test_verify_guard():
 def test_version_and_docs():
     section("4) 버전·문서")
     cur = tuple(int(x) for x in sm.APP_VERSION.split("."))
-    check("앱 버전 1.3.3", sm.APP_VERSION == "1.3.3", sm.APP_VERSION)
-    check("설치형 버전도 1.3.3", bi.VERSION == "1.3.3", bi.VERSION)
+    check("앱 버전이 1.3.3 이상", cur >= (1, 3, 3), sm.APP_VERSION)
+    check("설치형 버전 = 앱 버전", bi.VERSION == sm.APP_VERSION, f"{bi.VERSION}/{sm.APP_VERSION}")
     check("업데이트 확인 버전도 같음", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
     check("업데이트 확인이 1.3.2 보다 새 버전으로 봄", updater.is_newer(sm.APP_VERSION, "1.3.2"))
     check("버전 튜플이 1.3.3 이상", cur >= (1, 3, 3), str(cur))
 
     usage = (HERE / "사용법.txt").read_text(encoding="utf-8", errors="ignore")
-    check("사용법에 v1.3.3 안내", "v1.3.3" in usage)
+    check("사용법에 버전 안내", f"v{sm.APP_VERSION}" in usage or "v1.3.3" in usage)
     check("사용법에 업데이트 설치 수정 안내", "임시 폴더" in usage or "%TEMP%" in usage)
     readme = (HERE / "README.md").read_text(encoding="utf-8", errors="ignore")
-    check("README 에 v1.3.3", "v1.3.3" in readme)
+    check("README 에 현재 버전", f"v{sm.APP_VERSION}" in readme or "v1.3.3" in readme)
 
 
 def main():

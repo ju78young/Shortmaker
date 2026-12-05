@@ -1241,6 +1241,77 @@ def _logo_box_fallback(size, lg, canvas):
     return (int(x), int(y), int(w), int(h))
 
 
+NEWS_MINT = (56, 242, 255)          # #38F2FF — 2줄째 민트/시안
+NEWS_MAX_BYTES = 2 * 1024 * 1024     # 유튜브 썸네일 제한 (2MB)
+
+
+def news_thumb_from_frame(frame, title, out=None, size=SIZE, logo=None, font_path=None,
+                          line1=(255, 255, 255), line2=NEWS_MINT, max_bytes=NEWS_MAX_BYTES):
+    """구간 첫 화면 → '뉴스 2줄 민트형' 썸네일 (v1.4.0)
+
+    · 사진(프레임)을 1280x720 에 꽉 채우고, 아래쪽에 어두운 그라데이션
+    · 그 위에 두꺼운 검정 외곽선 제목 — 1줄째 흰색, 2줄째 민트(#38F2FF)
+    · 제목이 길면 폭에 맞춰 2줄로 균형 있게 나눔 (한 줄에 들어가면 한 줄)
+    · logo 를 주면 왼쪽 위에만 얹음 (설정한 경우에만 — 방송사 이름은 넣지 않음)
+    · JPEG 로 저장하고 2MB 를 넘으면 화질을 낮춰 다시 저장
+
+    돌려주는 값: 저장한 경로 (out 이 None 이면 저장하지 않고 None)
+    """
+    from PIL import Image, ImageDraw
+    if isinstance(frame, (str, Path)):
+        from PIL import Image as _I
+        with _I.open(frame) as im:
+            photo = im.convert("RGB")
+    elif isinstance(frame, Image.Image):
+        photo = frame.convert("RGB")
+    else:
+        photo = None
+    W, H = max(16, int(size[0])), max(16, int(size[1]))
+    canvas = _cover(photo, W, H) if photo is not None else _gradient((W, H), (18, 32, 60), (4, 6, 14))
+
+    # 아래쪽만 어두워지는 그라데이션 (위는 그대로)
+    mask = Image.new("L", (1, H))
+    for y in range(H):
+        k = y / max(1, H - 1)
+        a = 0 if k < 0.42 else int(212 * ((k - 0.42) / 0.58) ** 1.25)
+        mask.putpixel((0, y), max(0, min(255, a)))
+    mask = mask.resize((W, H))
+    canvas.paste(Image.new("RGB", (W, H), (0, 0, 0)), (0, 0), mask)
+
+    d = ImageDraw.Draw(canvas)
+    ctx = {"title": str(title or "").strip(), "font": font_path, "tscale": 1.0,
+           "c1": None, "c2": None, "stroke": None, "stroke_fill": None}
+    text = ctx["title"] or "제목"
+    ctx["title"] = text
+    base = 118 if W >= 1000 else max(40, int(118 * W / 1280))
+    font, lines, used = _fit(d, text, font_path, W - 104, base, 2)
+    lh = int(used * 1.06)
+    y = H - 44 - lh * max(1, len(lines))
+    _title(d, ctx, (52, y), W - 104, base, line1, max_lines=2, stroke=12,
+           stroke_fill=(0, 0, 0), line_gap=1.06, color2=line2)
+    if logo:
+        try:
+            canvas = paste_logos(canvas, [logo])
+        except Exception as e:
+            sm.log(f"  ※ 썸네일 로고를 얹지 못했습니다(그림은 저장됩니다): {e}")
+    if not out:
+        return None
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+        out = out.with_suffix(".jpg")
+    q = 92
+    while True:
+        if out.suffix.lower() == ".png":
+            canvas.save(out, format="PNG", optimize=True)
+        else:
+            canvas.save(out, format="JPEG", quality=q, optimize=True, progressive=True)
+        if out.stat().st_size <= max_bytes or q <= 55:
+            break
+        q -= 8
+    return out
+
+
 def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="",
            accent="FF2B2B", font_path=None, cutout=None, out=None, size=SIZE,
            title_color="", title_color2="", stroke_color="", stroke_width=None,

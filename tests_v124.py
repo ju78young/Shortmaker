@@ -228,19 +228,19 @@ def test_jump_and_apply():
 
 # ================================================================ 5) 자동 찾기 → 이동
 def test_after_detect():
-    section("5) 자동 찾기 완료 → 첫 구간 시작 이동 · 찾은 구간 끝 보기")
+    section("5) 기사로 찾은 구간 → 첫 구간 시작 이동 · 찾은 구간 끝 보기")
     p = make_panel(video="/tmp/fake.mp4", total=400.0)
-    segs = [{"start": 80.0, "end": 200.0, "duration": 120.0, "blue_ratio": 0.1,
-             "멘트": 0, "보정": ""},
-            {"start": 260.0, "end": 330.0, "duration": 70.0, "blue_ratio": 0.1,
-             "멘트": 0, "보정": ""}]
-    p.apply_detected(segs)
+    found = [{"no": 1, "start": 80.0, "end": 200.0, "찾음": True, "score": 1.0,
+              "첫문장찾음": True, "끝문장찾음": True},
+             {"no": 2, "start": 260.0, "end": 330.0, "찾음": True, "score": 1.0,
+              "첫문장찾음": True, "끝문장찾음": True}]
+    p.apply_articles(found)
     check("찾은 구간이 1·2번 칸에 들어감", p.v["s1_start"].get() == "1:20" and
           p.v["s2_start"].get() == "4:20", f"{p.v['s1_start'].get()}/{p.v['s2_start'].get()}")
     check("미리보기가 첫 구간 시작(80초)으로 이동", p._scrub_t == 80.0, str(p._scrub_t))
     check("기준 라벨 '구간 1 시작 (01:20)'", "구간 1 시작 (01:20)" in p.pv_basis_text.get(),
           p.pv_basis_text.get())
-    check("안내 문구에 첫 구간 시작 이동을 알려 줌", "첫 구간 시작" in p.found_text.get(),
+    check("안내 문구가 찾은 구간을 알려 줌", "찾은 구간 2개" in p.found_text.get(),
           p.found_text.get())
     check("찾은 구간 끝 보기 단추가 켜짐", p.found_btn_text.get().startswith("찾은 구간 1/2"))
 
@@ -257,7 +257,7 @@ def test_after_detect():
           and p._scrub_t == 200.0, f"{p.found_btn_text.get()}/{p._scrub_t}")
 
     p2 = make_panel(video="/tmp/fake.mp4", total=400.0)
-    p2.apply_detected([])
+    p2.apply_articles([])
     check("찾은 구간이 없으면 이동하지 않음", p2._scrub_t is None, str(p2._scrub_t))
     check("안내 문구도 그대로", "찾지 못했습니다" in p2.found_text.get(), p2.found_text.get())
 
@@ -306,226 +306,6 @@ def test_extract_frame():
 
 
 # ================================================================ 7) 2단계 탐색
-def test_two_stage_structure():
-    section("7-1) 2단계 고속 탐색 — 4초에 1장 + 경계만 다시")
-    calls = []
-    real = lm._sample_flags
-
-    def spy(ffmpeg, video, start, dur, sample_fps=lm.FINE_FPS, **kw):
-        calls.append({"start": float(start), "dur": float(dur), "fps": float(sample_fps),
-                      "skip": bool(kw.get("skip_nokey"))})
-        return real(ffmpeg, video, start, dur, sample_fps=sample_fps, **kw)
-
-    ff, fp = ffmpeg_path(), ffprobe_path()
-    if not ff or not fp:
-        check("ffmpeg 가 없어 건너뜀", True, "ffmpeg 없음")
-        return
-    with tempfile.TemporaryDirectory(prefix="two_") as td:
-        td = Path(td)
-        vid = td / "multi.mp4"
-        segs_def = [("0x1E3C96", 70), ("0x1E7A32", 90), ("0x1E3C96", 60), ("0xD97A20", 80)]
-        args = [ff, "-y", "-hide_banner", "-loglevel", "error"]
-        for c, d in segs_def:
-            args += ["-f", "lavfi", "-i", f"color=c={c}:s=320x180:r=10:d={d}"]
-        args += ["-filter_complex", "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0[v]", "-map", "[v]",
-                 "-c:v", "libx264", "-preset", "ultrafast", "-g", "100", "-pix_fmt", "yuv420p",
-                 str(vid)]
-        r = subprocess.run(args, capture_output=True, text=True)
-        if r.returncode != 0:
-            check("검사용 영상을 만들지 못함", False, (r.stderr or "")[-200:])
-            return
-        lm._sample_flags = spy
-        try:
-            t0 = time.perf_counter()
-            segs = lm.detect_non_blue_segments(ff, vid, ffprobe=fp, min_duration=60.0,
-                                              speech=False)
-            fast_sec = time.perf_counter() - t0
-            first = calls[0] if calls else {}
-            check("1단계는 4초에 1장(0.25fps)", first.get("fps") == lm.COARSE_FPS, str(first))
-            check("1단계는 키프레임만 받아 빠르게(skip_frame nokey)", first.get("skip") is True,
-                  str(first))
-            check("1단계가 영상 전체를 훑음", abs(first.get("dur", 0) - 300) < 1, str(first))
-            rest = calls[1:]
-            check("2단계는 1초 단위로 다시 봄", rest and all(c["fps"] == lm.FINE_FPS for c in rest),
-                  str([c["fps"] for c in rest]))
-            worst = max((c["dur"] for c in rest), default=0)
-            check("2단계는 전환점 주변만(≤ 46초 창)", worst <= 46.0, str(worst))
-            check("전체를 1초 단위로 다시 훑지 않음 (재확인 합계 < 영상의 1/2)",
-                  sum(c["dur"] for c in rest) < 150, str(sum(c["dur"] for c in rest)))
-            check("구간 2개를 정확히 찾음", len(segs) == 2, str([(s["start"], s["end"]) for s in segs]))
-            if len(segs) == 2:
-                check("첫 구간 70~160초 (±2초)", abs(segs[0]["start"] - 70) <= 2
-                      and abs(segs[0]["end"] - 160) <= 2, str(segs[0]))
-                check("둘째 구간 220~300초 (영상 끝까지)", abs(segs[1]["start"] - 220) <= 2
-                      and abs(segs[1]["end"] - 300) <= 2, str(segs[1]))
-                check("최소 60초 조건 유지", all(s["duration"] >= 60 for s in segs))
-            print(f"      (참고: 300초 영상 2단계 탐색 {fast_sec:.2f}초)")
-        finally:
-            lm._sample_flags = real
-
-    section("7-2) 짧은 영상(<120초)은 한 번에 1초 단위로")
-    calls.clear()
-    with tempfile.TemporaryDirectory(prefix="one_") as td:
-        td = Path(td)
-        vid = td / "short.mp4"
-        r = subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error",
-                            "-f", "lavfi", "-i", "color=c=0x1E3C96:s=320x180:r=10:d=20",
-                            "-f", "lavfi", "-i", "color=c=0x1E7A32:s=320x180:r=10:d=50",
-                            "-f", "lavfi", "-i", "color=c=0x1E3C96:s=320x180:r=10:d=20",
-                            "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
-                            "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast",
-                            "-pix_fmt", "yuv420p", str(vid)], capture_output=True, text=True)
-        if r.returncode == 0:
-            lm._sample_flags = spy
-            try:
-                segs = lm.detect_non_blue_segments(ff, vid, ffprobe=fp, min_duration=30.0,
-                                                  speech=False)
-            finally:
-                lm._sample_flags = real
-            check("짧은 영상은 1fps 한 번에", calls and calls[0]["fps"] == lm.FINE_FPS,
-                  str(calls[:1]))
-            check("짧은 영상도 구간 20~70초를 찾음",
-                  len(segs) == 1 and abs(segs[0]["start"] - 20) <= 2
-                  and abs(segs[0]["end"] - 70) <= 2, str([(s["start"], s["end"]) for s in segs]))
-
-
-# ================================================================ 8) 음성 보정
-def test_speech_windows():
-    section("8) 음성(「기자입니다」) 보정 — 끝 20초만 · 긴 구간만 가운데")
-    check("100초 구간은 끝 20초만", lm.speech_windows(0, 100) == [(80.0, 20.0)],
-          str(lm.speech_windows(0, 100)))
-    check("240초 긴 구간은 가운데(80~끝-20) + 끝 20초",
-          lm.speech_windows(0, 240) == [(80.0, 140.0), (220.0, 20.0)],
-          str(lm.speech_windows(0, 240)))
-    check("170초(3분 미만)는 끝 20초만", lm.speech_windows(0, 170) == [(150.0, 20.0)],
-          str(lm.speech_windows(0, 170)))
-    check("15초짜리 짧은 구간은 전체", lm.speech_windows(10, 25) == [(10.0, 15.0)],
-          str(lm.speech_windows(10, 25)))
-    check("구간 길이 0 이면 빈 목록", lm.speech_windows(5, 5) == [])
-
-    # 멘트가 구간 끝 20초 안에 있으면 끝을 멘트+1.2초로 맞춤
-    seg = {"start": 0.0, "end": 120.0, "duration": 120.0, "blue_ratio": .1, "멘트": 0, "보정": ""}
-    seen = []
-
-    def fake(start, dur):
-        seen.append((start, dur))
-        if abs(start - 100.0) < 0.1:                  # 끝 20초 창
-            return [(8.0, 9.0, "김철수"), (9.0, 10.0, "기자입니다")]
-        return []
-
-    out = lm.refine_with_speech_windows([seg], fake)
-    check("끝 20초 창만 음성 인식", seen == [(100.0, 20.0)], str(seen))
-    check("멘트 + 1.2초로 끝을 맞춤", abs(out[0]["end"] - 111.2) < 0.2, str(out[0]))
-    check("'보정' 표시", out[0]["보정"] == "멘트" and out[0]["멘트"] == 1, str(out[0]))
-    check("구간이 60초 이상 유지", out[0]["duration"] >= 60, str(out[0]))
-
-    # 4분 구간 — 가운데 창의 멘트로 두 리포트로 나눔
-    long = {"start": 0.0, "end": 240.0, "duration": 240.0, "blue_ratio": .1, "멘트": 0, "보정": ""}
-    calls2 = []
-
-    def fake2(start, dur):
-        calls2.append((start, dur))
-        if start < 100:                                # 80~220초 창
-            return [(38.0, 39.0, "김철수 기자입니다"), (138.0, 139.0, "이영희 기자입니다")]
-        return [(5.0, 6.0, "마지막 기자입니다")]
-
-    out2 = lm.refine_with_speech_windows([long], fake2)
-    check("긴 구간은 가운데(80~220초) + 끝 20초 두 창", calls2 == [(80.0, 140.0), (220.0, 20.0)],
-          str(calls2))
-    check("듣는 길이가 구간 전체(240초)보다 짧음 (160초)", sum(d for _s, d in calls2) == 160,
-          str(sum(d for _s, d in calls2)))
-    check("멘트 지점으로 2개 리포트로 나뉨", len(out2) >= 2, str([(o["start"], o["end"]) for o in out2]))
-
-    # 음성 인식이 없으면 그림 판정 그대로
-    out3 = lm.refine_with_speech_windows([seg], None)
-    check("음성 인식이 없으면 그대로", len(out3) == 1 and out3[0]["end"] == 120.0, str(out3))
-
-    def boom(s, d):
-        raise RuntimeError("모델 없음")
-
-    out4 = lm.refine_with_speech_windows([seg], boom)
-    check("음성 인식이 실패해도 그대로", len(out4) == 1 and out4[0]["end"] == 120.0)
-
-
-# ================================================================ 9) 기본값·설정
-def test_default_graphic_only():
-    section("9) 기본은 '그림 인식만' — 음성 보정은 필요할 때만")
-    check("자동감지멘트 기본값 = False", lm.DEFAULT["자동감지멘트"] is False)
-    check("MENT_DEFAULT = False", lm.MENT_DEFAULT is False)
-
-    # 그림 인식만 켰을 때 detect_non_blue_segments 는 음성 보정을 부르지 않는다
-    called2 = []
-    real_rs = lm._refine_speech
-    lm._refine_speech = lambda *a, **k: called2.append(a) or a[2]
-    try:
-        ff, fp = ffmpeg_path(), ffprobe_path()
-        with tempfile.TemporaryDirectory(prefix="gr_") as td:
-            td = Path(td)
-            vid = td / "v.mp4"
-            subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error",
-                            "-f", "lavfi", "-i", "color=c=0x1E3C96:s=160x90:r=10:d=10",
-                            "-f", "lavfi", "-i", "color=c=0x1E7A32:s=160x90:r=10:d=70",
-                            "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]",
-                            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                            str(vid)], capture_output=True)
-            lm.detect_non_blue_segments(ff, vid, ffprobe=fp, min_duration=30.0)
-            check("기본(speech 기본값)은 음성 보정을 부르지 않음", called2 == [], str(called2))
-            lm.detect_non_blue_segments(ff, vid, ffprobe=fp, min_duration=30.0, speech=True)
-            check("speech=True 로 부르면 음성 보정을 부름", len(called2) == 1, str(len(called2)))
-    finally:
-        lm._refine_speech = real_rs
-
-    # 체크박스 값이 설정으로 넘어가는지
-    p = make_panel(video="/tmp/fake.mp4", total=100.0, starts={1: "0:10"})
-    p.v["minlen"] = base.FakeVar("60")
-    p.v.update({k: base.FakeVar(v) for k, v in {
-        "size_out": "1920x1080", "size": "96", "color": "FFFFFF", "bar": "FFFFFF",
-        "hi": "FFE400", "gap": "56", "maxchars": "24", "desc": "", "tags": ""}.items()})
-    p.v["sub"] = base.FakeVar(True)
-    p.v["react"] = base.FakeVar(True)
-    p.v["style"] = base.FakeVar(mode_ui.STYLE_LABELS["박스"])
-    p.v["privacy"] = base.FakeVar(mode_ui.PRIVACY_LABELS["private"])
-    for i in (1, 2):
-        p.v[f"l{i}_on"] = base.FakeVar(False)
-        p.v[f"l{i}_path"] = base.FakeVar("")
-        p.v[f"l{i}_scale"] = base.FakeVar("100")
-        p.v[f"l{i}_pos"] = base.FakeVar("우상단")
-        p.v[f"l{i}_x"] = base.FakeVar("0")
-        p.v[f"l{i}_y"] = base.FakeVar("0")
-    S = p.settings()
-    check("체크박스 기본(꺼짐)이 설정으로", S["자동감지멘트"] is False, str(S.get("자동감지멘트")))
-    p.v["ment"].set(True)
-    check("체크박스를 켜면 설정도 켜짐", p.settings()["자동감지멘트"] is True)
-
-    # 예전 설정.ini (자동감지멘트 = 예) 은 한 번만 False 로 옮김
-    with tempfile.TemporaryDirectory(prefix="init_") as td:
-        pth = Path(td) / "설정.ini"
-        pth.write_text(sm.DEFAULT_INI, encoding="utf-8")
-        old = sm.설정파일
-        sm.설정파일 = pth
-        try:
-            sm.invalidate_settings_cache()
-            lm._LAND_CACHE.clear()
-            txt = pth.read_text(encoding="utf-8")
-            txt = txt.replace("자동감지멘트 = False", "자동감지멘트 = True")
-            pth.write_text(txt, encoding="utf-8")
-            sm.invalidate_settings_cache()
-            lm._LAND_CACHE.clear()
-            S1 = lm.load_land_settings()
-            check("예전 설정(자동감지멘트=예)은 꺼진 채로 읽힘", S1["자동감지멘트"] is False,
-                  str(S1["자동감지멘트"]))
-            check("새 기본값 표시가 붙음", S1.get("자동감지멘트기본") == lm.MENT_SETTING_MARK,
-                  str(S1.get("자동감지멘트기본")))
-            lm.save_land_settings(dict(S1, 자동감지멘트=True))
-            S2 = lm.load_land_settings()
-            check("직접 켜서 저장하면 그대로 유지(다시 끄지 않음)", S2["자동감지멘트"] is True,
-                  str(S2["자동감지멘트"]))
-        finally:
-            sm.설정파일 = old
-            sm.invalidate_settings_cache()
-            lm._LAND_CACHE.clear()
-
-
 def test_nav_widgets():
     section("10) 미리보기 아래 시간 탐색줄 — 위젯 만들기·버튼 연결(흉내 위젯)")
 
@@ -670,10 +450,6 @@ def main():
     prev.base.test_preview_thread()
     prev.base.test_pump_log()
     prev.base.test_models()
-    prev.test_blue_roi()
-    prev.test_min_segment()
-    prev.test_reporter_marks()
-    prev.test_refine()
     prev.test_cpu_gpu_whisper()
     prev.test_encoder_preset()
     prev.test_ai_button()
@@ -685,9 +461,6 @@ def main():
     test_jump_and_apply()
     test_after_detect()
     test_extract_frame()
-    test_two_stage_structure()
-    test_speech_windows()
-    test_default_graphic_only()
     test_nav_widgets()
     test_updater()
     print()

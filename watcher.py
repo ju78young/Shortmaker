@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""폴더 감시 — 새 녹화 파일이 다 쓰인 뒤 자동으로 시작합니다 (v1.4.0)
+
+  · 폴더에 새 영상(.mp4·.mkv·.mov·.ts·.avi …)이 생기면,
+  · 녹화 중일 수 있으므로 **파일 크기가 wait 초 동안 그대로**이고 파일을 열 수 있게
+    (읽기 잠금이 풀리게) 될 때까지 기다린 뒤,
+  · 아직 처리하지 않은 파일이면 callback(path) 을 부릅니다.
+  · 처리한 파일은 (경로·크기·수정시각)으로 기록해 두어 다시 실행되지 않습니다.
+
+표준 라이브러리만 씁니다.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+VIDEO_EXT = {".mp4", ".mkv", ".mov", ".ts", ".avi", ".m4v", ".webm", ".mts", ".mpg", ".mpeg"}
+
+DEFAULT_WAIT = 3.0          # 크기가 이 시간(초) 동안 그대로여야 '다 쓰인 것'으로 봄
+DEFAULT_POLL = 2.0          # 폴더를 다시 보는 간격(초)
+MAX_SEEN = 500              # 기억해 둘 파일 수
+
+
+def file_signature(path):
+    """(크기, 수정시각ns) — 읽을 수 없으면 None"""
+    try:
+        st = Path(path).stat()
+        return (int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        return None
+
+
+def can_open(path):
+    """읽기 잠금이 풀렸는지 — 1바이트라도 열어 읽을 수 있으면 True"""
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+        return True
+    except OSError:
+        return False
+
+
+def is_stable(path, wait=DEFAULT_WAIT, interval=0.25, stop=None, tries=20):
+    """파일이 다 쓰였는지 — 크기·수정시각이 wait 초 동안 그대로 + 열 수 있음.
+
+    녹화 중이면 크기가 계속 커지므로 False. stop() 이 True 가 되면 바로 False.
+    """
+    path = Path(path)
+    sig = file_signature(path)
+    if sig is None or sig[0] <= 0:
+        return False
+    deadline = time.time() + max(0.1, float(wait))
+    while time.time() < deadline:
+        if stop and stop():
+            return False
+        time.sleep(min(interval, max(0.02, deadline - time.time())))
+        now = file_signature(path)
+        if now is None or now != sig:
+            return False
+    if stop and stop():
+        return False
+    for _ in range(max(1, int(tries))):
+        if can_open(path):
+            return True
+        if stop and stop():
+            return False
+        time.sleep(0.25)
+    return False
+
+
+def seen_key(path):
+    sig = file_signature(path)
+    if sig is None:
+        return None
+    try:
+        p = Path(path).resolve()
+    except OSError:
+        p = Path(path)
+    return f"{p}|{sig[0]}|{sig[1]}"
+
+
+def load_seen(folder=None):
+    """처리한 파일 기록 — {열쇠: 처리시각} (없거나 깨졌으면 빈 dict)"""
+    p = _seen_path(folder)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {str(k): float(v) for k, v in data.items()}
+    except Exception:
+        pass
+    return {}
+
+
+def save_seen(seen, folder=None):
+    """기록을 남기기 — 오래된 것부터 MAX_SEEN 개만"""
+    p = _seen_path(folder)
+    try:
+        items = sorted((seen or {}).items(), key=lambda kv: kv[1], reverse=True)[:MAX_SEEN]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(dict(items), ensure_ascii=False, indent=0), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def _seen_path(folder=None):
+    base = Path(folder) if folder else Path(__file__).resolve().parent
+    if base.suffix:                      # 파일 경로가 들어오면 그 옆에
+        base = base.parent
+    return base / "감시기록.json"
+
+
+def mark_seen(seen, path, when=None):
+    key = seen_key(path)
+    if key:
+        seen[key] = float(when if when is not None else time.time())
+    return key
+
+
+def is_seen(seen, path):
+    key = seen_key(path)
+    return bool(key and key in (seen or {}))
+
+
+def scan(folder, seen=None, exts=None, min_bytes=1):
+    """폴더의 새 영상 목록 — 처리한 것·임시 파일·너무 작은 파일은 뺍니다 (이름 순)"""
+    folder = Path(folder)
+    exts = exts or VIDEO_EXT
+    out = []
+    try:
+        entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return out
+    for p in entries:
+        if not p.is_file() or p.suffix.lower() not in exts:
+            continue
+        if p.name.startswith(".") or p.name.startswith("~"):
+            continue
+        sig = file_signature(p)
+        if sig is None or sig[0] < min_bytes:
+            continue
+        if seen and is_seen(seen, p):
+            continue
+        out.append(p)
+    return out
+
+
+def plan_action(mode, has_articles=False, has_jobs=False):
+    """새 파일이 왔을 때 무엇을 할지 — 'land_articles' / 'land_default' / 'shorts'
+
+    · 16:9 탭 + 기사 있음  → 기사로 구간 찾기 → 제작 (land_articles)
+    · 16:9 탭 + 기사 없음  → 지금 구간 그대로 제작 (land_default)
+    · 그 밖(쇼츠·썸네일)   → 쇼츠 제작 (shorts)
+    """
+    if mode == "land":
+        return "land_articles" if has_articles else "land_default"
+    return "shorts"
+
+
+class FolderWatcher(threading.Thread):
+    """폴더를 지켜보다 새 영상이 '다 쓰이면' on_file(path) 을 부르는 스레드"""
+
+    def __init__(self, folder, on_file, log=None, stop=None, wait=DEFAULT_WAIT,
+                 poll=DEFAULT_POLL, seen=None):
+        super().__init__(daemon=True)
+        self.folder = Path(folder)
+        self.on_file = on_file
+        self.log = log or (lambda _m: None)
+        self.stop = stop or (lambda: False)
+        self.wait = float(wait)
+        self.poll = float(poll)
+        self.seen = seen if seen is not None else load_seen(self.folder)
+        self._warned = set()
+
+    def run(self):
+        self.log(f"폴더 감시 시작: {self.folder} (새 영상이 다 쓰이면 자동으로 시작합니다)")
+        while not self.stop():
+            for path in scan(self.folder, self.seen):
+                if self.stop():
+                    break
+                if not is_stable(path, wait=self.wait, stop=self.stop):
+                    if path not in self._warned:
+                        self._warned.add(path)
+                        self.log(f"  … {path.name} 은 아직 쓰는 중입니다 — 끝나면 다시 봅니다")
+                    continue
+                mark_seen(self.seen, path)
+                save_seen(self.seen, self.folder)
+                self.log(f"  ▶ 새 영상: {path.name} — 작업을 시작합니다")
+                try:
+                    self.on_file(path)
+                except Exception as e:
+                    self.log(f"  ※ 자동 시작 실패: {e}")
+            for _ in range(int(max(1, self.poll * 2))):
+                if self.stop():
+                    return
+                time.sleep(0.5)

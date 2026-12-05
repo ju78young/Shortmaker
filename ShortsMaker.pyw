@@ -15,6 +15,8 @@ import threading
 import tkinter as tk
 import traceback
 from pathlib import Path
+
+import watcher
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
@@ -512,8 +514,17 @@ class App:
         self.v_edit = tk.BooleanVar(value=st.get("edit_subs", True))
         self.v_srt = tk.BooleanVar(value=st.get("save_srt", S["srt저장"]))
         self.v_watch = tk.BooleanVar(value=False)
+        self.v_watch_dir = tk.StringVar(value=str(st.get("watch_dir", sm.입력)))
         self.v_open_done = tk.BooleanVar(value=bool(st.get("open_done", True)))
         self.v_react = tk.BooleanVar(value=st.get("reactive", S["반응형"]))
+        # v1.4.0 — 영상 손질 옵션 (설정.ini [편집] 값을 창이 기억)
+        self.v_silence = tk.BooleanVar(value=bool(st.get("silence_cut", S.get("무음컷", False))))
+        self.v_sil_db = tk.StringVar(value=str(st.get("silence_db", S.get("무음임계", -35))))
+        self.v_sil_min = tk.StringVar(value=str(st.get("silence_min", S.get("무음최소", 0.8))))
+        self.v_loud = tk.BooleanVar(value=bool(st.get("loudnorm", S.get("음량정규화", True))))
+        self.v_safezone = tk.BooleanVar(value=bool(st.get("safe_zone", S.get("안전영역", False))))
+        self.v_subfx = tk.StringVar(value=str(st.get("sub_fx", S.get("자막효과", "팝"))))
+        self.v_nle = tk.BooleanVar(value=bool(st.get("nle_export", S.get("NLE내보내기", False))))
         self.v_autopv = tk.BooleanVar(value=st.get("auto_preview", True))
         self.v_summary = tk.StringVar(value="")
         self.v_gpu_note = tk.StringVar(value="")
@@ -562,7 +573,9 @@ class App:
         # ---------------------------------------------------------- 화면
         self.build()
         self.sync_style_controls()
-        self.cmd.insert("1.0", st.get("commands", ""))
+        # v1.4.0 — 16:9·썸네일 탭으로 닫았다 켜면 '제작 목록' 칸이 없어 여기서 멈추던 문제
+        if getattr(self, "cmd", None) is not None:
+            self.cmd.insert("1.0", st.get("commands", ""))
         self.overlay = st.get("overlay", {}) if isinstance(st.get("overlay"), dict) else {}
         self.refresh_presets(select=self.v_preset.get())
         if not STATE_FILE.exists():
@@ -585,8 +598,9 @@ class App:
         ]
         for v in self.preview_vars:
             v.trace_add("write", lambda *_a: self.schedule_preview())
-        self.cmd.bind("<<Modified>>", self._on_cmd_modified)
-        self.cmd.edit_modified(False)
+        if getattr(self, "cmd", None) is not None:
+            self.cmd.bind("<<Modified>>", self._on_cmd_modified)
+            self.cmd.edit_modified(False)
 
         self.ready = True
         self.root.after(80, self.pump)
@@ -1810,17 +1824,47 @@ class App:
                     font=F_BODY).grid(row=0, column=0, columnspan=3, sticky="w")
         uw.BigCheck(row1, text=".srt 저장", variable=self.v_srt, bg=CARD, fg=TEXT,
                     font=F_BODY).grid(row=1, column=0, columnspan=3, sticky="w")
-        uw.BigCheck(row1, text="'입력' 폴더 자동 감시", variable=self.v_watch, bg=CARD, fg=TEXT,
-                    font=F_BODY, command=self.toggle_watch).grid(row=2, column=0, columnspan=3,
-                                                                 sticky="w")
+        uw.BigCheck(row1, text="🤖 Auto 모드 — 새 녹화를 기사로 잘라 유튜브까지 올리기",
+                    variable=self.v_watch, bg=CARD, fg=TEXT, font=F_BODY,
+                    command=self.toggle_watch).grid(row=2, column=0, columnspan=3, sticky="w")
+        wrow = tk.Frame(row1, bg=CARD)
+        wrow.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(2, 0))
+        tk.Label(wrow, text="감시 폴더", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        ttk.Entry(wrow, textvariable=self.v_watch_dir, font=F_INPUT).pack(
+            side="left", fill="x", expand=True, padx=(8, 0))
+        ttk.Button(wrow, text="찾기", width=6, command=self.pick_watch_dir).pack(side="left", padx=(6, 0))
+
+        # v1.4.0 — 무음 컷 · 음량 · 자막 효과 · 안전영역 · NLE
+        row3 = self.orow(body, 2, 4, key="o3")
+        uw.BigCheck(row3, text="무음·공백 잘라내기", variable=self.v_silence, bg=CARD, fg=TEXT,
+                    font=F_BODY).grid(row=0, column=0, columnspan=2, sticky="w")
+        uw.BigCheck(row3, text="음량 -14 LUFS", variable=self.v_loud, bg=CARD, fg=TEXT,
+                    font=F_BODY).grid(row=0, column=2, sticky="w")
+        uw.BigCheck(row3, text="쇼츠 안전영역", variable=self.v_safezone, bg=CARD, fg=TEXT,
+                    font=F_BODY, command=self._queue_preview_redraw).grid(
+            row=0, column=3, sticky="w")
+        uw.BigCheck(row3, text="편집용 XML 내보내기", variable=self.v_nle, bg=CARD, fg=TEXT,
+                    font=F_BODY).grid(row=1, column=0, columnspan=4, sticky="w")
+
+        row4 = self.orow(body, 3, 4, key="o4")
+        c = self.cell(row4, 0, 0, "무음 기준 (dB)")
+        ttk.Entry(c, textvariable=self.v_sil_db, width=7, font=F_INPUT).pack(side="left")
+        c = self.cell(row4, 0, 1, "무음 최소 길이 (초)")
+        ttk.Entry(c, textvariable=self.v_sil_min, width=7, font=F_INPUT).pack(side="left")
+        c = self.cell(row4, 0, 2, "자막 효과")
+        ttk.Combobox(c, textvariable=self.v_subfx, width=10, state="readonly", font=F_BODY,
+                     values=["없음", "팝", "카라오케"]).pack(side="left", fill="x", expand=True)
 
         row2 = tk.Frame(body, bg=CARD)
-        row2.grid(row=2, column=0, columnspan=8, sticky="ew")
+        row2.grid(row=4, column=0, columnspan=8, sticky="ew")
         ttk.Button(row2, text="구성요소 설치", command=lambda: self.check_setup(ask=False)).pack(side="left")
         self.chk_open = uw.BigCheck(row2, text="완료되면 완성 폴더 열기", variable=self.v_open_done,
                                     bg=CARD, fg=TEXT, font=F_BODY)
         self.chk_open.pack(side="left", padx=(16, 0))
-        self.hint(body, 3, "가속 '자동' = NVIDIA GPU가 잡히면 GPU, 아니면 CPU. 실패하면 CPU로 알아서 넘어갑니다.")
+        self.hint(body, 5, "가속 '자동' = NVIDIA GPU가 잡히면 GPU, 아니면 CPU. 실패하면 CPU로 알아서 넘어갑니다.\n"
+                           "무음 컷은 라디오·토크에, 음량 -14 LUFS는 영상마다 소리 크기를 맞춥니다.\n"
+                           "Auto 모드는 감시 폴더의 새 영상이 3초 동안 그대로이고 읽을 수 있게 되면, "
+                           "16:9 기사(최대 5건)로 잘라 유튜브까지 차례로 올립니다")
 
     def _card_preview(self, parent):
         outer = tk.Frame(parent, bg=CARD, highlightbackground=CARD_LINE, highlightthickness=1)
@@ -2242,6 +2286,23 @@ class App:
             return
         self.save_state()
         self.log(f"유튜브 설명·태그·공개 설정을 설정.ini [유튜브]에 저장했습니다. ({p})")
+
+    def auto_youtube_ready(self):
+        """Auto 모드 시작 전 — 유튜브에 올릴 수 있는 상태인지 (아니면 안내만 하고 자르기만)"""
+        try:
+            import youtube_uploader as yu
+            st = yu.state(sm.BASE)
+        except Exception as e:
+            st = {"ok": False, "state": "확인 실패", "detail": str(e)}
+        try:
+            self.apply_yt_state(st)
+        except Exception:
+            pass
+        if st.get("ok"):
+            return True
+        self.log(f"※ Auto 모드: 유튜브에 올릴 수 없는 상태입니다 ({st.get('state')}) — "
+                 "자르기까지만 하고, 완성 파일은 폴더에 남겨 둡니다")
+        return False
 
     def ensure_youtube_ready(self):
         """자동 업로드를 켠 채 시작하기 전 — 올릴 수 없는 상태면 친절히 알리고 막음"""
@@ -3378,6 +3439,14 @@ class App:
         S["유튜브설명"] = (self.txt_desc.get("1.0", "end").strip()
                             if hasattr(self, "txt_desc") else S.get("유튜브설명", ""))
         S["유튜브태그"] = self.v_tags.get().strip()
+        # v1.4.0 — 영상 손질 옵션
+        S["무음컷"] = bool(self.v_silence.get())
+        S["무음임계"] = num(self.v_sil_db, -60, -10, S.get("무음임계", -35))
+        S["무음최소"] = num(self.v_sil_min, 0.2, 10, S.get("무음최소", 0.8))
+        S["음량정규화"] = bool(self.v_loud.get())
+        S["안전영역"] = bool(self.v_safezone.get())
+        S["자막효과"] = sm._fx(self.v_subfx.get())
+        S["NLE내보내기"] = bool(self.v_nle.get())
         return S
 
     def current_images(self, quiet=False):
@@ -3426,6 +3495,12 @@ class App:
         if not got:
             return
         video, jobs, S, images = got
+        self._launch(video, jobs, S, images)
+
+    def _launch(self, video, jobs, S, images):
+        """제작 실행 — 창의 [제작 시작]과 폴더 감시가 함께 씁니다"""
+        if self.busy:
+            return
         yt = {k: v for k, v in sm.youtube_options(S).items()}
         if yt["자동"] and not self.ensure_youtube_ready():
             return
@@ -3472,19 +3547,100 @@ class App:
             ev.set()
         SubtitleEditor(self.root, info, chunks, from_cache, done)
 
+    def pick_watch_dir(self):
+        """감시할 폴더 고르기"""
+        p = filedialog.askdirectory(title="새 녹화가 쌓이는 폴더 고르기",
+                                    initialdir=self.v_watch_dir.get().strip() or str(sm.입력))
+        if p:
+            self.v_watch_dir.set(p)
+            self.save_state()
+            if self.v_watch.get():          # 켜 둔 채 폴더를 바꾸면 새 폴더로 다시 시작
+                self.v_watch.set(False)
+                self.watch_flag.set()
+                self.v_watch.set(True)
+                self.toggle_watch()
+
     def toggle_watch(self):
+        """폴더 감시 켜기/끄기 — 새 녹화가 '다 쓰이면' 지금 탭의 작업을 자동 시작"""
         if self.v_watch.get():
             if not self.ffmpeg:
                 self.v_watch.set(False)
                 messagebox.showerror("쇼츠 메이커", "ffmpeg가 없습니다.")
                 return
+            folder = Path(self.v_watch_dir.get().strip() or sm.입력)
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+            except Exception as e:
+                self.v_watch.set(False)
+                messagebox.showerror("쇼츠 메이커", f"감시 폴더를 만들 수 없습니다:\n{folder}\n{e}")
+                return
             self.watch_flag.clear()
-            self.log(f"'입력' 폴더 자동 감시 시작: {sm.입력}")
-            threading.Thread(target=sm.watch_loop, args=(self.ffmpeg, self.ffprobe, self.watch_flag.is_set),
-                             daemon=True).start()
+            self.save_state()
+            # v1.4.0 — Auto 모드: 유튜브에 올릴 수 있으면 구간별 자동 업로드까지, 아니면 자르기만
+            self._auto_upload = self.auto_youtube_ready()
+            if self._auto_upload:
+                try:
+                    if self.land_panel is not None:
+                        self.land_panel.v["yt"].set(True)
+                    self.v_yt.set(True)
+                    self.on_upload_toggle(quiet=True)
+                    self.log("  · Auto 모드: 만든 구간을 유튜브에 차례로 올립니다")
+                except Exception:
+                    pass
+            self.log(f"Auto 모드 시작: {folder} — 새 영상이 다 쓰이면 자동으로 시작합니다")
+            threading.Thread(target=self._watch_loop, args=(folder,), daemon=True).start()
         else:
             self.watch_flag.set()
-            self.log("'입력' 폴더 자동 감시를 끕니다.")
+            self.log("Auto 모드를 끕니다 — 폴더 감시를 멈춥니다.")
+
+    def _watch_loop(self, folder):
+        """감시 스레드 — 파일이 안정되면 화면 스레드에 넘깁니다"""
+        w = watcher.FolderWatcher(folder, on_file=self._watch_file_seen,
+                                  log=lambda m: self.q.put(m), stop=self.watch_flag.is_set)
+        w.run()
+
+    def _watch_file_seen(self, path):
+        """감시 스레드에서 호출 — 지금 작업이 끝나기를 기다렸다가 시작을 예약"""
+        waited = 0.0
+        while self.busy and waited < 1800:
+            time.sleep(2.0)
+            waited += 2.0
+        if self.busy:
+            self.q.put(f"  ※ {path.name}: 다른 작업이 오래 걸려 이번 파일은 건너뜁니다")
+            return
+        self.q.put(("call", lambda p=path: self._watch_begin(p)))
+
+    def _watch_begin(self, path):
+        """새 영상으로 지금 탭의 작업을 시작 (16:9 탭이면 기사 매칭부터)"""
+        path = Path(path)
+        self.v_video.set(str(path))
+        self.show_duration()
+        has_articles = bool(self.land_panel is not None and self.land_panel.articles())
+        if self.land_panel is not None and (self.mode == "land" or has_articles):
+            if has_articles and self.mode != "land":
+                self.set_mode("land")            # Auto 모드 — 기사가 있으면 16:9 기사 흐름
+            self.land_panel.set_video(path)
+            action = watcher.plan_action("land", has_articles)
+            self.log(f"  · Auto 모드: {path.name} — "
+                     + ("기사로 구간 1~5 찾기" if action == "land_articles" else "16:9 제작"))
+            if action == "land_articles":
+                self.land_panel.find_by_articles(auto_start=True)
+            else:
+                self.land_panel.start()
+            return
+        if self.mode != "shorts":
+            self.set_mode("shorts")          # 썸네일 탭이면 쇼츠 제작으로
+        S = self.settings()
+        try:
+            jobs = sm.parse_commands(self.cmd.get("1.0", "end"), S["기본길이"])
+        except ValueError:
+            jobs = [(0.0, float(S["기본길이"]), "")]
+            self.log(f"  · 제작 목록이 비어 있어 처음 {S['기본길이']:g}초를 만듭니다")
+        images = self.current_images(quiet=True)
+        if images is None:
+            return
+        self.log(f"  · 감시 자동 시작: {path.name} ({len(jobs)}개)")
+        self._launch(path, jobs, S, images)
 
     def show_duration(self):
         v = Path(self.v_video.get().strip() or ".")
@@ -3702,6 +3858,10 @@ class App:
             "edit_subs": self.v_edit.get(),
             "sub_gap": self.v_sgap.get(), "sub_pad": self.v_spad.get(), "reactive": self.v_react.get(),
             "sub_highlight": self.v_shi.get(),
+            "silence_cut": self.v_silence.get(), "silence_db": self.v_sil_db.get(),
+            "silence_min": self.v_sil_min.get(), "loudnorm": self.v_loud.get(),
+            "safe_zone": self.v_safezone.get(), "sub_fx": self.v_subfx.get(),
+            "nle_export": self.v_nle.get(),
             "model": self.v_model.get(), "commands": cmds,
             "job_title": self.job_title_text(),
             "crop_top": self.v_crop_t.get(), "crop_bottom": self.v_crop_b.get(),
@@ -3713,7 +3873,7 @@ class App:
             "bg_image": self.v_bgimage.get().strip(),
             "bar_h": self.v_barh.get(), "accel": self.v_accel.get(), "encoder": self.v_encoder.get(),
             "auto_preview": self.v_autopv.get(), "preset": self.v_preset.get(),
-            "open_done": self.v_open_done.get(),
+            "open_done": self.v_open_done.get(), "watch_dir": self.v_watch_dir.get(),
             "yt_auto": self.v_yt.get(), "yt_privacy": privacy_key(self.v_privacy.get()),
             "yt_shorts_tag": self.v_hashtag.get(), "yt_tags": self.v_tags.get(),
             "yt_desc": (texts.get("txt_desc", self.yt_desc) or self.yt_desc),

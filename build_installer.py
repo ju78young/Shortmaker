@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.3.3"
+VERSION = "1.4.0"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -67,6 +67,7 @@ WITH_FFMPEG = True          # --no-ffmpeg 로 끄면 첫 실행 때 내려받는
 #            (verify() 와 verify_install_exe.py 가 ShortsMaker.pyw 가 쓰는 모듈이 전부 들어갔는지 검사합니다)
 APP_FILES = [
     "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "landscape_maker.py",
+    "edit_tools.py", "nle_export.py", "article_segments.py", "watcher.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
     "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",
     "license_config.json", "설정.ini", "사용법.txt", "맥_사용법.txt",
