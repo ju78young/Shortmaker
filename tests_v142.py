@@ -114,7 +114,7 @@ class Var:
 # ================================================================ 1) 버전 · 문서
 def test_version():
     section("1) 버전 v1.4.2 · 문서")
-    check("APP_VERSION = 1.4.2", sm.APP_VERSION == "1.4.2", sm.APP_VERSION)
+    check("APP_VERSION = 1.4.2 이상", tuple(int(x) for x in sm.APP_VERSION.split(".")) >= (1, 4, 2), sm.APP_VERSION)
     check("updater.CURRENT 와 같음", prev.updater.CURRENT == sm.APP_VERSION,
           f"{prev.updater.CURRENT}/{sm.APP_VERSION}")
     check("README 에 v1.4.2", "v1.4.2" in text_of("README.md"))
@@ -122,7 +122,7 @@ def test_version():
     check("버전 이력에 v1.4.2", "v1.4.2" in text_of("docs/version-history.md"))
     check("설치 목록에 article_match.py", "article_match.py" in bi.APP_FILES)
     check("article_match.py 파일이 있음", (HERE / "article_match.py").is_file())
-    check("빌드 버전 1.4.2", bi.VERSION == "1.4.2", bi.VERSION)
+    check("빌드 버전 1.4.2 이상", tuple(int(x) for x in bi.VERSION.split(".")) >= (1, 4, 2), bi.VERSION)
 
 
 # ================================================================ 2) 쇼츠 구간 입력

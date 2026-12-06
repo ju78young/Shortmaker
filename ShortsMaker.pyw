@@ -794,8 +794,15 @@ class App:
         self.l_mode_hint.pack(side="right", padx=(0, 4))
 
     def open_help(self):
-        """[? 도움말] — 화면에 긴 설명을 늘어놓는 대신 사용법 파일을 연다"""
+        """[? 도움말] — 화면에 긴 설명을 늘어놓는 대신 사용법 파일을 연다
+
+        맥에서는 '맥_사용법.txt' 를 먼저 엽니다 — 첫 설치·업데이트 때 나오는
+        "손상되었기 때문에 열 수 없습니다" 를 푸는 명령이 그 안에 있습니다 (v1.4.3).
+        """
         try:
+            if sys.platform == "darwin" and sm.res_path("맥_사용법.txt").exists():
+                self.open_path(sm.res_path("맥_사용법.txt"))
+                return
             self.open_path(sm.res_path("사용법.txt"))
         except Exception as e:
             messagebox.showinfo("도움말", f"사용법 파일을 열지 못했습니다:\n{e}")
@@ -1475,11 +1482,13 @@ class App:
                 self.open_link(rel.get("page") or updater.PAGE_LATEST)
             return
         size = updater.human_size(asset.get("size"))
-        if not messagebox.askyesno(
-                "업데이트",
-                f"새 버전 v{rel.get('version')} 이 있습니다 (지금 v{cur}).\n\n"
-                f"{asset['name']} ({size}) 을 내려받아 설치할까요?\n"
-                "내려받는 동안 이 창에서 진행률이 보입니다.", parent=self.root):
+        mac_update = updater.update_kind() == "mac_update"
+        ask = (f"새 버전 v{rel.get('version')} 이 있습니다 (지금 v{cur}).\n\n"
+               f"{asset['name']} ({size}) 을 내려받을까요?\n"
+               + ("내려받으면 이 앱을 새 판으로 바꿔 넣고 저절로 다시 켭니다.\n"
+                  "(이 창은 잠시 닫힙니다 — 다시 열면 새 버전입니다)" if mac_update else
+                  "내려받는 동안 이 창에서 진행률이 보입니다."))
+        if not messagebox.askyesno("업데이트", ask, parent=self.root):
             return
         self.download_update(rel, asset)
 
@@ -1552,6 +1561,23 @@ class App:
                                 parent=self.root)
             try:
                 self.root.after(1200, self.root.destroy)   # 파일 잠금을 피하려고 지금 창을 답는다
+            except Exception:
+                pass
+        elif kind == "mac_update":
+            # v1.4.3 — 받은 .dmg 로 앱을 바꿔 넣고 서명까지 고친 뒤 저절로 다시 켭니다
+            log = updater.mac_update_log_path()
+            target = updater.mac_target_app(updater.app_bundle_path())
+            self.log(f"  · 새 앱을 '{target}' 에 넣고 서명을 고친 뒤 다시 켭니다.")
+            self.log(f"  · 기록: {log}")
+            messagebox.showinfo(
+                "업데이트",
+                "새 버전을 설치합니다.\n\n"
+                "이 창은 잠시 닫힙니다. 새 앱으로 바꿔 넣고 서명을 고친 뒤\n"
+                "저절로 다시 열립니다 (10~30초).\n\n"
+                f"바뀌지 않으면 '응용 프로그램' 에서 Shortmaker 를 직접 열어 주세요.\n기록: {log}",
+                parent=self.root)
+            try:
+                self.root.after(800, self.root.destroy)   # 앱이 끝나야 새 앱으로 바꿀 수 있습니다
             except Exception:
                 pass
         else:

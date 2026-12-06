@@ -240,9 +240,10 @@ def test_window():
         vals = list(cb.cget("values")) if cb is not None else []
         check("모델 목록에 tiny·base·small·large-v3",
               all(v in vals for v in ("tiny", "base", "small", "large-v3-turbo")), str(vals))
+        _note = app.l_model_note.cget("text") if getattr(app, "l_model_note", None) else ""
         check("지금 모델 안내 줄", _visible(getattr(app, "l_model_note", None)) and
-              "지금" in app.l_model_note.cget("text"), app.l_model_note.cget("text")
-              if getattr(app, "l_model_note", None) else "")
+              # 모델을 받는 중에는 같은 줄에 진행 글자가 보입니다(검사 환경엔 미리 받아 둔 모델이 없음)
+              ("지금" in _note or "모델 내려받는 중" in _note), _note)
 
         # ---- v1.4.0 기능이 첫 화면에 (스크롤은 첫 위치)
         check("무음 자동 컷 체크가 보임", _visible(getattr(app, "chk_silence", None)))
