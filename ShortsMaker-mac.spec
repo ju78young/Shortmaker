@@ -31,9 +31,13 @@ PROJECT = Path(SPECPATH).resolve()
 binaries, datas, hiddenimports = [], [], []
 
 # 프로그램 안에서 늦게(필요할 때) 불러오는 라이브러리들 — 정적 분석이 놓칠 수 있어 직접 모읍니다
-for pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers", "huggingface_hub",
-            "onnxruntime", "numpy", "yt_dlp", "googleapiclient", "google_auth_oauthlib",
-            "google_auth_httplib2", "httplib2"):
+# v1.4.4 — mlx_whisper · mlx 를 반드시 넣습니다. 빠지면 맥에서 `import mlx_whisper` 가 실패해
+#   M4 에서도 CPU(faster-whisper)로 돌아 13분 영상 분석이 몇 분씩 걸렸습니다.
+#   mlx_whisper 는 timing(scipy·numba)·tokenizer(tiktoken)를 import 하므로 함께 넣습니다.
+#   (mlx 는 Metal 커널(.metallib)·dylib 까지 collect_all 이 함께 넣습니다)
+for pkg in ("mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokenizers",
+            "huggingface_hub", "onnxruntime", "numpy", "yt_dlp", "googleapiclient",
+            "google_auth_oauthlib", "google_auth_httplib2", "httplib2"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
@@ -45,9 +49,13 @@ for pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers", "huggingface_hu
 hiddenimports += [
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",
+    "mlx_whisper", "mlx.core", "scipy", "scipy.signal", "numba", "llvmlite",
+    "tiktoken",
     "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",
     "tkinter.messagebox", "tkinter.colorchooser", "tkinter.simpledialog",
 ]
+# mlx_whisper.torch_whisper 는 쓰지 않는 모듈(torch 를 끌어들임) — 묶지 않습니다
+hiddenimports = [h for h in hiddenimports if "torch_whisper" not in h]
 
 # ---------------------------------------------------------------- 읽기 전용 자원
 # 꾸러미 안에 그대로 들어가고, 첫 실행 때 sm.seed_data_dir() 이 BASE 로 복사합니다.
@@ -81,7 +89,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "IPython", "matplotlib", "scipy", "pandas", "torch", "diffusers"],
+    excludes=["pytest", "IPython", "matplotlib", "pandas", "torch", "diffusers"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

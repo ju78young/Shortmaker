@@ -733,15 +733,15 @@ def detect_boundaries(ffmpeg, video, start, end, pad=8.0, total=None):
 
 
 def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
-    """기사 원고로 구간을 찾습니다 (v1.4.2 — 고속 인식 + 순차 매칭 + 경계 스냅)
+    """기사 원고로 구간을 찾습니다 (v1.4.4 — 실제 엔진 표시 · 캐시 · 진행률/남은 시간 · 단계별 소요)
 
     articles : [(번호, 글)] — 번호는 구간 번호
-    돌려주는 값: [{'no','start','end','score','제목','찾음','첫문장찾음','끝문장찾음','스냅'}]
+    돌려주는 값: [{'no','start','end','score','제목','찾음','첫문장찾음','끝문장찾음','스냅','후보'}]
 
-    1) 영상 소리를 16kHz 모노 WAV 로 **한 번만** 뽑아 10분씩 나눠 받아씁니다
-       (예전에는 조각마다 원본을 다시 디코딩했습니다). beam 1 · VAD 로 빠르게.
+    1) 영상 소리를 16kHz 모노 WAV 로 **한 번만** 뽑아 10분씩 나눠 받아씁니다.
     2) 기사는 구간 번호 순서대로만 찾습니다 — 앞 구간이 끝난 뒤에서 다음 구간을 찾습니다.
     3) 찾은 시작·끝 둘레의 **화면 전환·무음 경계**로 시각을 맞춥니다(±4초).
+    4) 같은 영상·같은 설정이면 지난 받아쓰기(`자막기록/분석_*.json`)를 그대로 써서 즉시 끝냅니다.
     """
     from article_segments import match_articles, prompt_for, tidy_found
     import article_match as am
@@ -751,46 +751,80 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
     if not articles:
         raise ValueError("기사가 없습니다 — 먼저 기사 원고를 넣어 주세요.")
     if not sm.whisper_available():
-        raise RuntimeError("음성 인식(faster-whisper)이 없어 기사 구간을 찾을 수 없습니다. "
-                           "'실행.bat' 또는 [구성요소 설치]로 먼저 받아 주세요.")
+        raise RuntimeError("음성 인식 라이브러리가 없어 기사 구간을 찾을 수 없습니다. "
+                           "[구성요소 설치]로 먼저 받아 주세요."
+                           + (f" (맥: {sm.mlx_import_hint()})" if sm.IS_MAC else ""))
+    t_all = time.time()
+    times = {"소리 추출": 0.0, "받아쓰기": 0.0, "기사 대조": 0.0, "경계 맞춤": 0.0}
     total = _video_seconds(ffmpeg, video) or None
     sub = {"모델": S.get("모델") or "", "언어": S.get("언어") or "ko",
            "부호제거": True, "최대글자": 24, "가속": S.get("가속") or "자동",
            "초기프롬프트": prompt_for(articles)}
+    engine = sm.whisper_engine(dict(sub))
     if progress:
-        progress("음성 인식 준비 — 소리를 한 번만 뽑습니다"
-                 + (f" ({fmt_clock(total)})" if total else ""))
-    with tempfile.TemporaryDirectory(prefix="art_") as td:
-        tmp = Path(td)
-        whole = tmp / "whole.wav"
-        got_wav = sm.extract_audio(ffmpeg, video, whole)
-        if not got_wav and progress:
-            progress("소리를 뽑지 못해 원본에서 바로 받아씁니다")
-        words = []
-        step = 600.0                      # 긴 영상은 10분씩 나눠 받아씁니다(메모리)
-        pos = 0.0
-        if total:
-            while pos < total and not (should_stop and should_stop()):
-                dur = min(step, total - pos)
-                if progress:
-                    progress(f"음성 인식 {int(pos / total * 100)}% "
-                             f"({fmt_clock(pos)} / {fmt_clock(total)})")
-                part = sm.transcribe(ffmpeg, video, pos, dur, tmp, dict(sub),
-                                     wav=whole if got_wav else None, fast=True)
-                words += [(a + pos, b + pos, t) for a, b, t in part]
-                pos += dur
-        else:
-            words = sm.transcribe(ffmpeg, video, 0, 0, tmp, dict(sub),
-                                  wav=whole if got_wav else None, fast=True) or []
+        progress(f"음성 인식 엔진: {engine['label']} · {engine['model']} · {engine['beam_text']}"
+                 + (f" — {engine['reason']}" if engine.get("reason") else ""))
+
+    words = []
+    cache_path = analysis_cache_file(video, dict(sub))
+    cached = load_analysis_cache(cache_path) if cache_path else None
+    if cached:
+        words = cached
+        if progress:
+            progress(f"이전 분석 결과를 재사용합니다(캐시) — 받아쓰기를 건너뜁니다 "
+                     f"(낱말 {len(words)}개, {fmt_clock(total) if total else '길이 미상'} 영상)")
+    else:
+        if progress:
+            progress("소리 추출 — 영상 전체에서 한 번만 뽑습니다"
+                     + (f" ({fmt_clock(total)})" if total else ""))
+        t0 = time.time()
+        with tempfile.TemporaryDirectory(prefix="art_") as td:
+            tmp = Path(td)
+            whole = tmp / "whole.wav"
+            got_wav = sm.extract_audio(ffmpeg, video, whole)
+            times["소리 추출"] = time.time() - t0
+            if not got_wav and progress:
+                progress("소리를 뽑지 못했습니다 — 원본에서 바로 받아씁니다(무음·오디오 없음일 수 있음)")
+            step = 600.0                  # 긴 영상은 10분씩 나눠 받아씁니다(메모리)
+            pos = 0.0
+            t_tr = time.time()
+            if total:
+                while pos < total and not (should_stop and should_stop()):
+                    dur = min(step, total - pos)
+                    if progress:
+                        pct = int(pos / total * 100)
+                        elapsed = time.time() - t_tr
+                        eta = (elapsed / pos * (total - pos)) if pos > 0 and elapsed > 0 else 0.0
+                        progress(f"음성 인식 {pct}% ({fmt_clock(pos)} / {fmt_clock(total)})"
+                                 + (f" · 남은 약 {fmt_length(min(eta, 36000))}" if pos > 0 else ""))
+                    part = sm.transcribe(ffmpeg, video, pos, dur, tmp, dict(sub),
+                                         wav=whole if got_wav else None, fast=True)
+                    words += [(a + pos, b + pos, t) for a, b, t in part]
+                    pos += dur
+            else:
+                words = sm.transcribe(ffmpeg, video, 0, 0, tmp, dict(sub),
+                                      wav=whole if got_wav else None, fast=True) or []
+            times["받아쓰기"] = time.time() - t_tr
+        if words and cache_path:
+            save_analysis_cache(cache_path, video, dict(sub), words, engine)
+            if progress:
+                progress(f"받아쓴 내용을 저장했습니다 — 같은 영상을 다시 분석하면 바로 끝납니다 "
+                         f"({Path(cache_path).name})")
     if should_stop and should_stop():
         return []
     if not words:
-        raise RuntimeError("영상에서 말을 알아듣지 못했습니다 — 소리가 있는 영상인지 확인해 주세요.")
+        why = ("소리가 없는 영상입니다" if not _has_audio(ffmpeg, video)
+               else "음성 인식 결과가 비어 있습니다 — 말소리가 작거나 잡음이 많을 수 있습니다")
+        raise RuntimeError(f"{why} ({engine['label']} · {engine['model']}). "
+                           "말소리가 있는 영상인지 확인하고, [⬇ 모델 받기]로 모델이 받아져 있는지 보세요.")
     if progress:
         progress(f"기사 {len(articles)}개와 음성을 대조하는 중… (낱말 {len(words)}개)")
+    t0 = time.time()
     found = match_articles(articles, words, total=total)
+    times["기사 대조"] = time.time() - t0
     ok = [f for f in found if f.get("찾음")]
     # 3) 화면 전환·무음 경계에 시작·끝 맞추기
+    t0 = time.time()
     if ok and not (should_stop and should_stop()):
         for f in ok:
             cuts, sils = detect_boundaries(ffmpeg, video, f["start"], f["end"], pad=8.0,
@@ -806,10 +840,90 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
                 f["start"], f["end"] = ns, ne
                 f["스냅"] = int(f.get("스냅", 0)) + moved
         found = tidy_found(found, total=total)
+    times["경계 맞춤"] = time.time() - t0
     if progress:
         ok = [f for f in found if f.get("찾음")]
-        progress(f"기사 {len(articles)}개 중 {len(ok)}개 구간을 찾았습니다")
+        took = " · ".join(f"{k} {v:.0f}초" for k, v in times.items() if v > 0.05)
+        progress(f"기사 {len(articles)}개 중 {len(ok)}개 구간을 찾았습니다"
+                 + (f" — {engine['label']}" if engine["engine"] != "cpu" else ""))
+        progress(f"단계별 소요: {took or '—'} · 합계 {time.time() - t_all:.0f}초")
     return found
+
+
+def analysis_cache_file(video, S):
+    """같은 영상·같은 설정의 받아쓰기 결과 파일 경로 (v1.4.4)"""
+    try:
+        p = Path(video).resolve()
+        st = p.stat()
+        key = (f"{p}|{st.st_size}|{int(st.st_mtime)}|{S.get('모델') or ''}|"
+               f"{S.get('가속') or '자동'}")
+    except Exception:
+        return None
+    import hashlib
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    try:
+        sm.자막기록.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return None
+    return sm.자막기록 / f"분석_{digest}.json"
+
+
+def load_analysis_cache(path):
+    """저장해 둔 받아쓰기 → [(시작, 끝, 글자)] (없거나 깨졌으면 None)"""
+    if not path:
+        return None
+    try:
+        import json
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        rows = data.get("words") or []
+        words = [(float(a), float(b), str(t)) for a, b, t in rows]
+        return words or None
+    except Exception:
+        return None
+
+
+def save_analysis_cache(path, video, S, words, engine=None):
+    """받아쓰기 결과 저장 — 다음번 같은 영상 분석을 즉시 끝내기 위해 (v1.4.4)"""
+    if not path or not words:
+        return False
+    try:
+        import json
+        engine = engine or {}
+        Path(path).write_text(json.dumps(
+            {"video": str(video), "model": S.get("모델") or "",
+             "engine": engine.get("engine") or "cpu", "engine_label": engine.get("label") or "",
+             "saved": time.time(), "words": [[round(float(a), 3), round(float(b), 3), str(t)]
+                                              for a, b, t in words]},
+            ensure_ascii=False), encoding="utf-8")
+        _prune_analysis_cache()
+        return True
+    except Exception:
+        return False
+
+
+def _prune_analysis_cache(keep=20):
+    """분석 캐시는 최근 20개만 남깁니다 (디스크가 계속 늘지 않게)"""
+    try:
+        files = sorted(sm.자막기록.glob("분석_*.json"), key=lambda p: p.stat().st_mtime,
+                       reverse=True)
+        for old in files[keep:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _has_audio(ffmpeg, video):
+    """이 영상에 소리 줄기가 있는지 (ffmpeg -i 안내줄로 확인)"""
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(video)],
+                           capture_output=True, text=True, creationflags=sm.NOWIN, timeout=60)
+        text = (r.stdout or "") + (r.stderr or "")
+        return "Audio:" in text
+    except Exception:
+        return True                  # 확인하지 못하면 '소리 있음'으로 보고 원인을 좁힌다
 
 
 def article_segments_titles(articles, limit=3):

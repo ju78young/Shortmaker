@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.4.3"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "1.4.4"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
@@ -1011,28 +1011,58 @@ def whisper_settings(S=None):
     """이 PC 에 맞춘 음성 인식 값 → (모델, beam_size)
 
     · 설정.ini [자막] 모델 이 비었거나 '자동'이면 → GPU PC = large-v3-turbo · beam 5,
-      GPU 가 없는 PC = small · beam 2
+      GPU 가 없는 PC = large-v3-turbo · beam 2
     · 사용자가 화면에서 직접 고른 모델은 **그대로** 씁니다 (v1.4.2)
-      v1.4.1 까지는 예전 기본값(large-v3-turbo)을 GPU 없는 PC 에서 몰래 small 로 바꿨습니다.
-      그래서 큰 모델을 골라도 '지금: small' 로 보여 '선택이 안 된다'는 오해를 샀습니다.
-      이제는 고른 값을 지키고, 느리다는 것만 안내합니다.
+    · 맥은 "GPU"=Apple Silicon 이라도 faster-whisper 는 CPU 로 돕니다. MLX 가 없으면
+      beam 5 로 CPU 를 돌려 크게 느려지므로 CPU 값(beam 2)을 씁니다 (v1.4.4).
     """
     S = S or {}
     gpu = has_fast_gpu()
+    if IS_MAC:                      # 맥에서 실제로 GPU 를 쓰는 길은 MLX 뿐
+        gpu = mlx_available() and _mode(S.get("가속")) != "cpu"
     raw = str(S.get("모델") or "").strip()
     auto = raw.lower() in AUTO_WORDS
     if auto:
         if gpu:
             return WHISPER_GPU_MODEL, WHISPER_GPU_BEAM
         return WHISPER_CPU_MODEL, WHISPER_CPU_BEAM_LOW
+    if IS_MAC and not gpu:
+        return raw, WHISPER_CPU_BEAM_LOW
     return raw, WHISPER_GPU_BEAM
+
+
+def whisper_engine(S=None):
+    """지금 실제로 도는 음성 인식 엔진 — 화면 '지금:' 줄과 기록이 같이 씁니다 (v1.4.4)
+
+    예전에는 has_fast_gpu()(맥=Apple Silicon 이면 참)만 보고 'GPU'라고 적어,
+    실제로는 CPU(faster-whisper)로 도는 맥에서도 GPU 라고 보여 주었습니다.
+    """
+    S = S or {}
+    model, beam = whisper_settings(S)
+    accel = _mode(S.get("가속"))
+    if accel == "cpu":
+        return {"engine": "cpu", "label": "CPU", "model": model, "beam": beam,
+                "beam_text": f"beam {beam}", "reason": "가속을 CPU 로 직접 골랐습니다"}
+    if IS_MAC:
+        if mlx_available():
+            return {"engine": "mlx", "label": "Apple GPU (MLX)", "model": model, "beam": 0,
+                    "beam_text": "beam 기본(탐욕)", "reason": ""}
+        why = mlx_import_hint()
+        return {"engine": "cpu", "label": "CPU", "model": model, "beam": beam,
+                "beam_text": f"beam {beam}", "reason": why,
+                "hint": "맥용 최신 설치 파일에는 mlx-whisper 가 함께 들어 있습니다"}
+    if cuda_available():
+        return {"engine": "gpu", "label": "GPU (CUDA)", "model": model, "beam": beam,
+                "beam_text": f"beam {beam}", "reason": ""}
+    return {"engine": "cpu", "label": "CPU", "model": model, "beam": beam,
+            "beam_text": f"beam {beam}", "reason": "CUDA GPU 가 없습니다"}
 
 
 def whisper_note(S=None):
     """음성 인식 값이 '자동'으로 정해졌을 때 한 번만 남기는 안내 줄"""
-    model, beam = whisper_settings(S)
-    where = "GPU 가속" if has_fast_gpu() else "GPU 없는 PC(CPU)라 자동으로 가볍게"
-    return f"음성 인식: {model} · beam {beam} ({where})"
+    eng = whisper_engine(S)
+    return (f"음성 인식: {eng['model']} · {eng['beam_text']} ({eng['label']})"
+            + (f" — {eng['reason']}" if eng.get("reason") else ""))
 
 
 def whisper_available():
@@ -1134,20 +1164,140 @@ MLX_MODELS = {
 }
 _mlx_state = {}
 
+# 맥 Apple GPU(MLX) 모델은 faster-whisper 모델과 다른 저장소를 씁니다 (v1.4.4)
+MLX_MB = {"tiny": 75, "base": 145, "small": 480, "medium": 1500,
+          "large-v3-turbo": 1600, "large-v3": 3000}
+MLX_IMPORT_ERROR = [""]          # mlx-whisper 를 못 불러온 이유 (진행 기록·화면에 보임)
+
+
+def mlx_repo(name):
+    """모델 이름 → MLX Hugging Face 저장소"""
+    n = str(name or "").strip()
+    if "/" in n:
+        return n
+    return MLX_MODELS.get(n, MLX_MODELS["large-v3-turbo"])
+
+
+def _hf_repo_dir(repo):
+    """Hugging Face 캐시 안의 models--저장소 폴더"""
+    try:
+        from huggingface_hub import constants
+        cache = Path(constants.HF_HUB_CACHE)
+    except Exception:
+        cache = hf_cache_dir()
+    return Path(cache) / ("models--" + str(repo).replace("/", "--"))
+
+
+def mlx_model_cached(name):
+    """Apple GPU(MLX) 모델을 지금 바로 쓸 수 있는지"""
+    if sys.platform != "darwin":
+        return False
+    repo = mlx_repo(name)
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download(repo_id=repo, local_files_only=True)
+        return True
+    except Exception:
+        pass
+    folder = _hf_repo_dir(repo)
+    snaps = folder / "snapshots"
+    if not snaps.is_dir():
+        return False
+    for d in snaps.iterdir():
+        if not d.is_dir() or not (d / "config.json").is_file():
+            continue
+        for p in d.rglob("*"):
+            try:
+                if p.is_file() and p.suffix in (".safetensors", ".npz", ".bin") \
+                        and p.stat().st_size > 100000:
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def mlx_model_downloaded_mb(name):
+    """Apple GPU 모델로 지금까지 받은 양(MB)"""
+    folder = _hf_repo_dir(mlx_repo(name))
+    if not folder.is_dir():
+        return 0
+    total = 0
+    for p in folder.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return int(total / 1048576)
+
+
+def download_mlx_model(name, on_progress=None, should_stop=None):
+    """Apple GPU(MLX) 모델 내려받기 — 진행 상황을 on_progress(mb) 로 알립니다."""
+    repo = mlx_repo(name)
+    if mlx_model_cached(name):
+        return repo
+    import threading
+    stop = threading.Event()
+
+    def watch():
+        last = -1
+        while not stop.is_set():
+            mb = mlx_model_downloaded_mb(name)
+            if mb != last:
+                last = mb
+                if on_progress:
+                    try:
+                        on_progress(mb)
+                    except Exception:
+                        pass
+            stop.wait(0.7)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download(repo_id=repo)
+    finally:
+        stop.set()
+        if on_progress:
+            try:
+                on_progress(mlx_model_downloaded_mb(name))
+            except Exception:
+                pass
+    if should_stop and should_stop():
+        raise RuntimeError("사용자가 취소했습니다")
+    if not mlx_model_cached(name):
+        raise RuntimeError("모델을 받았지만 폴더에서 찾지 못했습니다 — 인터넷 연결을 확인해 주세요.")
+    return repo
+
 
 def mlx_available():
-    """맥(Apple Silicon)에서 MLX 음성 인식을 쓸 수 있는지 (선택 설치 — 없으면 CPU)"""
+    """맥(Apple Silicon)에서 MLX 음성 인식을 쓸 수 있는지 (없으면 CPU)
+
+    v1.4.4 — 왜 못 쓰는지(설치 안 됨·라이브러리 오류)를 MLX_IMPORT_ERROR 에 남겨
+             화면·진행 기록에 솔직히 보여 줍니다.
+    """
     if sys.platform != "darwin":
         return False
     if "ok" not in _mlx_state:
-        ok = False
         try:
             import mlx_whisper  # noqa: F401
-            ok = True
-        except Exception:
-            ok = False
-        _mlx_state["ok"] = ok
+            _mlx_state["ok"] = True
+            MLX_IMPORT_ERROR[0] = ""
+        except Exception as e:
+            _mlx_state["ok"] = False
+            MLX_IMPORT_ERROR[0] = f"{type(e).__name__}: {e}"
     return _mlx_state["ok"]
+
+
+def mlx_import_hint():
+    """MLX 를 못 쓰는 이유를 사람이 읽는 한 줄로 (씀 수 있으면 빈 글자)"""
+    if mlx_available():
+        return ""
+    err = MLX_IMPORT_ERROR[0]
+    if not err:
+        return "mlx-whisper 가 설치되어 있지 않습니다"
+    return f"mlx-whisper 를 불러오지 못했습니다 ({err})"
 
 
 def mlx_model_name(name):
@@ -1161,21 +1311,43 @@ def mlx_model_name(name):
     return MLX_MODELS["large-v3-turbo"]
 
 
-def transcribe_mlx(wav, S, name=None):
-    """Apple GPU(MLX) 음성 인식 — 성공하면 단어 목록, 실패하면 None(→ faster-whisper 로 넘어감)"""
+def transcribe_mlx(audio, S, name=None, start=0.0, dur=None, beam=None):
+    """Apple GPU(MLX) 음성 인식 — 성공하면 단어 목록, 실패하면 None(→ faster-whisper 로 넘어감)
+
+    audio : WAV 경로 또는 이미 읽은 numpy 배열. start·dur 를 주면 그 구간만 씁니다.
+    v1.4.4 — 미리 뽑아 둔 whole.wav 가 있어도 MLX 로 돌도록 고침(예전에는 그 경우
+             늘 faster-whisper CPU 로 빠져 M4 에서 13분 영상이 5분씩 걸렸습니다).
+    """
     try:
         import mlx_whisper
-    except Exception:
+    except Exception as e:
+        MLX_IMPORT_ERROR[0] = f"{type(e).__name__}: {e}"
         return None
     name = mlx_model_name(name or S.get("모델") or whisper_settings(S)[0])
+    source = audio
+    if isinstance(audio, (str, Path)):
+        if start or dur:
+            source = read_wav_audio(audio, start, dur)
+            if source is None or getattr(source, "size", 0) == 0:
+                return None
+        else:
+            source = str(audio)
     try:
-        log(f"  음성 인식 중... (Apple GPU MLX · {name.rsplit('/', 1)[-1]})")
+        log(f"  음성 인식 중... (Apple GPU MLX · {name.rsplit('/', 1)[-1]}"
+            + (f" · beam {beam}" if beam else "") + ")")
         t0 = time.time()
         _prompt = str(S.get("초기프롬프트") or "").strip()[:800]
-        res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=name,
-                                     language=(S.get("언어") or None),
-                                     word_timestamps=True,
-                                     **(dict(initial_prompt=_prompt) if _prompt else {}))
+        opts = {"path_or_hf_repo": name, "language": (S.get("언어") or None),
+                "word_timestamps": True}
+        if _prompt:
+            opts["initial_prompt"] = _prompt
+        if beam:
+            opts["beam_size"] = int(beam)
+        try:
+            res = mlx_whisper.transcribe(source, **opts)
+        except TypeError:                 # 이 판의 mlx-whisper 가 beam_size 를 안 받으면 빼고
+            opts.pop("beam_size", None)
+            res = mlx_whisper.transcribe(source, **opts)
         words = []
         for seg in (res.get("segments") or []):
             ws = seg.get("words") or []
@@ -2363,19 +2535,75 @@ def download_model(name, on_progress=None, should_stop=None):
                 on_progress(model_downloaded_mb(name))
             except Exception:
                 pass
+    if should_stop and should_stop():
+        raise RuntimeError("사용자가 취소했습니다")
     if not model_cached(name):
         raise RuntimeError("모델을 받았지만 폴더에서 찾지 못했습니다 — 인터넷 연결을 확인해 주세요.")
     return model_dir(name)
 
 
+def describe_download_error(e):
+    """내려받기 실패 이유를 한국어 한 줄로 (v1.4.4)"""
+    text = str(e).strip() or repr(e)
+    low = text.lower()
+    if "취소" in text:
+        return text
+    if "401" in low or "403" in low or "unauthorized" in low or "forbidden" in low:
+        return "내려받기 권한이 없습니다(401/403) — 인터넷·방화벽을 확인하고 다시 시도해 주세요."
+    if "404" in low or "not found" in low or "repository not found" in low:
+        return "서버에 그 모델이 없습니다(404) — 모델 이름을 다시 골라 주세요."
+    if "timeout" in low or "timed out" in low:
+        return "인터넷이 느리거나 끊겼습니다(시간 초과) — 다시 누르면 받던 데서 이어받습니다."
+    if "no space" in low or "enospc" in low or "disk full" in low:
+        return "디스크 공간이 모자랍니다 — 공간을 비운 뒤 다시 시도해 주세요."
+    if "ssl" in low or "certificate" in low:
+        return "보안 인증서 문제로 내려받지 못했습니다 — PC 날짜·시간과 방화벽을 확인해 주세요."
+    if "connection" in low or "network" in low or "resolve" in low or "urlopen" in low:
+        return "인터넷에 연결하지 못했습니다 — 연결을 확인하고 다시 시도해 주세요."
+    return text[:200]
+
+
+def _model_size_mb(name, engine="cpu"):
+    table = MLX_MB if engine == "mlx" else MODEL_MB
+    return int(table.get(name) or MODEL_MB.get(name) or 0)
+
+
+def model_state(raw=None, S=None):
+    """지금 모델·엔진의 실제 상태 — 화면 '지금:' 줄·[⬇ 모델 받기]가 함께 씁니다 (v1.4.4)
+
+    engine 이 mlx 면 Apple GPU 모델(mlx-community/…)을, 그 밖이면 faster-whisper 모델을 봅니다.
+    """
+    S = dict(S or {})
+    if raw is not None:
+        S["모델"] = raw
+    eng = whisper_engine(S)
+    name = model_target(S.get("모델") or "")
+    if eng["engine"] == "mlx":
+        cached = mlx_model_cached(name)
+        mb = mlx_model_downloaded_mb(name)
+        repo = mlx_repo(name)
+    else:
+        cached = model_cached(name)
+        mb = model_downloaded_mb(name)
+        repo = _MODEL_REPO.get(name, "")
+    size_mb = _model_size_mb(name, eng["engine"])
+    size_text = f"약 {size_mb / 1000:.1f}GB" if size_mb >= 1000 else f"약 {size_mb}MB"
+    if cached:
+        label = f"✔ 설치됨 · {mb}MB" if mb else "✔ 설치됨"
+    else:
+        label = f"⬇ 받아야 함 · {size_text}"
+    return {"engine": eng["engine"], "engine_label": eng["label"], "model": name,
+            "repo": repo, "installed": bool(cached), "mb": int(mb), "size_mb": size_mb,
+            "size_text": size_text, "label": label, "beam_text": eng["beam_text"],
+            "reason": eng.get("reason", ""), "hint": eng.get("hint", "")}
+
+
 def model_status_text(raw):
     """화면에 보여 줄 한 줄 — '받음 · 480MB' / '아직 없음 · 약 0.5GB (⬇ 모델 받기)'"""
-    name = model_target(raw)
-    if model_cached(name):
-        mb = model_downloaded_mb(name)
-        return f"받음 · {mb}MB" if mb else "받음"
-    size = MODEL_MB.get(name)
-    return f"아직 없음 · 약 {size / 1000:.1f}GB" if size else "아직 없음"
+    st = model_state(raw)
+    if st["installed"]:
+        return f"받음 · {st['mb']}MB" if st["mb"] else "받음"
+    return f"아직 없음 · {st['size_text']}"
 
 
 # ---------------------------------------------------------------- 오디오 한 번만 뽑기 (v1.4.2)
@@ -2432,21 +2660,46 @@ def transcribe(ffmpeg, video, start, dur, tmp, S, wav=None, fast=False):
         have_fw = True
     except ImportError:
         have_fw = False
-    use_mlx = (sys.platform == "darwin" and _mode(S.get("가속")) != "cpu" and mlx_available())
+    use_mlx = (IS_MAC and _mode(S.get("가속")) != "cpu" and mlx_available()
+               and whisper_engine(S)["engine"] == "mlx")
     if not have_fw and not use_mlx:
         log("  ※ 음성 인식 라이브러리가 없어 자막 없이 만듭니다. '실행.bat'을 실행하면 자동으로 설치됩니다.")
         return []
     audio = None
     wav_path = Path(wav) if wav else None
-    if wav_path is not None and wav_path.is_file():
+    wav_ok = bool(wav_path is not None and wav_path.is_file())
+    if wav_ok:
         try:
             audio = read_wav_audio(wav_path, start, dur or None)
         except Exception as e:
             log(f"  ※ 미리 뽑아 둔 오디오를 읽지 못해 다시 뽑습니다: {e}")
             audio = None
-        if use_mlx and audio is None:
-            pass
-    if audio is None and not (use_mlx and not have_fw):
+    # v1.4.4 — 미리 뽑아 둔 whole.wav 가 있어도 Apple GPU(MLX)로 먼저 돕니다
+    if use_mlx:
+        if audio is None or getattr(audio, "size", 0) == 0:
+            wav_out = tmp / f"audio_mlx_{int(float(start or 0))}_{int(float(dur or 0))}.wav"
+            r = subprocess.run(
+                [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                 "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+                 "-vn", "-ac", "1", "-ar", "16000", str(wav_out)],
+                capture_output=True, creationflags=NOWIN,
+            )
+            if r.returncode == 0 and wav_out.exists():
+                audio = read_wav_audio(wav_out, 0.0, None)
+        if audio is not None and getattr(audio, "size", 0) > 0:
+            # 모델이 없으면 mlx 가 조용히 큰 파일을 받아 버리므로, 받아져 있을 때만 MLX 로
+            # (받기는 화면의 [⬇ 모델 받기]가 진행률을 보이며 합니다 — v1.4.4)
+            mlx_name = whisper_settings(S)[0]
+            if not mlx_model_cached(mlx_name):
+                log(f"  ※ Apple GPU 모델({mlx_repo(mlx_name).rsplit('/', 1)[-1]})이 아직 없어 "
+                    "CPU 로 인식합니다 — [⬇ 모델 받기]로 받으면 훨씬 빨라집니다.")
+            else:
+                words = transcribe_mlx(audio, S, mlx_name)
+                if words is not None:
+                    return words
+        if not have_fw:
+            return []
+    if audio is None:
         wav_out = tmp / f"audio_{int(float(start or 0))}_{int(float(dur or 0))}.wav"
         r = subprocess.run(
             [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
@@ -2457,20 +2710,19 @@ def transcribe(ffmpeg, video, start, dur, tmp, S, wav=None, fast=False):
         if r.returncode != 0 or not wav_out.exists():
             log("  소리가 없는 영상이라 자막을 건너뜁니다.")
             return []
-        if use_mlx:
-            words = transcribe_mlx(wav_out, S, whisper_settings(S)[0])
-            if words is not None:
-                return words
         audio = read_wav_audio(wav_out, 0.0, None)
-    if use_mlx and audio is None:
-        return []
     if not have_fw:
         return []
     if audio is None or audio.size == 0:
         return []
+    model_name, beam = whisper_settings(S)
+    if IS_MAC and not model_cached(model_name):
+        # 맥에서 MLX 를 못 써 CPU 로 넘어왔는데 CPU 모델도 없으면, 말없이 1.6GB 를 받지 않습니다
+        log(f"  ※ CPU 모델({model_name})도 아직 없어 자막을 건너뜁니다 "
+            "— [⬇ 모델 받기]로 받아 주세요.")
+        return []
     import numpy as np  # noqa: F401
     try:
-        model_name, beam = whisper_settings(S)
         if not _whisper_note["done"]:
             _whisper_note["done"] = True
             log("  " + whisper_note(S))

@@ -4,6 +4,7 @@
 
 | 버전 | 날짜 | 한 줄 요약 | 검사 |
 | --- | --- | --- | --- |
+| v1.4.4 | 2026-12-07 | 맥 버튼 글씨(FlatButton 4.5:1) · mlx-whisper·mlx 번들로 M4 Apple GPU 인식(실제 엔진·이유 표시) · 모델 받기 %·속도·남은 시간·취소 · 기사 분석 캐시·진행률·단계별 소요·후보 3개 · 3단 진행 기록을 2단으로 | tests_v144 · 1090항목 |
 | v1.4.3 | 2026-12-06 | 맥 인앱 자동 업데이트 — `.dmg.sha256` 대조 · ditto 교체 · xattr -cr · codesign · 다시 켜기, 첫 설치 안내(맥_사용법·도움말) | tests_v143 · 922항목 |
 | v1.4.2 | 2026-12-06 | 구간 입력 통일(시작·끝·길이+▶·숫자만 입력) · 기사 붙여넣기 창 · 기사 매칭 엔진(순차·키워드·화면전환 스냅) · 고속 인식(소리 한 번·VAD·beam1) · 3열 미리보기 조작부 · 진행 기록 확대 · 모델 받기 진행률 · 기본 모델 large-v3-turbo · 가로 탭 XML | tests_v142 · 829항목 |
 | v1.4.1 | 2026-12-06 | 화면 전면 정리 — 미리보기↕진행기록 분할 · 음성 모델 복구 · AUTO 상태 바(빨강/회색) · 파일 선택 최상단 · 기본 4구간+추가 · 로고 1열 · 제목/썸네일 칸 확대 · 📺 유튜브 연결 탭 · 업데이트 manifest 검증 | tests_v141 (v1.4.0 542항목 포함) |
@@ -19,6 +20,39 @@
 | v1.1.0 | 2026-12-02 | 탭 3개(쇼츠·16:9·썸네일) · 가로 영상 편집 · 썸네일 14종 · 장면 자동 추출 | — |
 | v1.0.4 | 2026-12-02 | 사진 배경(cover) · 미리보기와 결과 픽셀 일치 | — |
 | v1.0.3 | 2026-12-02 | 유튜브 링크로 받기 · 화면 2단/3단 · 마우스 휠 오작동 수정 | — |
+
+## v1.4.4 — 2026-12-07
+
+### 맥에서 버튼 글씨가 보입니다
+- macOS Aqua Tk 는 `tk.Button` 의 `bg`/`fg` 를 무시합니다. 어두운 남색 패널 위 버튼이 밝은 회색 바탕 +
+  흰 글씨가 되어 글자가 사라졌습니다.
+- `ui_widgets.FlatButton`(Label 로 그리는 단추)과 `make_button()` 을 추가해 맥에서만 바꿔 씁니다.
+  클릭·hover·눌림·비활성·키보드(Tab/Space/Return) 를 지원하고, 비활성 글씨도 대비 4.5:1 이상입니다.
+- 적용: 쇼츠/가로 시간 탐색줄 · 찾은 구간 끝 보기 · AUTO(모드 탭) · 미리보기 `1초 넘김` ·
+  기사 단추 · 카드 머리 파란 단추 · 색 견본. 윈도우는 `tk.Button` 그대로입니다.
+
+### M4 맥 Apple GPU(MLX) 인식
+- 원인: `requirements.txt` 에서 `mlx-whisper` 가 주석이었고 `ShortsMaker-mac.spec` 의 collect_all 에도
+  `mlx_whisper`·`mlx` 가 없어 `.app` 에 들어가지 않았습니다. 그래서 `import mlx_whisper` 가 늘 실패하고
+  CPU(faster-whisper)로 폴백됐습니다.
+- 수정: `requirements.txt` 에 `mlx-whisper; sys_platform == "darwin" and platform_machine == "arm64"`,
+  spec 의 collect_all·hiddenimports 에 `mlx_whisper`·`mlx` 추가(워크플로는 그대로).
+- `transcribe()` 가 미리 뽑아 둔 `whole.wav` 가 있어도 MLX 를 먼저 시도합니다(예전에는 이 경우 늘 CPU).
+- `whisper_engine()` 이 실제 엔진(MLX/CUDA/CPU)·모델·beam 을 돌려주고, `whisper_settings()` 는 맥에서
+  MLX 가 없으면 beam 5 대신 CPU 값(2)을 씁니다. `mlx_available()` 은 실패 이유를 남겨 화면·기록에 보입니다.
+
+### 음성 인식 모델 받기
+- `model_state()` — 엔진에 맞는 모델(Apple GPU 용 mlx-community / CPU 용 ctranslate2)의 설치 여부·크기.
+- `download_mlx_model()` 추가. 진행률(%)·속도·남은 시간·[취소](`should_stop`), 실패 이유 한국어(`describe_download_error`).
+
+### 기사로 구간 찾기
+- 같은 영상·같은 설정이면 `자막기록/분석_*.json` 캐시로 받아쓰기를 건너뜁니다(최근 20개 유지).
+- 진행률(%)·남은 시간, 단계별 소요(소리 추출·받아쓰기·기사 대조·경계 맞춤)를 진행 기록에 남깁니다.
+- 실패 원인(소리 없음 / 인식 결과 없음 / 일치율 낮음)을 구분해 알리고,
+  `article_match.top_candidates()` 로 후보 상위 3개를 보여 주는 `CandidateDialog` 에서 고르거나 직접 입력합니다.
+
+### 3단 보기
+- 3단에서 진행 기록을 2단(구간·제작 목록 아래)으로 옮겨 2단·3단 높이를 맞췄습니다. 2단 경계선 비율 저장.
 
 ## v1.4.3 — 2026-12-06
 

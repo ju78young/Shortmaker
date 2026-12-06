@@ -206,6 +206,51 @@ def estimate_duration(text, chars_per_sec=5.2, minimum=20.0, maximum=240.0):
     return max(minimum, min(maximum, n / chars_per_sec + 4.0))
 
 
+def top_candidates(bag, words, after=0.0, span_words=None, limit=3, min_score=0.08):
+    """기사 낱말과 가장 잘 겹치는 창 상위 N개 — 못 찾았을 때 사용자가 고를 후보 (v1.4.4)
+
+    돌려주는 값: [{'start','end','score'}, ...] (점수 높은 순, 서로 너무 가까운 것은 하나만)
+    """
+    if not bag or not words:
+        return []
+    toks, owner = transcript_tokens(words)
+    if len(toks) < 3:
+        return []
+    start_tok = 0
+    for j, w_i in enumerate(owner):
+        if float(words[w_i][1]) >= float(after or 0.0):
+            start_tok = j
+            break
+    if span_words is None:
+        span_words = max(8, min(48, int(len(bag) * 1.6) + 4))
+    span = max(6, min(int(span_words), max(6, len(toks) - start_tok)))
+    bag = _present(bag, set(toks))
+    if not bag:
+        return []
+    got = []
+    for i in range(start_tok, max(start_tok + 1, len(toks) - 1)):
+        hi = min(len(toks), i + span)
+        window = set(toks[i:hi])
+        if not window:
+            break
+        score, matched = _hit(bag, window)
+        if score < float(min_score) or len(matched) < 2:
+            continue
+        a = float(words[owner[i]][0])
+        b = float(words[owner[hi - 1]][1])
+        if b - a < 4.0:
+            continue
+        got.append({"start": round(a, 2), "end": round(b, 2), "score": round(score, 3)})
+    got.sort(key=lambda c: (-c["score"], c["start"]))
+    out = []
+    for c in got:
+        if all(abs(c["start"] - o["start"]) > 8.0 or abs(c["end"] - o["end"]) > 8.0 for o in out):
+            out.append(c)
+        if len(out) >= int(limit):
+            break
+    return out
+
+
 # ---------------------------------------------------------------- 경계 스냅
 SNAP_TOL = 4.0          # 찾은 시각에서 이만큼 안에 있는 경계로만 옮깁니다
 

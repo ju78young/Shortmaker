@@ -72,3 +72,6 @@ ffmpeg/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ---- 실행 중 생기는 표시 파일 ----
+프리셋/.기본프리셋만듦

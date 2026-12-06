@@ -12,6 +12,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import traceback
 from pathlib import Path
@@ -459,6 +460,15 @@ class App:
         except (TypeError, ValueError):
             s3 = [0.335, 0.665]
         self.split3 = [min(0.58, max(0.18, s3[0])), min(0.82, max(0.45, s3[-1]))]
+        # 3단 2열의 카드 : 진행 기록 높이 비율 (v1.4.4 — 진행 기록을 2단으로)
+        self._mid_ratio = 0.62
+        try:
+            self._mid_ratio = min(0.85, max(0.25, float(st.get("mid_ratio", 0.62) or 0.62)))
+        except (TypeError, ValueError):
+            self._mid_ratio = 0.62
+        self._mp_h = 0
+        self.mp = None
+        self.rp = None
         self._sash_placed = False
         self._sash_ok = False
         self._pv_size_job = None
@@ -635,6 +645,7 @@ class App:
         self.root.after(1800, self.ensure_default_model)               # v1.4.2 — 기본 모델 확인
         self.root.after(360, lambda: self.schedule_preview(force=True))
         self.root.after(200, self.refresh_gpu)
+        self.root.after(900, self.log_engine_note)        # v1.4.4 — 실제 인식 엔진을 기록에
         self.root.after(260, self.refresh_youtube)
         self.root.after(300, self.refresh_finished)
         self.root.after(400, self.check_setup)
@@ -781,9 +792,9 @@ class App:
                                 ("land", "🖥 가로 영상 편집 (16:9)", "자르기 · 로고"),
                                 ("thumb", "🖼 썸네일 제작", "1280x720"),
                                 ("yt", "📺 유튜브 연결", "계정 · 업로드 설정")):
-            b = tk.Button(inner, text=text, font=(FONT_NAME, 13, "bold"), bd=0,
-                          highlightthickness=0, padx=16, pady=8, cursor="hand2",
-                          command=lambda k=key: self.set_mode(k))
+            b = uw.make_button(inner, text=text, font=(FONT_NAME, 13, "bold"), bd=0,
+                               highlightthickness=0, padx=16, pady=8, cursor="hand2",
+                               takefocus=True, tk_module=tk, command=lambda k=key: self.set_mode(k))
             b.pack(side="left", padx=(0, 6))
             self.mode_buttons[key] = b
         tk.Label(inner, text=hint, bg="#dfe6f0", fg=MUTED, font=F_SMALL).pack(side="left",
@@ -885,6 +896,7 @@ class App:
         self.rp = None
         self.log_pane = None
         self._shorts_nav = None
+        self.mp = None
         self._bottombar()
         self._build_body()
         if log_text:
@@ -918,9 +930,9 @@ class App:
             pass
 
     # ------------------------------------------------------------ 본문 (2단 · 3단)
-    def _scroll_pane(self):
+    def _scroll_pane(self, parent=None):
         """세로 스크롤이 되는 칸 하나 — (담는 틀, 캔버스, 카드를 넣을 안쪽 틀)"""
-        holder = tk.Frame(self.pw, bg=BG)
+        holder = tk.Frame(parent if parent is not None else self.pw, bg=BG)
         canvas = tk.Canvas(holder, bg=BG, highlightthickness=0, bd=0)
         sb = tk.Scrollbar(holder, orient="vertical", command=canvas.yview, width=14,
                           bg="#c5cfdd", troughcolor=BG, activebackground="#9fb0c6",
@@ -1008,18 +1020,13 @@ class App:
             self._bind_wheel(self.left, self.lcanvas)
             self.lcanvas.bind("<Configure>", lambda e, c=self.lcanvas, w=self.left, wraps=self._wrap_left:
                               self._on_pane_configure(e, c, w, wraps))
-            # ---- 2단 — 구간·제작 목록
-            h2, self.mcanvas, self.mid = self._scroll_pane()
-            self.pw.add(h2, minsize=self.px(MID_MIN3), stretch="always", sticky="nsew")
-            self._wrap_cur = self._wrap_mid
-            self._card_jobs()
-            self._card_jobs_list(self.mid)
-            tk.Frame(self.mid, bg=BG, height=8).pack(fill="x")
-            self._bind_wheel(self.mid, self.mcanvas)
-            self.mcanvas.bind("<Configure>", lambda e, c=self.mcanvas, w=self.mid, wraps=self._wrap_mid:
-                              self._on_pane_configure(e, c, w, wraps))
-            # ---- 3단 — 미리보기 ↕ 진행 기록 (경계선을 위아래로 끌어 조절)
-            self._build_preview_pane(self.px(RIGHT_MIN3))
+            # ---- 2단 — 구간·제작 목록 + 진행 기록 (v1.4.4: 진행 기록을 2단으로 옮겨
+            #      3단은 미리보기만 두어 2단·3단 높이 균형을 맞춤)
+            mid = tk.Frame(self.pw, bg=BG)
+            self.pw.add(mid, minsize=self.px(MID_MIN3), stretch="always", sticky="nsew")
+            self._build_mid_pane(mid)
+            # ---- 3단 — 미리보기 (진행 기록은 2단으로)
+            self._build_preview_pane(self.px(RIGHT_MIN3), with_log=False)
         else:
             # ---------------- 왼쪽 (스크롤) — 카드가 폭을 꽉 채움
             h1, self.lcanvas, self.left = self._scroll_pane()
@@ -1041,11 +1048,91 @@ class App:
             # ---------------- 오른쪽 (분할) — 미리보기 ↕ 진행 기록
             self._build_preview_pane(self.px(RIGHT_MIN))
 
-    def _build_preview_pane(self, min_w):
-        """오른쪽 — 미리보기와 진행 기록 사이 경계선을 위아래로 끌 수 있는 분할 창 (v1.4.1)"""
+    def _build_mid_pane(self, container):
+        """2단 — 위: 구간·제작 목록(스크롤), 아래: 진행 기록 (v1.4.4)
+
+        3단 보기에서 진행 기록을 오른쪽(3단)에 두면 2단은 카드만 있어 짧고 3단만 길어
+        균형이 안 맞았습니다. 기록을 2단 아래에 붙여 2단·3단이 같은 높이를 쓰게 합니다.
+        (2단 보기에서는 예전처럼 왼쪽 카드 + 오른쪽 미리보기 ↕ 진행 기록 그대로)
+        """
+        mp = tk.PanedWindow(container, orient=tk.VERTICAL, sashwidth=SASH_W,
+                            sashrelief=tk.RAISED, sashcursor="sb_v_double_arrow",
+                            showhandle=True, handlesize=12, opaqueresize=True, bd=0,
+                            relief="flat", bg=LINE, sashpad=0)
+        mp.pack(fill="both", expand=True)
+        self.mp = mp
+        top = tk.Frame(mp, bg=BG)
+        mp.add(top, minsize=self.px(240), stretch="always", sticky="nsew")
+        h2, self.mcanvas, self.mid = self._scroll_pane(top)
+        h2.pack(fill="both", expand=True)
+        self._wrap_cur = self._wrap_mid
+        self._card_jobs(self.mid)
+        self._card_jobs_list(self.mid)
+        tk.Frame(self.mid, bg=BG, height=8).pack(fill="x")
+        self._bind_wheel(self.mid, self.mcanvas)
+        self.mcanvas.bind("<Configure>", lambda e, c=self.mcanvas, w=self.mid, wraps=self._wrap_mid:
+                          self._on_pane_configure(e, c, w, wraps))
+        bot = tk.Frame(mp, bg=BG)
+        self.log_pane = bot
+        mp.add(bot, minsize=self.px(LOG_MIN_H), stretch="always", sticky="nsew")
+        self._card_log(bot)
+        mp.bind("<ButtonRelease-1>", self._on_mid_log_sash)
+        mp.bind("<Configure>", self._on_mid_configure)
+        self.root.after(280, lambda: self._place_mid_sash(redraw=False))
+
+    def _on_mid_configure(self, e):
+        """2단 분할(카드 ↕ 진행 기록) 높이가 바뀌면 기억한 비율로 다시 잡는다"""
+        h = getattr(e, "height", 0)
+        if h and h >= 240 and abs(h - getattr(self, "_mp_h", 0)) > 24:
+            self._mp_h = h
+            self.root.after_idle(lambda: self._place_mid_sash(redraw=False))
+
+    def _place_mid_sash(self, redraw=True):
+        """2단의 카드 : 진행 기록 비율(기본 62:38)로 경계선을 잡는다"""
+        mp = getattr(self, "mp", None)
+        if mp is None:
+            return
+        try:
+            total = mp.winfo_height()
+            if isinstance(total, int) and total > 240:
+                want = int(total * float(self._mid_ratio))
+                want = max(self.px(200), min(want, total - self.px(LOG_MIN_H) - SASH_W))
+                mp.sash_place(0, 0, want)
+        except Exception:
+            pass
+        if redraw:
+            self._layout_preview(force=True)
+
+    def _on_mid_log_sash(self, _e=None):
+        """2단 경계선을 놓았을 때 비율을 기억 (다음 실행 때 그대로)"""
+        mp = getattr(self, "mp", None)
+        if mp is None:
+            return
+        try:
+            total = mp.winfo_height()
+            y = mp.sash_coord(0)
+            y = y[1] if isinstance(y, (tuple, list)) else y
+            if isinstance(total, int) and total > 240:
+                self._mid_ratio = min(0.85, max(0.25, y / total))
+        except Exception:
+            pass
+        self._layout_preview(force=True)
+
+    def _build_preview_pane(self, min_w, with_log=True):
+        """오른쪽 — 미리보기와 진행 기록 사이 경계선을 위아래로 끌 수 있는 분할 창 (v1.4.1)
+
+        with_log=False 면(3단 쇼츠) 미리보기만 두고 진행 기록은 2단이 맡는다 (v1.4.4).
+        """
         self.right = tk.Frame(self.pw, bg=BG)
         self.pw.add(self.right, minsize=min_w, stretch="always", sticky="nsew")
         self._wrap_cur = self._wrap_right
+        if not with_log:
+            self.pv_pane = self.right
+            self.log_pane = None
+            self.rp = None
+            self._card_preview(self.right)
+            self.right.bind("<Configure>", self._on_pv_pane_configure)
+            return
         self._split_right(self.right)
 
     def _split_right(self, container):
@@ -1083,6 +1170,8 @@ class App:
 
     def _place_log_sash(self, redraw=True):
         """미리보기 : 진행 기록 비율(기본 72:28)로 경계선을 잡는다"""
+        if getattr(self, "rp", None) is None:      # 3단 쇼츠 — 기록은 2단에 있음 (v1.4.4)
+            return
         try:
             total = self.rp.winfo_height()
             if isinstance(total, int) and total > 200:
@@ -1656,7 +1745,7 @@ class App:
             return
         self.layout = mode
         if mode == "3":
-            self.log("레이아웃 3단 — 미리보기와 진행 기록이 오른쪽에 고정됩니다 (스크롤 없이 한눈에).")
+            self.log("레이아웃 3단 — 2단에 구간·제작 목록과 진행 기록, 3단에 미리보기를 크게 둡니다.")
             try:                       # 좁은 창이면 3단이 들어가게 한 번 넓혀 준다
                 sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
                 u = getattr(self, "ui", 1.0)
@@ -1690,6 +1779,10 @@ class App:
         self._sash_placed = False
         self._sash_ok = False
         self._col3_h = 0
+        self.mp = None              # v1.4.4 — 예전 2단 분할 창 참조를 지움
+        self.rp = None
+        self.pv_pane = None
+        self.log_pane = None
         self._build_body()
         self._restore_texts(texts)
         self._restore_yt_rows(rows)
@@ -1880,14 +1973,16 @@ class App:
         self.logo_row(body, 4, "하단 로고 2", self.v_bot2, lambda: self.pick_image(self.v_bot2, "하단 로고 2"),
                       self.v_lg_b2p, self.v_lg_b2x, self.v_lg_b2y)
 
-    def _card_jobs(self):
+    def _card_jobs(self, parent=None):
         """구간 자르기 — 가로영상편집과 같은 모양 (v1.4.2)
 
         시작 [12:21] [▶] · 끝 [13:05] [▶] · 길이 [00:44] · [＋ 목록에 추가]
         숫자만 적어도(1221 · 1020.) '12:21' 로 바꿔 주고, 세 칸이 서로 맞춰집니다.
         [▶] 는 그 시각의 화면을 미리보기에 바로 보여 줍니다.
+        v1.4.4 — 3단에서는 구간 카드를 2단(제작 목록 위)에 둡니다.
         """
-        body = self.card(self.left, "구간", "한 줄 = 쇼츠 1개 · 숫자만 적어도 됩니다")
+        body = self.card(parent if parent is not None else self.left, "구간",
+                         "한 줄 = 쇼츠 1개 · 숫자만 적어도 됩니다")
         self.v_s_start = tk.StringVar(value="")
         self.v_s_end = tk.StringVar(value="")
         self.v_s_len = tk.StringVar(value="")
@@ -2032,13 +2127,18 @@ class App:
 
     # ------------------------------------------------------------ 미리보기 조작부 (v1.4.2)
     def _nav_button(self, parent, text, command, accent=False):
-        """짙은 슬레이트 단추 — 글자가 잘리지 않게 여백을 넉넉히"""
-        return tk.Button(parent, text=text, command=command, relief="flat", bd=0,
-                         highlightthickness=0, cursor="hand2",
-                         bg=(NAV_ACCENT if accent else NAV_BTN), fg="#ffffff",
-                         activebackground=(NAV_ACCENT_HOVER if accent else NAV_HOVER),
-                         activeforeground="#ffffff", font=(FONT_NAME, 11, "bold"),
-                         padx=8, pady=7)
+        """짙은 슬레이트 단추 — 글자가 잘리지 않게 여백을 넉넉히
+
+        v1.4.4 — 맥(Aqua Tk)에서는 tk.Button 이 색을 무시해 글씨가 안 보이므로
+        ui_widgets.make_button 이 Label 로 그린 단추를 돌려줍니다(윈도우는 그대로).
+        """
+        return uw.make_button(parent, text=text, command=command, relief="flat", bd=0,
+                              highlightthickness=0, cursor="hand2",
+                              bg=(NAV_ACCENT if accent else NAV_BTN), fg="#ffffff",
+                              activebackground=(NAV_ACCENT_HOVER if accent else NAV_HOVER),
+                              activeforeground="#ffffff", disabledforeground="#c7d2e0",
+                              font=(FONT_NAME, 11, "bold"), padx=8, pady=7, takefocus=True,
+                              tk_module=tk)
 
     def _build_shorts_nav(self, parent):
         """쇼츠 미리보기 아래 — 3열로 반듯한 시간 탐색 (v1.4.2)
@@ -2201,10 +2301,14 @@ class App:
                                      command=lambda: self.start_model_download(
                                          self.v_model.get().strip()))
         self.b_model_dl.pack(side="left")
+        # 내려받는 동안에만 보이는 [취소] (v1.4.4)
+        self.b_model_cancel = ttk.Button(mrow, text="취소", width=5,
+                                         command=self.cancel_model_download)
         # 상태 줄은 아래에 따로 — 좁은 카드에서도 글자가 잘리지 않게 (v1.4.2)
         self.l_model_note = tk.Label(top, text="", bg=CARD, fg=MUTED, font=F_SMALL,
-                                     anchor="w", justify="left", wraplength=520)
+                                     anchor="w", justify="left", wraplength=380)
         self.l_model_note.pack(side="top", anchor="w", pady=(2, 0))
+        uw.bind_wrap(self.l_model_note, margin=60, lo=240)
         self.refresh_model_note()
 
         row1 = self.orow(body, 1, 2, key="s1")
@@ -2272,7 +2376,7 @@ class App:
         self.chk_open.pack(side="left", padx=(16, 0))
 
     def ensure_default_model(self):
-        """기본 음성 인식 모델(large-v3-turbo)이 없으면 받아 둡니다 (v1.4.2)
+        """기본 음성 인식 모델(large-v3-turbo)이 없으면 받아 둡니다 (v1.4.2 · v1.4.4 맥 MLX)
 
         검사·화면 캡처에서는 SHORTMAKER_NO_AUTOMODEL=1 로 끕니다.
         """
@@ -2283,24 +2387,60 @@ class App:
             return
         self._model_checked = True
         try:
-            name = sm.model_target(self.v_model.get())
-            if sm.model_cached(name):
+            st = self._model_state()
+            if st["installed"]:
                 self.refresh_model_note()
                 return
-            self.log(f"  · 기본 음성 인식 모델 '{name}' 이(가) 아직 없어 내려받기를 시작합니다.")
-            self.start_model_download(name)
+            self.log(f"  · 기본 음성 인식 모델 '{st['model']}' 이(가) 아직 없어 내려받기를 시작합니다 "
+                     f"({st['engine_label']}).")
+            self.start_model_download(st["model"])
         except Exception as e:
             self.log(f"  ※ 모델 확인 중 오류: {e}")
 
+    def _model_accel(self):
+        """화면의 가속(자동/GPU/CPU) → 설정.ini 값"""
+        try:
+            return ACCEL_BACK.get(self.v_accel.get(), "자동")
+        except Exception:
+            return "자동"
+
+    def _model_state(self, raw=None):
+        """지금 모델·엔진의 실제 상태 (v1.4.4 — MLX 인지 CPU 인지 정확히)"""
+        raw = self.v_model.get().strip() if raw is None else str(raw or "")
+        return sm.model_state(raw, {"모델": raw, "가속": self._model_accel()})
+
+    def log_engine_note(self):
+        """시작할 때 실제 음성 인식 엔진을 진행 기록에 한 줄 (v1.4.4)
+
+        맥에서 MLX 를 못 쓰면 그 이유(라이브러리 누락·오류)까지 보여 줍니다 —
+        'GPU 라고 표시되는데 왜 느리지'를 사용자가 바로 알아볼 수 있게.
+        """
+        try:
+            st = self._model_state()
+            self.log(f"  · 음성 인식 엔진: {st['engine_label']} · {st['model']} · {st['beam_text']}"
+                     f" · {st['label']}")
+            if st.get("reason"):
+                self.log(f"     ↳ {st['reason']}")
+        except Exception:
+            pass
+
     def refresh_model_note(self, save=False):
-        """지금 어떤 모델이 쓰이는지 + 받아져 있는지 한 줄로 (v1.4.2)"""
+        """지금 어떤 모델이 어느 엔진으로 도는지 + 받아져 있는지 한 줄로 (v1.4.4)"""
         try:
             raw = self.v_model.get().strip()
-            model, beam = sm.whisper_settings({"모델": raw})
-            where = "GPU" if sm.has_fast_gpu() else "CPU"
+            st = self._model_state(raw)
             pick = "자동" if raw.lower() in sm.AUTO_WORDS else "직접 선택"
-            status = sm.model_status_text(raw)
-            self.l_model_note.configure(text=f"지금: {model} · {status} ({where}, {pick})")
+            line = (f"지금: {st['model']} · {pick}\n"
+                    f"{st['engine_label']} · {st['beam_text']}\n"
+                    f"{st['label']}")
+            if st.get("reason"):
+                line += f"\n   ↳ {st['reason']}"
+            self.l_model_note.configure(text=line, fg=(GO if st["installed"] else ACCENT))
+            try:
+                self.b_model_dl.configure(
+                    text=("⬇ 다시 받기" if getattr(self, "_model_failed", False) else "⬇ 모델 받기"))
+            except Exception:
+                pass
             if save:
                 self.save_state()
                 try:                    # 고른 모델을 설정.ini [자막] 에도 남깁니다 (v1.4.2)
@@ -2310,49 +2450,86 @@ class App:
             try:
                 if self.land_panel is not None:
                     self.land_panel.refresh_model_note()
+                    self.land_panel.refresh_model_buttons()
             except Exception:
                 pass
         except Exception:
             pass
 
+    def _show_model_cancel(self, show):
+        """내려받는 동안만 [취소] 단추를 보인다 (쇼츠·가로 탭 둘 다)"""
+        for btn in (getattr(self, "b_model_cancel", None),
+                    getattr(self, "_model_cancel_btn", None)):
+            if btn is None:
+                continue
+            try:
+                if show:
+                    btn.pack(side="left", padx=(6, 0))
+                else:
+                    btn.pack_forget()
+            except Exception:
+                pass
+
+    def cancel_model_download(self):
+        """[취소] — 지금 받는 파일이 끝나는 대로 멈춥니다 (이어받기 가능)"""
+        stop = getattr(self, "_model_dl_stop", None)
+        if stop is None or not getattr(self, "_model_dl", None):
+            return
+        stop.set()
+        self.log("  · 모델 내려받기 취소를 요청했습니다 — 지금 받는 파일이 끝나면 멈춥니다.")
+        try:
+            self.l_model_note.configure(text="취소 요청 — 잠시 기다려 주세요…")
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ 모델 내려받기 (v1.4.2)
     def start_model_download(self, raw=None, panel=None):
-        """[⬇ 모델 받기] — 진행률을 진행기록·상태 줄에 보이며 내려받습니다.
+        """[⬇ 모델 받기] — 진행률(%)·속도·남은 시간·[취소]와 함께 내려받습니다 (v1.4.4)
 
-        예전 [받기]는 구성요소 전체를 확인하고 대화상자를 띄우는 방식이라
-        이미 있는 것이 많으면 조용히 끝나 '아무 반응이 없다'고 느껴졌습니다.
-        이제는 고른 모델 하나만, 진행률과 함께 받습니다.
+        맥 Apple Silicon 에서는 실제로 돌 엔진(MLX)의 모델을 받습니다.
+        실패하면 이유를 한국어로 진행 기록에 남기고 [⬇ 다시 받기]로 이어받을 수 있게 합니다.
         """
-        name = sm.model_target(raw if raw is not None else self.v_model.get())
+        st = self._model_state(raw)
+        name = st["model"]
         if name not in sm.MODEL_NAMES:
             self.log(f"  ※ 알 수 없는 모델입니다: {name}")
             return
         if getattr(self, "_model_dl", None):
-            self.log(f"  · {self._model_dl} 모델을 이미 받는 중입니다 — 끝나면 알려 드립니다.")
+            self.log(f"  · {self._model_dl} 모델을 이미 받는 중입니다 — 끝나기를 기다리거나 [취소]를 누르세요.")
+            self._show_model_cancel(True)
             return
-        if sm.model_cached(name):
-            mb = sm.model_downloaded_mb(name)
-            self.log(f"  · '{name}' 모델은 이미 받아져 있습니다 ({mb}MB) — 바로 쓸 수 있습니다.")
+        if st["installed"]:
+            self.log(f"  · '{name}' 모델은 이미 받아져 있습니다 ({st['mb']}MB · {st['engine_label']}) "
+                     "— 바로 쓸 수 있습니다.")
             self.refresh_model_note()
             return
         self._model_dl = name
-        size = sm.MODEL_MB.get(name, 0)
-        self.log(f"━━ 음성 인식 모델 '{name}' 내려받기 시작"
-                 + (f" (약 {size / 1000:.1f}GB · 인터넷 속도에 따라 수 분)" if size else ""))
+        self._model_dl_stop = threading.Event()
+        self._model_dl_last = (time.time(), 0)
+        self._model_dl_bucket = -1
+        self._model_dl_speed = 0.0
+        self._model_dl_total = int(st["size_mb"] or 0)
+        self._model_dl_mlx = (st["engine"] == "mlx")
+        self._model_failed = False
+        self._show_model_cancel(True)
+        self.log(f"━━ 음성 인식 모델 '{name}' 내려받기 시작 — {st['engine_label']} · {st['size_text']}"
+                 + (f" · {st['repo']}" if st.get("repo") else ""))
+        self.log("  · 받는 동안 [취소]로 멈출 수 있습니다 (이미 받은 부분은 남아 다음에 이어받습니다).")
         try:
-            self.l_model_note.configure(text=f"{name} 모델 내려받는 중… 0MB")
+            self.l_model_note.configure(text=f"{name} 모델 내려받는 중… 0%")
         except Exception:
             pass
+        stop = self._model_dl_stop
+        mlx = self._model_dl_mlx
 
         def work():
-            last = [-1]
-
             def prog(mb):
-                if int(mb) != last[0] and int(mb) % 25 == 0:
-                    last[0] = int(mb)
-                    self.q.put(("model_dl_prog", (name, int(mb))))
+                self.q.put(("model_dl_prog", (name, int(mb))))
             try:
-                sm.download_model(name, on_progress=prog)
+                if mlx:
+                    sm.download_mlx_model(name, on_progress=prog, should_stop=stop.is_set)
+                else:
+                    sm.download_model(name, on_progress=prog, should_stop=stop.is_set)
                 self.q.put(("model_dl_done", (name, None)))
             except Exception as e:
                 self.q.put(("model_dl_done", (name, str(e))))
@@ -2360,22 +2537,56 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def on_model_progress(self, name, mb):
+        """내려받기 진행 — %·받은 양·속도·남은 시간을 한 줄로 (v1.4.4)"""
+        total = int(getattr(self, "_model_dl_total", 0) or 0)
+        now = time.time()
+        t_last, mb_last = getattr(self, "_model_dl_last", (now, mb))
+        dt = now - t_last
+        speed = getattr(self, "_model_dl_speed", 0.0)
+        if dt >= 0.6:
+            speed = max(0.0, (mb - mb_last) / dt)
+            self._model_dl_last = (now, mb)
+            self._model_dl_speed = speed
+        pct = int(min(100, mb * 100 / total)) if total else 0
+        eta = int((total - mb) / speed) if (speed > 0.1 and total > mb) else 0
+        bits = [f"{name} 모델 내려받는 중… {pct}%",
+                f"{mb}MB" + (f" / {total}MB" if total else "")]
+        if speed > 0.05:
+            bits.append(f"{speed:.1f}MB/s")
+        if eta:
+            bits.append(f"남은 약 {eta // 60}분 {eta % 60}초" if eta >= 60 else f"남은 약 {eta}초")
+        text = " · ".join(bits)
         try:
-            self.l_model_note.configure(text=f"{name} 모델 내려받는 중… {mb}MB")
-            if self.land_panel is not None:
-                self.land_panel.l_model_note.configure(
-                    text=f"{name} 모델 내려받는 중… {mb}MB")
+            self.l_model_note.configure(text=text)
         except Exception:
             pass
+        try:
+            if self.land_panel is not None:
+                self.land_panel.l_model_note.configure(text=text)
+        except Exception:
+            pass
+        bucket = pct // 10
+        if bucket != getattr(self, "_model_dl_bucket", -1):
+            self._model_dl_bucket = bucket
+            self.log(f"  · {text}")
 
     def on_model_done(self, name, error):
         self._model_dl = None
+        self._model_dl_speed = 0.0
+        self._show_model_cancel(False)
         if error:
-            self.log(f"✖ 모델 내려받기 실패: {error}")
+            self._model_failed = True
+            if "취소" in str(error):
+                self.log("  · 모델 내려받기를 취소했습니다 — 받던 파일은 남아 있어 다음에 이어받습니다.")
+            else:
+                self.log(f"✖ 모델 내려받기 실패: {sm.describe_download_error(error)}")
+                self.log("  ↳ [⬇ 다시 받기]를 누르면 받던 데서 이어받습니다.")
             self.refresh_model_note()
             return
-        mb = sm.model_downloaded_mb(name)
-        self.log(f"✔ '{name}' 모델 준비 완료 ({mb}MB) — 이제 이 모델로 음성 인식을 합니다.")
+        self._model_failed = False
+        st = self._model_state(name)
+        self.log(f"✔ '{name}' 모델 준비 완료 ({st['mb']}MB · {st['engine_label']}) "
+                 "— 이제 이 모델로 음성 인식을 합니다.")
         self.refresh_model_note()
 
     def _card_preview(self, parent):
@@ -2391,11 +2602,11 @@ class App:
         ttk.Button(head, text="크게 보기", command=self.preview_big).pack(side="right", pady=4)
         if self.mode == "land":
             # v1.4.2 — 1초 넘김은 머리 줄로 (조작부는 3줄로 깔끔하게)
-            self.b_play = tk.Button(head, text="1초 넘김", command=self.toggle_land_play,
-                                    relief="flat", bd=0, highlightthickness=1,
-                                    highlightbackground=CARD_LINE, bg=CARD_HEAD, fg=TEXT,
-                                    activebackground="#dbe7f7", cursor="hand2",
-                                    font=(FONT_NAME, 11), padx=8, pady=3)
+            self.b_play = uw.make_button(head, text="1초 넘김", command=self.toggle_land_play,
+                                         relief="flat", bd=0, highlightthickness=1,
+                                         highlightbackground=CARD_LINE, bg=CARD_HEAD, fg=TEXT,
+                                         activebackground="#dbe7f7", cursor="hand2",
+                                         font=(FONT_NAME, 11), padx=8, pady=3, tk_module=tk)
             self.b_play.pack(side="right", padx=(0, 6), pady=4)
         self.pv_hint = tk.Label(head, text="↕ 끌어서", bg=CARD_HEAD, fg=MUTED,
                                 font=F_SMALL)
@@ -3747,8 +3958,8 @@ class App:
         """색 견본 버튼 + 16진수 표시. 누르면 색상표가 열림"""
         holder = tk.Frame(parent, bg=CARD)
         holder.pack(side="left")
-        btn = tk.Button(holder, width=3, relief="solid", bd=1, highlightthickness=0, cursor="hand2",
-                        font=F_SMALL, text="")
+        btn = uw.make_button(holder, width=3, relief="solid", bd=1, highlightthickness=0,
+                             cursor="hand2", font=F_SMALL, text="", tk_module=tk)
         btn.pack(side="left")
         lbl = tk.Label(holder, textvariable=var, bg=CARD, fg=MUTED, font=(FONT_NAME, 10), width=6, anchor="w")
         lbl.pack(side="left", padx=(3, 0))
@@ -4454,6 +4665,7 @@ class App:
             "split": round(float(getattr(self, "split_ratio", 0.57)), 4),
             "layout": self.layout,
             "split3": [round(float(v), 4) for v in self.split3],
+            "mid_ratio": round(float(getattr(self, "_mid_ratio", 0.62)), 4),
             "log_ratio": round(float(getattr(self, "_log_ratio", 0.72)), 4),
             "land_yt": bool(self.v_land_yt.get()),
             "watch": bool(self.v_watch.get()),
@@ -4483,6 +4695,12 @@ def _selftest(target):
            "machine": sm.platform_machine(), "BASE": str(sm.BASE), "RES": str(sm.RES),
            "ffmpeg": str(sm.find_tool("ffmpeg") or ""), "ffprobe": str(sm.find_tool("ffprobe") or ""),
            "writable": False, "fonts": 0, "settings": False, "tk": "", "ok": False}
+    try:                       # v1.4.4 — .app 안에서 mlx-whisper 가 실제로 불러와지는지
+        out["mlx"] = bool(sm.mlx_available())
+        out["mlx_hint"] = sm.mlx_import_hint()
+    except Exception as e:
+        out["mlx"] = False
+        out["mlx_hint"] = f"{type(e).__name__}: {e}"
     try:
         import tkinter
         out["tk"] = str(tkinter.TkVersion)

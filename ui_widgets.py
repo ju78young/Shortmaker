@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 
 from PIL import Image, ImageDraw, ImageTk
@@ -455,6 +456,250 @@ def fit_window(win, parent=None, min_w: int = 640, min_h: int = 420,
     y = max(0, min(int(y), wa_h - h))
     win.geometry(f"{w}x{h}+{x}+{y}")
     return w, h
+
+
+# ---------------------------------------------------------------- 색 대비 (v1.4.4)
+def _to_rgb(color) -> tuple:
+    c = str(color or "").strip().lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    if len(c) != 6:
+        return (0, 0, 0)
+    try:
+        return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return (0, 0, 0)
+
+
+def relative_luminance(color) -> float:
+    """WCAG 상대 휘도 (0=검정, 1=흰색)"""
+    vals = []
+    for v in _to_rgb(color):
+        v = v / 255.0
+        vals.append(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2]
+
+
+def contrast_ratio(fg, bg) -> float:
+    """두 색의 대비비 — 4.5:1 이상이면 본문 글씨로 읽기 좋다"""
+    a, b = relative_luminance(fg), relative_luminance(bg)
+    hi, lo = max(a, b), min(a, b)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def is_dark(color) -> bool:
+    return relative_luminance(color) < 0.30
+
+
+def mix(color, other, ratio: float) -> str:
+    """color 에 other 를 ratio 만큼 섞은 색 (0 = color, 1 = other)"""
+    a, b = _to_rgb(color), _to_rgb(other)
+    return "#%02x%02x%02x" % tuple(int(round(x + (y - x) * ratio)) for x, y in zip(a, b))
+
+
+def readable_on(bg, prefer_light: str = "#ffffff", prefer_dark: str = "#1e232b") -> str:
+    """그 바탕에서 더 잘 읽히는 글자색"""
+    return (prefer_light if contrast_ratio(prefer_light, bg) >= contrast_ratio(prefer_dark, bg)
+            else prefer_dark)
+
+
+# ---------------------------------------------------------------- 맥에서 색을 지키는 단추 (v1.4.4)
+# macOS Aqua Tk 의 tk.Button 은 bg·fg 를 무시합니다. 그래서 어두운 남색 패널 위 버튼이
+# 밝은 회색 바탕 + 흰 글씨로 그려져 글자가 보이지 않았습니다. Label 로 단추를 그리면 색이
+# 그대로 나오므로, 클릭·hover·눌림·비활성·키보드(Tab/Space/Return)를 직접 구현합니다.
+# 윈도우·리눅스에서는 지금처럼 tk.Button 을 그대로 씁니다(make_button).
+class FlatButton(tk.Label):
+    """색을 그대로 쓰는 단추 — tk.Button 과 같은 방식으로 만들고 부를 수 있게"""
+
+    def __init__(self, master, text: str = "", command=None, bg: str = "#334155", fg=None,
+                 activebackground=None, activeforeground=None, disabledforeground=None,
+                 font=None, padx: int = 12, pady: int = 6, width=None, anchor: str = "center",
+                 takefocus: bool = True, cursor: str = "hand2", textvariable=None,
+                 highlightbackground=None, highlightcolor=None, relief=None, bd=None,
+                 highlightthickness=None, state: str = "normal", **kw):
+        self._text = text
+        self._bg = bg
+        self._fg = fg or readable_on(bg)
+        self._active = activebackground or mix(bg, "#ffffff" if is_dark(bg) else "#000000", 0.14)
+        self._active_fg = activeforeground or self._fg
+        self._command = command
+        self._state = "disabled" if str(state) == "disabled" else "normal"
+        self._disabled_fg = disabledforeground or mix(self._fg, bg, 0.38)
+        if contrast_ratio(self._disabled_fg, bg) < 4.5:      # 비활성 글씨도 읽히게
+            self._disabled_fg = mix(readable_on(bg), bg, 0.25)
+        if contrast_ratio(self._disabled_fg, bg) < 4.5:
+            self._disabled_fg = readable_on(bg)
+        self._ring = highlightcolor or ("#ffffff" if is_dark(bg) else "#0d47a1")
+        self._hover = False
+        self._pressed = False
+        super().__init__(master, text=text, textvariable=textvariable, bg=bg, fg=self._fg,
+                         font=font or ("맑은 고딕", 11, "bold"), padx=padx, pady=pady,
+                         width=width, anchor=anchor, justify="center", cursor=cursor,
+                         highlightthickness=1, highlightbackground=bg, highlightcolor=bg,
+                         bd=0, takefocus=1 if takefocus else 0, state="normal")
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<FocusIn>", self._on_focus)
+        self.bind("<FocusOut>", self._on_blur)
+        self.bind("<space>", self._on_key)
+        self.bind("<Return>", self._on_key)
+        self._paint()
+
+    # ---------------------------------------------------- 상태에 맞춰 그리기
+    def _paint(self):
+        on = self._state == "normal"
+        bg = self._bg
+        fg = (self._active_fg if (self._hover and not self._pressed) else self._fg) if on \
+            else self._disabled_fg
+        try:
+            super().configure(bg=bg, fg=fg, cursor=("hand2" if on else "arrow"), state="normal")
+        except tk.TclError:
+            pass
+
+    def _on_enter(self, _e=None):
+        if self._state != "normal":
+            return
+        self._hover = True
+        try:
+            super().configure(bg=self._active)
+        except tk.TclError:
+            pass
+
+    def _on_leave(self, _e=None):
+        self._hover = False
+        self._pressed = False
+        self._paint()
+
+    def _on_press(self, _e=None):
+        if self._state != "normal":
+            return "break"
+        self._pressed = True
+        try:
+            self.focus_set()
+            super().configure(bg=mix(self._active, "#000000", 0.18))
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _inside(self, e) -> bool:
+        try:
+            x, y = int(e.x_root), int(e.y_root)
+            return (self.winfo_rootx() <= x <= self.winfo_rootx() + self.winfo_width()
+                    and self.winfo_rooty() <= y <= self.winfo_rooty() + self.winfo_height())
+        except Exception:
+            return True
+
+    def _on_release(self, e=None):
+        if self._state != "normal":
+            return "break"
+        was = self._pressed
+        self._pressed = False
+        self._paint()
+        if was and (e is None or self._inside(e)):
+            self.invoke()
+        return "break"
+
+    def _on_key(self, _e=None):
+        if self._state != "normal":
+            return "break"
+        self.invoke()
+        return "break"
+
+    def _on_focus(self, _e=None):
+        try:
+            super().configure(highlightbackground=self._ring, highlightcolor=self._ring)
+        except tk.TclError:
+            pass
+
+    def _on_blur(self, _e=None):
+        try:
+            super().configure(highlightbackground=self._bg, highlightcolor=self._bg)
+        except tk.TclError:
+            pass
+
+    def invoke(self):
+        """누른 것과 같은 일 — tk.Button 처럼"""
+        if self._state != "normal" or not callable(self._command):
+            return None
+        return self._command()
+
+    # ---------------------------------------------------- tk.Button 호환
+    def configure(self, cnf=None, **kw):
+        if cnf:
+            kw.update(cnf)
+        redraw = False
+        color = kw.pop("bg", None) or kw.pop("background", None)
+        if color:
+            self._bg = color
+            self._active = mix(color, "#ffffff" if is_dark(color) else "#000000", 0.14)
+            self._ring = "#ffffff" if is_dark(color) else "#0d47a1"
+            self._paint()
+            redraw = True
+        color = kw.pop("fg", None) or kw.pop("foreground", None)
+        if color:
+            self._fg = color
+            redraw = True
+        for key in ("activebackground", "activeforeground", "disabledforeground",
+                    "command", "state"):
+            if key in kw:
+                val = kw.pop(key)
+                if key == "activebackground":
+                    self._active = val
+                elif key == "activeforeground":
+                    self._active_fg = val
+                elif key == "disabledforeground":
+                    self._disabled_fg = val
+                elif key == "command":
+                    self._command = val
+                else:
+                    self._state = "disabled" if str(val) == "disabled" else "normal"
+                    redraw = True
+        for key in ("relief", "bd", "borderwidth"):
+            kw.pop(key, None)          # Label 에 없는 값 — 무시 (테두리는 두껍게 그리지 않음)
+        if kw.get("text") is not None:
+            self._text = kw.get("text")
+        if kw:
+            try:
+                super().configure(**kw)
+            except tk.TclError:
+                pass
+        if redraw:
+            self._paint()
+
+    config = configure
+
+    def cget(self, key):
+        if key in ("bg", "background"):
+            try:
+                return super().cget("bg")      # 지금 보이는 색(hover·눌림 포함)
+            except tk.TclError:
+                return self._bg
+        if key in ("fg", "foreground"):
+            try:
+                return super().cget("fg")
+            except tk.TclError:
+                return self._fg
+        if key == "state":
+            return self._state
+        if key == "command":
+            return self._command
+        if key == "text":
+            return self._text
+        return super().cget(key)
+
+
+def make_button(parent, text: str = "", command=None, tk_module=None, **kw):
+    """[맥] 색을 지키는 FlatButton · [그 밖] 지금까지의 tk.Button 그대로
+
+    tk_module 을 주면 그 모듈의 Button 을 씁니다 — 검사에서 tk/ttk 를 흉내 위젯으로
+    바꿔 끼울 때도 그대로 돌아가게 하기 위해서입니다.
+    """
+    mod = tk_module or tk
+    if mod is tk and sys.platform == "darwin":
+        return FlatButton(parent, text=text, command=command, **kw)
+    return mod.Button(parent, text=text, command=command, **kw)
 
 
 def bind_wrap(label, margin: int = 40, lo: int = 240):

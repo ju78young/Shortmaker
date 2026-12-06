@@ -244,9 +244,14 @@ def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.4,
             t = am.best_window(tail, words, after=floor, span_words=42)
 
         if not h and not t:
+            cands = _merge_candidates(am.top_candidates(head, words, after=floor, limit=3),
+                                      am.top_candidates(tail, words, after=floor, limit=3))
             found.append({"no": no, "start": None, "end": None, "score": 0.0,
                           "제목": article_title(text), "찾음": False,
-                          "이유": "영상 음성에서 기사 낱말을 찾지 못함"})
+                          "이유": ("영상 음성에서 기사 낱말을 찾지 못함 — 일치율이 낮습니다"
+                                 if not cands else
+                                 "기사 낱말 일치율이 기준(0.5)보다 낮습니다 — 후보를 골라 보세요"),
+                          "후보": cands})
             continue
 
         if h:
@@ -278,6 +283,20 @@ def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.4,
                       "스냅": int(moved)})
 
     return tidy_found(found, total=total, min_len=min_len, max_len=max_len)
+
+
+def _merge_candidates(*groups, limit=3):
+    """여러 후보 묶음 → 점수 높은 순, 서로 겹치는 것은 하나만 (v1.4.4)"""
+    out = []
+    items = [c for g in groups for c in (g or [])]
+    items.sort(key=lambda c: (-float(c.get("score") or 0.0), float(c.get("start") or 0.0)))
+    for c in items:
+        if all(abs(float(c["start"]) - float(o["start"])) > 8.0
+               or abs(float(c["end"]) - float(o["end"])) > 8.0 for o in out):
+            out.append(c)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def tidy_found(found, total=None, min_len=8.0, max_len=300.0):

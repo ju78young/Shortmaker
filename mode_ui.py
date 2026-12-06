@@ -64,10 +64,11 @@ def card(parent, title, hint=None, action=None):
                                                                   pady=(10, 2))
     if action:
         text, command = action
-        btn = tk.Button(head, text=text, command=command, relief="flat", bd=0,
-                        highlightthickness=0, cursor="hand2", bg="#1565c0", fg="#ffffff",
-                        activebackground="#0d47a1", activeforeground="#ffffff",
-                        font=(FONT_NAME, 12, "bold"), padx=12, pady=5)
+        btn = uw.make_button(head, text=text, command=command, relief="flat", bd=0,
+                             highlightthickness=0, cursor="hand2", bg="#1565c0", fg="#ffffff",
+                             activebackground="#0d47a1", activeforeground="#ffffff",
+                             disabledforeground="#dbe7ff",
+                             font=(FONT_NAME, 12, "bold"), padx=12, pady=5, tk_module=tk)
         btn.pack(side="right", padx=(6, 10), pady=5)
     tk.Frame(outer, bg=CARD_LINE, height=1).pack(fill="x")
     body = tk.Frame(outer, bg=CARD)
@@ -532,20 +533,20 @@ class LandscapePanel(tk.Frame):
 
     def _article_button(self, parent, i):
         """📝 기사 — 누르면 붙여넣기 창(우선) 또는 .txt 파일 중에서 고릅니다"""
-        btn = tk.Button(parent, text="", command=lambda i=i: self.edit_article(i),
-                        relief="flat", bd=0, highlightthickness=1,
-                        highlightbackground=CARD_LINE, cursor="hand2",
-                        font=F_SMALL, padx=8, pady=3)
+        btn = uw.make_button(parent, text="", command=lambda i=i: self.edit_article(i),
+                             relief="flat", bd=0, highlightthickness=1,
+                             highlightbackground=CARD_LINE, cursor="hand2",
+                             font=F_SMALL, padx=8, pady=3, tk_module=tk)
         self.art_buttons[i] = btn
         self._paint_article_button(i)
         return btn
 
     def _clear_button(self, parent, i):
-        return tk.Button(parent, text="✕", command=lambda i=i: self.clear_article(i),
-                         relief="flat", bd=0, highlightthickness=1,
-                         highlightbackground=CARD_LINE, bg="#f2f4f7", fg=MUTED,
-                         activebackground="#e3e7ee", cursor="hand2",
-                         font=F_SMALL, padx=6, pady=3)
+        return uw.make_button(parent, text="✕", command=lambda i=i: self.clear_article(i),
+                              relief="flat", bd=0, highlightthickness=1,
+                              highlightbackground=CARD_LINE, bg="#f2f4f7", fg=MUTED,
+                              activebackground="#e3e7ee", cursor="hand2",
+                              font=F_SMALL, padx=6, pady=3, tk_module=tk)
 
     def _paint_article_button(self, i):
         """기사가 들어간 구간은 색으로 표시 — '📝 기사 2줄' / '📝 기사 없음'"""
@@ -677,9 +678,18 @@ class LandscapePanel(tk.Frame):
                                      command=lambda: self.app.start_model_download(
                                          self.v["model"].get().strip(), self))
         self.b_model_dl.pack(side="left")
+        self.b_model_cancel = ttk.Button(mrow, text="취소", width=5,
+                                         command=getattr(self.app, "cancel_model_download",
+                                                         lambda: None))
         self.l_model_note = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                                     justify="left", wraplength=430)
+                                     justify="left", wraplength=400)
         self.l_model_note.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        uw.bind_wrap(self.l_model_note, margin=60, lo=240)
+        self._model_cancel_shown = False
+        try:
+            self.app._model_cancel_btn = self.b_model_cancel   # 앱이 진행 중에 보이고 감춤
+        except Exception:
+            pass
         self.refresh_model_note()
 
         row1 = tk.Frame(b, bg=CARD)
@@ -715,19 +725,41 @@ class LandscapePanel(tk.Frame):
             v[key].trace_add("write", lambda *_a, sw=sw, key=key: self._swatch(sw, v[key].get()))
 
     def refresh_model_note(self, save=False):
-        """지금 어떤 모델이 쓰이는지 + 받아져 있는지 한 줄로 (v1.4.2)"""
+        """지금 어떤 모델이 어느 엔진으로 도는지 + 받아져 있는지 한 줄로 (v1.4.4)"""
         try:
             raw = self.v["model"].get().strip()
-            model, beam = sm.whisper_settings({"모델": raw})
-            where = "GPU 가속" if sm.has_fast_gpu() else "CPU"
+            accel = getattr(self.app, "_model_accel", lambda: "자동")()
+            st = sm.model_state(raw, {"모델": raw, "가속": accel})
             pick = "자동" if raw.lower() in sm.AUTO_WORDS else "직접 선택"
-            status = sm.model_status_text(raw)
-            self.l_model_note.configure(text=f"지금: {model} · {status} ({where}, {pick}, beam {beam})")
+            line = (f"지금: {st['model']} · {pick}\n"
+                    f"{st['engine_label']} · {st['beam_text']}\n"
+                    f"{st['label']}")
+            if st.get("reason"):
+                line += f"\n   ↳ {st['reason']}"
+            self.l_model_note.configure(text=line, fg=(GO if st["installed"] else HEAD))
+            self.refresh_model_buttons()
             if save:
                 try:
                     self.app.save_state()
+                    self.app.log(f"  · 모델 상태: {sm.model_status_text(raw)}")
                 except Exception:
                     pass
+        except Exception:
+            pass
+
+    def refresh_model_buttons(self):
+        """[⬇ 모델 받기] ↔ [다시 받기], 진행 중이면 [취소] (v1.4.4)"""
+        try:
+            failed = bool(getattr(self.app, "_model_failed", False))
+            self.b_model_dl.configure(text=("⬇ 다시 받기" if failed else "⬇ 모델 받기"))
+        except Exception:
+            pass
+        try:
+            busy = bool(getattr(self.app, "_model_dl", None))
+            if busy:
+                self.b_model_cancel.pack(side="left", padx=(6, 0))
+            else:
+                self.b_model_cancel.pack_forget()
         except Exception:
             pass
 
@@ -1508,15 +1540,20 @@ class LandscapePanel(tk.Frame):
     NAV_MUTED = "#9aa8b8"
 
     def _nav_button(self, parent, text, command, accent=False):
-        """3열 그리드에 꼭 맞는 단추 — 글자가 잘리지 않게 글꼴·여백을 넉넉히"""
-        btn = tk.Button(parent, text=text, command=command, relief="flat", bd=0,
-                        highlightthickness=0, cursor="hand2",
-                        bg=(self.NAV_ACCENT if accent else self.NAV_BTN),
-                        fg="#ffffff", activebackground=(self.NAV_ACCENT_HOVER if accent
-                                                        else self.NAV_HOVER),
-                        activeforeground="#ffffff",
-                        font=(FONT_NAME, 10, "bold"), padx=6, pady=5,
-                        disabledforeground="#7b8798")
+        """3열 그리드에 꼭 맞는 단추 — 글자가 잘리지 않게 글꼴·여백을 넉넉히
+
+        v1.4.4 — 맥(Aqua Tk)에서는 tk.Button 이 bg·fg 를 무시해 어두운 패널 위 글씨가
+        보이지 않습니다. 맥에서는 ui_widgets.make_button 이 Label 로 그린 단추를 씁니다.
+        """
+        btn = uw.make_button(parent, text=text, command=command, relief="flat", bd=0,
+                             highlightthickness=0, cursor="hand2",
+                             bg=(self.NAV_ACCENT if accent else self.NAV_BTN),
+                             fg="#ffffff", activebackground=(self.NAV_ACCENT_HOVER if accent
+                                                             else self.NAV_HOVER),
+                             activeforeground="#ffffff",
+                             disabledforeground="#c7d2e0",
+                             font=(FONT_NAME, 10, "bold"), padx=6, pady=5,
+                             tk_module=tk)
         btn.configure(takefocus=1)
         return btn
 
@@ -1538,14 +1575,15 @@ class LandscapePanel(tk.Frame):
                  font=(FONT_NAME, 10)).pack(side="left")
         tk.Label(head, textvariable=self.pv_clock, bg=self.NAV_BG, fg="#ffffff",
                  font=(FONT_NAME, 15, "bold")).pack(side="left", padx=(6, 10))
-        self.found_btn = tk.Button(head, textvariable=self.found_btn_text,
-                                   command=self.jump_found_end, relief="flat", bd=0,
-                                   highlightthickness=0, cursor="hand2",
-                                   bg=self.NAV_BTN, fg=self.NAV_TXT,
-                                   activebackground=self.NAV_HOVER,
-                                   activeforeground="#ffffff",
-                                   font=(FONT_NAME, 10), padx=8, pady=4,
-                                   state="disabled")
+        self.found_btn = uw.make_button(head, textvariable=self.found_btn_text,
+                                        command=self.jump_found_end, relief="flat", bd=0,
+                                        highlightthickness=0, cursor="hand2",
+                                        bg=self.NAV_BTN, fg=self.NAV_TXT,
+                                        activebackground=self.NAV_HOVER,
+                                        activeforeground="#ffffff",
+                                        disabledforeground="#c7d2e0",
+                                        font=(FONT_NAME, 10), padx=8, pady=4,
+                                        state="disabled", tk_module=tk)
         self.found_btn.pack(side="right")
 
         grid = tk.Frame(nav, bg=self.NAV_BG)
@@ -1775,10 +1813,21 @@ class LandscapePanel(tk.Frame):
         threading.Thread(target=work, daemon=True).start()
 
     def _detect_failed(self, e):
+        """받아쓰기·분석이 아예 안 됐을 때 — 이유를 화면·기록에 남기고 직접 입력을 안내 (v1.4.4)"""
         self.app.set_busy(False)
-        self.status.set(f"구간을 찾지 못했습니다: {e}")
-        self.seg_hint.set("기사로 구간을 찾지 못했습니다 — 시간을 직접 적어 주세요.")
+        msg = str(e).strip() or repr(e)
+        self.status.set("구간을 찾지 못했습니다")
+        self.seg_hint.set(f"기사로 구간을 찾지 못했습니다 — {msg}")
+        self.found_text.set("원인을 확인한 뒤 다시 시도하거나, 구간 카드의 시작·끝 칸에 직접 적어 주세요.")
+        self.set_auto_stage(None, "구간을 찾지 못했습니다")
+        self.app.log(f"✖ 기사 구간 찾기 실패: {msg}")
         self._update_seg_labels()
+        try:
+            messagebox.showwarning("기사로 구간 찾기",
+                                   msg + "\n\n구간 카드의 시작·끝 칸에 직접 적을 수도 있습니다.",
+                                   parent=self.app.root)
+        except Exception:
+            pass
 
     def apply_articles(self, found):
         """찾은 기사 구간 → 구간 1~4 칸에 채우기"""
@@ -1805,6 +1854,14 @@ class LandscapePanel(tk.Frame):
             self._writing_time = False
         for i in self._seg_ids():          # 세 칸(시작·끝·길이)을 한 번 더 맞춤
             self._update_len_from_range(i)
+        auto_run = bool(getattr(self, "_auto_start", False))
+        misses = [f for f in found if not f.get("찾음")]
+        if misses and not auto_run:
+            self.set_auto_stage(None, f"{len(misses)}개 구간을 찾지 못했습니다")
+            try:
+                CandidateDialog(self, misses)
+            except Exception as e:
+                self.app.log(f"  ※ 후보 창을 열지 못했습니다: {e}")
         if ok:
             self.pv_row.set(int(ok[0]["no"]))
         self._update_seg_labels()
@@ -1838,6 +1895,34 @@ class LandscapePanel(tk.Frame):
             self.start()
         elif not ok:
             self._auto_start = False
+
+    def apply_candidate(self, no, start, end):
+        """후보 구간을 구간 칸에 넣기 — [이 구간 쓰기] (v1.4.4)"""
+        try:
+            no = int(no)
+        except (TypeError, ValueError):
+            return
+        self._found = [f for f in (getattr(self, "_found", []) or []) if int(f.get("no", 0)) != no]
+        self._writing_time = True
+        try:
+            self.v[f"s{no}_on"].set(True)
+            self.v[f"s{no}_start"].set(lm.fmt_clock(start))
+            self.v[f"s{no}_end"].set(lm.fmt_clock(end))
+        finally:
+            self._writing_time = False
+        self._update_len_from_range(no)
+        self._update_seg_labels()
+        text = f"구간 {no} 후보 {lm.fmt_clock(start)} ~ {lm.fmt_clock(end)}"
+        self.found_text.set(text + " 를 넣었습니다 — 미리보기로 확인하세요.")
+        self.status.set(f"구간 {no} 후보를 넣었습니다.")
+        self.app.log(f"  · {text} 를 넣었습니다 — 미리보기로 확인하세요.")
+        try:
+            self.pv_row.set(no)
+            self.set_basis(no, "시작")
+            self.set_scrub(float(start))
+        except Exception:
+            pass
+        self._refresh_found_button()
 
     def show_duration(self):
         p = self.v["video"].get().strip()
@@ -2756,7 +2841,14 @@ class ThumbnailPanel(tk.Frame):
         self.l_model.configure(text=f"지금 쓰는 모델: {MODEL_SHORT.get(key, key)} — {mark}")
 
     def open_models(self):
-        ModelDialog(self, self.app)
+        dlg = ModelDialog(self, self.app)
+        # v1.4.4 — 창이 본 창 뒤로 숨지 않게 한 번 더 앞으로 (열자마자)
+        try:
+            dlg.after(120, dlg.lift)
+            dlg.after(320, dlg.focus_force)
+        except Exception:
+            pass
+        return dlg
 
     # ------------------------------------------------------------ 미리보기·저장
     def summary(self):
@@ -3377,3 +3469,97 @@ class ArticleDialog:
         except Exception:
             pass
         self.win.destroy()
+
+
+class CandidateDialog(tk.Toplevel):
+    """기사로 구간을 못 찾았을 때 — 후보 상위 3개에서 고르거나 직접 입력하게 (v1.4.4)
+
+    예전에는 '찾은 구간이 없습니다' 한 줄만 남기고 조용히 끝나, 사용자가 무엇을
+    고쳐야 하는지 알 수 없었습니다. 이제 원인(일치율·음성)과 후보 시각을 보여 주고
+    [이 구간 쓰기]로 바로 채우거나, 구간 카드의 시작·끝 칸에 직접 적게 안내합니다.
+    """
+
+    def __init__(self, panel, misses):
+        super().__init__(panel)
+        self.panel = panel
+        self.app = panel.app
+        self.ui = float(getattr(self.app, "ui", 1.0) or 1.0)
+        self.title("구간을 찾지 못했습니다 — 후보에서 고르세요")
+        self.configure(bg=BG)
+        self.transient(panel.winfo_toplevel())
+        self.minsize(int(520 * self.ui), int(320 * self.ui))
+        self._build(misses)
+        try:
+            uw.fit_window(self, parent=panel.winfo_toplevel(), min_w=int(640 * self.ui),
+                          min_h=int(360 * self.ui), pad_w=int(28 * self.ui),
+                          pad_h=int(28 * self.ui), max_frac=0.9)
+        except Exception:
+            pass
+        try:                       # 본 창 뒤로 숨지 않게 (v1.2.2 와 같은 방식)
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(700, lambda: self._drop_top())
+            self.focus_force()
+        except Exception:
+            pass
+
+    def _drop_top(self):
+        try:
+            if self.winfo_exists():
+                self.attributes("-topmost", False)
+        except Exception:
+            pass
+
+    def _build(self, misses):
+        head = tk.Frame(self, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        head.pack(fill="x", padx=12, pady=(12, 6))
+        tk.Label(head, text="구간을 찾지 못했습니다", bg=CARD, fg=HEAD,
+                 font=(FONT_NAME, 16, "bold")).pack(side="left", padx=12, pady=9)
+        tk.Label(head, text="후보를 고르면 시작·끝이 바로 채워집니다", bg=CARD, fg=MUTED,
+                 font=F_SMALL).pack(side="left", padx=(0, 10))
+        body = tk.Frame(self, bg=BG)
+        body.pack(fill="both", expand=True, padx=12)
+        for f in list(misses)[:8]:
+            box = tk.Frame(body, bg=CARD, highlightbackground=CARD_LINE, highlightthickness=1)
+            box.pack(fill="x", pady=5)
+            tk.Label(box, text=f"구간 {f.get('no')} — {f.get('이유') or '찾지 못함'}",
+                     bg=CARD, fg=TEXT, font=F_BOLD, anchor="w", justify="left",
+                     wraplength=int(560 * self.ui)).pack(fill="x", padx=12, pady=(8, 2))
+            cands = list(f.get("후보") or [])
+            if not cands:
+                tk.Label(box, text="후보를 찾지 못했습니다 — 구간 카드에 시작·끝을 직접 적어 주세요.",
+                         bg=CARD, fg=MUTED, font=F_SMALL, anchor="w").pack(fill="x", padx=12,
+                                                                         pady=(0, 8))
+                continue
+            for n, c in enumerate(cands, 1):
+                row = tk.Frame(box, bg=CARD)
+                row.pack(fill="x", padx=12, pady=(0, 6))
+                try:
+                    label = (f"후보 {n}  {lm.fmt_clock(c.get('start'))} ~ "
+                             f"{lm.fmt_clock(c.get('end'))}  · 일치 {float(c.get('score') or 0):.2f}")
+                except Exception:
+                    label = f"후보 {n}"
+                tk.Label(row, text=label, bg=CARD, fg=TEXT, font=F_BODY,
+                         anchor="w").pack(side="left", fill="x", expand=True)
+                ttk.Button(row, text="이 구간 쓰기",
+                           command=lambda no=f.get("no"), cc=c: self.use(no, cc)).pack(side="right")
+        foot = tk.Frame(self, bg=BG)
+        foot.pack(fill="x", padx=12, pady=(6, 12))
+        tk.Label(foot, text="직접 입력: 구간 카드의 시작·끝 칸에 적으면 길이가 함께 계산됩니다.",
+                 bg=BG, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Button(foot, text="닫기", command=self.destroy).pack(side="right")
+
+    def use(self, no, cand):
+        try:
+            self.panel.apply_candidate(no, cand.get("start"), cand.get("end"))
+        except Exception as e:
+            try:
+                self.app.log(f"  ※ 후보를 넣지 못했습니다: {e}")
+            except Exception:
+                pass
+            return
+        try:
+            self.destroy()
+        except Exception:
+            pass

@@ -44,11 +44,14 @@ def sha(text):
 # ================================================================ 1) 버전·문서
 def test_version():
     section("1) 버전 v1.4.3 · 문서")
-    check("APP_VERSION = 1.4.3", updater.sm.APP_VERSION == "1.4.3", updater.sm.APP_VERSION)
+    check("APP_VERSION = 1.4.3 이상",
+          tuple(int(x) for x in updater.sm.APP_VERSION.split(".")) >= (1, 4, 3),
+          updater.sm.APP_VERSION)
     check("updater.CURRENT 와 같음", updater.CURRENT == updater.sm.APP_VERSION,
           f"{updater.CURRENT}/{updater.sm.APP_VERSION}")
     import build_installer as bi
-    check("빌드 버전 1.4.3", bi.VERSION == "1.4.3", bi.VERSION)
+    check("빌드 버전 1.4.3 이상", tuple(int(x) for x in bi.VERSION.split(".")) >= (1, 4, 3),
+          bi.VERSION)
     check("README 에 v1.4.3", "v1.4.3" in text_of("README.md"))
     check("사용법에 v1.4.3", "v1.4.3" in text_of("사용법.txt"))
     check("맥_사용법에 v1.4.3", "v1.4.3" in text_of("맥_사용법.txt"))
