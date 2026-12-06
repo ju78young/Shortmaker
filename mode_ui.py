@@ -1126,7 +1126,7 @@ class LandscapePanel(tk.Frame):
     def load_articles_bundle(self):
         """기사 4개를 한 파일에 --- 로 구분해 넣은 .txt — 구간 1~4 에 차례로 채웁니다"""
         path = filedialog.askopenfilename(
-            title="기사 4개 한 번에 (.txt · --- 로 구분)",
+            title="기사 여러 개 한 번에 (.txt · --- 로 구분)",
             filetypes=[("텍스트", "*.txt *.md"), ("모든 파일", "*.*")])
         if not path:
             return
@@ -1153,7 +1153,7 @@ class LandscapePanel(tk.Frame):
             self.article_note.set(f"기사 {n}개 넣음 — [🔍 기사로 구간 찾기]를 누르면 시작·끝을 자동으로 채웁니다.")
         else:
             self.article_note.set("기사 원고가 없습니다 — [📄 .txt]로 구간마다 넣거나, "
-                                  "[📄 기사 4개 한 번에]로 한 파일(--- 구분)을 채우세요.")
+                                  "[📄 기사 여러 개]로 한 파일(--- 구분)을 채우세요.")
 
     # ------------------------------------------------------------ ▶ 1초 넘김 (v1.3.2)
     def toggle_play(self):
@@ -1564,7 +1564,7 @@ class LandscapePanel(tk.Frame):
         if not articles:
             messagebox.showwarning("기사로 구간 찾기",
                                    "구간 카드에 기사 원고를 먼저 넣어 주세요.\n"
-                                   "[📄 .txt] 또는 [📄 기사 4개 한 번에]")
+                                   "[📄 .txt] 또는 [📄 기사 여러 개]")
             return
         if not sm.whisper_available():
             messagebox.showwarning("기사로 구간 찾기",

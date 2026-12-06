@@ -3765,7 +3765,7 @@ class App:
             self.land_panel.set_video(path)
             action = watcher.plan_action("land", has_articles)
             self.log(f"  · Auto 모드: {path.name} — "
-                     + ("기사로 구간 1~5 찾기" if action == "land_articles" else "16:9 제작"))
+                     + ("기사로 구간 찾기" if action == "land_articles" else "16:9 제작"))
             if action == "land_articles":
                 self.land_panel.find_by_articles(auto_start=True)
             else:
