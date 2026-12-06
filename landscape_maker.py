@@ -42,8 +42,13 @@ DEFAULT = {
     "구간3사용": False, "구간3시작": "", "구간3끝": "",
     "구간4사용": False, "구간4시작": "", "구간4끝": "",
     "구간5사용": False, "구간5시작": "", "구간5끝": "",
+    # v1.4.1 — 기본은 4개만 보여 주고 [+ 구간 추가] 로 8개까지 늘립니다 (설정 자리는 미리 마련)
+    "구간6사용": False, "구간6시작": "", "구간6끝": "",
+    "구간7사용": False, "구간7시작": "", "구간7끝": "",
+    "구간8사용": False, "구간8시작": "", "구간8끝": "",
     # v1.4.0 — 구간 1~4 기사 원고 (첫 줄 = 제목, 나머지 = 본문)
     "기사1": "", "기사2": "", "기사3": "", "기사4": "", "기사5": "",
+    "기사6": "", "기사7": "", "기사8": "",
     "로고1사용": False, "로고1파일": "", "로고1크기": 100.0, "로고1위치": "우상단",
     "로고1가로": 0.0, "로고1세로": 0.0,
     "로고2사용": False, "로고2파일": "", "로고2크기": 100.0, "로고2위치": "좌상단",
@@ -136,22 +141,22 @@ def load_land_settings(path=None, base=None):
     for k in ("구간시작", "구간끝", "로고1크기", "로고1가로", "로고1세로",
               "로고2크기", "로고2가로", "로고2세로", "자막여백"):
         S[k] = _f(S.get(k), DEFAULT[k])
-    # 구간 1~5 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
-    for i in range(1, SEGMENTS + 1):
+    # 구간 1~8 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
+    for i in range(1, MAX_SEGMENTS + 1):
         S[f"구간{i}사용"] = _b(S.get(f"구간{i}사용"), DEFAULT[f"구간{i}사용"])
         for w in ("시작", "끝"):
             v = str(S.get(f"구간{i}{w}") or "").strip()
             S[f"구간{i}{w}"] = v
     if not any(str(S.get(f"구간{i}{w}") or "").strip()
-               for i in range(1, SEGMENTS + 1) for w in ("시작", "끝")):
+               for i in range(1, MAX_SEGMENTS + 1) for w in ("시작", "끝")):
         # 예전 설정 — 구간사작/구간끝(초) 을 그대로 구간1 로
         if _f(S.get("구간시작"), 0) > 0 or _f(S.get("구간끝"), 0) > 0:
             S["구간1시작"] = fmt_clock(_f(S.get("구간시작"), 0))
             S["구간1끝"] = (fmt_clock(_f(S.get("구간끝"), 0))
                            if _f(S.get("구간끝"), 0) > 0 else "")
             S["구간1사용"] = True
-    # v1.4.0 — 구간 1~5 기사 원고 (없으면 빈 값)
-    for _i in range(1, SEGMENTS + 1):
+    # v1.4.0 — 구간 1~8 기사 원고 (없으면 빈 값)
+    for _i in range(1, MAX_SEGMENTS + 1):
         S[f"기사{_i}"] = str(S.get(f"기사{_i}") or "")
     S["로고1크기"] = max(10.0, min(300.0, S["로고1크기"]))
     S["로고2크기"] = max(10.0, min(300.0, S["로고2크기"]))
@@ -409,7 +414,8 @@ def clamp_range(start, end, total=None):
 
 
 # ---------------------------------------------------------------- 시간 · 구간 5개
-SEGMENTS = 5        # 한 번에 자를 수 있는 구간 수 (v1.4.0: 4 → 5)
+SEGMENTS = 5        # 예전 판의 기본 구간 수 (v1.4.0: 4 → 5)
+MAX_SEGMENTS = 8    # v1.4.1 — 화면에는 기본 4개만, [+ 구간 추가] 로 8개까지
 
 
 def clean_time_text(text):
@@ -560,9 +566,9 @@ def extract_frame(ffmpeg, video, t, out_png, size=None, total=None):
 
 
 def segment_rows(S):
-    """설정 → 구간 5칸 [{'no','on','start','end'}] (글자는 사용자가 적은 그대로)"""
+    """설정 → 구간 칸 [{'no','on','start','end'}] (글자는 사용자가 적은 그대로)"""
     rows = []
-    for i in range(1, SEGMENTS + 1):
+    for i in range(1, MAX_SEGMENTS + 1):
         rows.append({"no": i, "on": bool(S.get(f"구간{i}사용")),
                      "start": str(S.get(f"구간{i}시작") or "").strip(),
                      "end": str(S.get(f"구간{i}끝") or "").strip()})

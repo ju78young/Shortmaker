@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -66,7 +66,8 @@ WITH_FFMPEG = True          # --no-ffmpeg 로 끄면 첫 실행 때 내려받는
 #   v1.3.1 — updater.py 가 빠져 설치형이 조용히 죽던 문제 수정. 프로그램 .py 는 하나도 빠뜨리지 않습니다.
 #            (verify() 와 verify_install_exe.py 가 ShortsMaker.pyw 가 쓰는 모듈이 전부 들어갔는지 검사합니다)
 APP_FILES = [
-    "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "landscape_maker.py",
+    "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "youtube_panel.py",
+    "landscape_maker.py",
     "edit_tools.py", "nle_export.py", "article_segments.py", "watcher.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
     "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",
@@ -640,7 +641,8 @@ def verify(exe: Path) -> bool:
             "python/tcl/tcl8.6/init.tcl", "python/tcl/tk8.6/tk.tcl",
             "python/Lib/tkinter/__init__.py", "python/Lib/site-packages/PIL/__init__.py",
             "python/Lib/site-packages/pip/__init__.py",
-            "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "landscape_maker.py",
+            "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "youtube_panel.py",
+    "landscape_maker.py",
             "thumbnail_maker.py", "bootstrap.py", "license_config.json",
             "ui_widgets.py", "license_manager.py", "license_ui.py",
             "youtube_uploader.py", "updater.py",

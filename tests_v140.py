@@ -85,7 +85,9 @@ def make_clip(path, size, dur, audio=True, silent=(), rate=30, preset="ultrafast
 # ================================================================ 1) 버전·문서·빌드
 def test_version_docs():
     section("1) 버전 · 문서 · 빌드 목록")
-    check("앱 버전 1.4.0", sm.APP_VERSION == "1.4.0", sm.APP_VERSION)
+    # v1.4.1 이후에도 통과하도록 — 1.4.0 이상이면 된다
+    check("앱 버전 1.4.0 이상",
+          tuple(int(x) for x in sm.APP_VERSION.split(".")) >= (1, 4, 0), sm.APP_VERSION)
     check("설치형 버전 = 앱 버전", bi.VERSION == sm.APP_VERSION, f"{bi.VERSION}/{sm.APP_VERSION}")
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
     check("버전 비교 — 1.4.0 > 1.3.3", updater.is_newer("1.4.0", "1.3.3"))

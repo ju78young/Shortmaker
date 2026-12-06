@@ -44,7 +44,10 @@ PRIVACY_LABELS = {"private": "비공개 (private)", "unlisted": "일부공개 (u
 MODEL_SHORT = {"rembg": "누끼 (rembg)", "sdxl": "AI 배경 (SDXL-Turbo)", "none": "프레임 추출만"}
 # v1.2.3 — 썸네일을 16:9 구간 1~4 중 어느 구간의 올리기 썸네일로 꽂을지
 SEG_TARGET_COMMON = "(공통 — 모든 구간)"
-SEG_TARGETS = [SEG_TARGET_COMMON] + [f"구간 {i}" for i in range(1, lm.SEGMENTS + 1)]
+NSEG = lm.MAX_SEGMENTS      # v1.4.1 — 구간 칸 상한 (화면엔 기본 4개, [+ 구간 추가] 로 8개까지)
+SEG_TARGETS = [SEG_TARGET_COMMON] + [f"구간 {i}" for i in range(1, NSEG + 1)]
+# v1.4.1 — 음성 인식 모델 (다시 화면에서 고를 수 있게)
+MODEL_CHOICES = ("자동", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
 
 
 def card(parent, title, hint=None):
@@ -138,6 +141,8 @@ class LandscapePanel(tk.Frame):
             self.v[f"l{i}_pos"].set(self.v[f"l{i}_pos"].get() if self.v[f"l{i}_pos"].get() in self.POSITIONS
                                     else self.POSITIONS[i - 1])
         self.v["sub"] = bv("sub", S["자막사용"])
+        # v1.4.1 — 음성 인식 모델 (자동 / tiny / base / small / medium / large-v3-turbo / large-v3)
+        self.v["model"] = sv("model", str(S.get("모델") or "자동"))
         self.v["style"] = tk.StringVar(value=STYLE_LABELS.get(S["자막스타일"], list(STYLE_LABELS)[0]))
         self.v["size"] = sv("size", S["글자크기"])
         self.v["color"] = sv("color", S["글자색"])
@@ -154,7 +159,7 @@ class LandscapePanel(tk.Frame):
         self.v["size_out"] = tk.StringVar(value=st.get("size_out", S["출력크기"]))
         # v1.4.0 — 구간 1~4 기사 원고 (첫 줄 = 제목) — 창설정.json 에 남습니다
         self._articles = {}
-        for i in range(1, lm.SEGMENTS + 1):
+        for i in range(1, NSEG + 1):
             text = ""
             saved = st.get("articles") or {}
             if isinstance(saved, dict):
@@ -164,9 +169,20 @@ class LandscapePanel(tk.Frame):
             self._articles[i] = text
             self.v[f"art{i}"] = sv(f"art{i}", art.article_title(text) if text else "")
         # v1.2.3 — 구간 1~4 마다 유튜브 제목·썸네일을 따로 지정 (올릴 때 그대로 사용)
-        for i in range(1, lm.SEGMENTS + 1):
+        for i in range(1, NSEG + 1):
             self.v[f"yt{i}_title"] = sv(f"yt{i}_title", "")
             self.v[f"yt{i}_thumb"] = sv(f"yt{i}_thumb", "")
+        # v1.4.1 — 화면에는 기본 4개만. 값이 들어 있는 칸이 더 있으면 그만큼 보여 줍니다.
+        busy = 0
+        for i in range(1, NSEG + 1):
+            if (bool(self.v[f"s{i}_on"].get()) or self.v[f"s{i}_start"].get().strip()
+                    or self.v[f"s{i}_end"].get().strip()
+                    or self.v.get(f"yt{i}_title").get().strip()
+                    or self.v.get(f"yt{i}_thumb").get().strip()
+                    or (self._articles.get(i) or "").strip()):
+                busy = i
+        self.nseg = max(4, min(NSEG, busy))
+        self._thumb_photos = {}
         self.article_note = tk.StringVar(value="")
         # v1.3.2 — ▶ 1초 넘김 (느린 재생) 상태
         self.playing_text = tk.StringVar(value=lm.PLAY_LABEL_OFF)
@@ -194,7 +210,7 @@ class LandscapePanel(tk.Frame):
         self._watch()
         self.refresh_article_note()
         # v1.3.2 — 세 칸이 서로 맞춰지도록 지금 값으로 한 번 계산
-        for _i in range(1, lm.SEGMENTS + 1):
+        for _i in range(1, NSEG + 1):
             self._update_len_from_range(_i)
         # 창·탭이 사라지면 느린 재생을 안전하게 멈춥니다
         try:
@@ -204,226 +220,547 @@ class LandscapePanel(tk.Frame):
 
     # ------------------------------------------------------------ 화면
     def _build(self):
+        self._build_auto_bar()          # v1.4.1 — 맨 위에 눈에 띄는 AUTO 상태 바
+        self._build_video_card()
+        self._build_tools_card()        # 무음 컷 · -14 LUFS · 안전영역 · 자막 효과 (첫 화면에)
+        self._build_segment_card()
+        self._build_logo_card(1)
+        self._build_logo_card(2)
+        self._build_subtitle_card()
+        self._build_seg_upload_card()
+        self._build_output_card()
+        self._update_seg_labels()
+
+    # ---- 0) AUTO 모드 상태 바 — 빨강(켜짐) / 회색(꺼짐) (v1.4.1)
+    AUTO_ON_BG, AUTO_ON_LINE = "#DC2626", "#8f1414"
+    AUTO_OFF_BG, AUTO_OFF_LINE = "#454c57", "#2c3139"
+
+    def _app_var(self, name, var_type, default):
+        """앱이 쓰는 값을 그대로 빌려 씁니다 (없으면 여기서 만듦)"""
+        var = getattr(self.app, name, None)
+        if var is None:
+            var = var_type(value=default)
+            try:
+                setattr(self.app, name, var)
+            except Exception:
+                pass
+        return var
+
+    def _build_auto_bar(self):
+        self.v["watch"] = self._app_var("v_watch", tk.BooleanVar, False)
+        self.v["watch_dir"] = self._app_var("v_watch_dir", tk.StringVar, str(sm.입력))
+        bar = tk.Frame(self, bg=self.AUTO_OFF_BG, highlightbackground=self.AUTO_OFF_LINE,
+                       highlightthickness=2)
+        bar.pack(fill="x", padx=2, pady=(0, 9))
+        self.auto_bar = bar
+        row = tk.Frame(bar, bg=self.AUTO_OFF_BG)
+        row.pack(fill="x", padx=12, pady=(8, 2))
+        self.auto_row = row
+        self.l_auto = tk.Label(row, text="", bg=self.AUTO_OFF_BG, fg="#ffffff",
+                               font=(FONT_NAME, 15, "bold"), anchor="w")
+        self.l_auto.pack(side="left")
+        self.b_auto = ttk.Button(row, text="Auto 모드 켜기", command=self.toggle_auto)
+        self.b_auto.pack(side="right")
+        frow = tk.Frame(bar, bg=self.AUTO_OFF_BG)
+        frow.pack(fill="x", padx=12, pady=(0, 8))
+        self.auto_frow = frow
+        self.l_auto_folder = tk.Label(frow, text="감시 폴더", bg=self.AUTO_OFF_BG, fg="#e8ecf2",
+                                      font=F_BOLD)
+        self.l_auto_folder.pack(side="left")
+        self.e_watch_dir = ttk.Entry(frow, textvariable=self.v["watch_dir"], font=F_INPUT,
+                                     width=10)
+        self.e_watch_dir.pack(side="left", fill="x", expand=True, padx=(8, 6))
+        self.b_watch_dir = ttk.Button(frow, text="찾기", width=5, command=self.pick_watch_dir)
+        self.b_watch_dir.pack(side="left")
+        self.l_auto_state = tk.Label(bar, text="", bg=self.AUTO_OFF_BG, fg="#e8ecf2",
+                                     font=F_SMALL, anchor="w", justify="left")
+        self.l_auto_state.pack(fill="x", padx=13, pady=(0, 8))
+        self.refresh_auto_bar()
+
+    def refresh_auto_bar(self):
+        """AUTO 모드 켜짐 = 빨간 바 · 흰 굵은 글씨 / 꺼짐 = 잿빛 바"""
+        on = False
+        try:
+            on = bool(self.v["watch"].get())
+        except Exception:
+            pass
+        bg, line = ((self.AUTO_ON_BG, self.AUTO_ON_LINE) if on
+                    else (self.AUTO_OFF_BG, self.AUTO_OFF_LINE))
+        for w in (getattr(self, "auto_bar", None), getattr(self, "auto_row", None),
+                  getattr(self, "auto_frow", None)):
+            try:
+                w.configure(bg=bg)
+            except Exception:
+                pass
+        try:
+            self.auto_bar.configure(highlightbackground=line, highlightthickness=2)
+        except Exception:
+            pass
+        for w in (getattr(self, "l_auto_folder", None), getattr(self, "l_auto_state", None)):
+            try:
+                w.configure(bg=bg, fg=("#ffffff" if on else "#d5dae1"))
+            except Exception:
+                pass
+        try:
+            self.l_auto.configure(
+                text=("🤖 AUTO 모드 실행 중 — 감시 중" if on else "🤖 AUTO 모드 꺼짐"),
+                bg=bg, fg="#ffffff")
+        except Exception:
+            pass
+        try:                       # ttk.Button 은 bg/fg 를 받지 않는다 — 글자만 바꾼다
+            self.b_auto.configure(text=("■ AUTO 모드 끄기" if on else "Auto 모드 켜기"))
+        except Exception:
+            pass
+        try:
+            folder = self.v["watch_dir"].get().strip() or str(sm.입력)
+            self.l_auto_state.configure(
+                text=(("● 감시 중 · 새 영상이 다 쓰이면 자동으로 자르고 올립니다 — " + folder) if on
+                      else "새 녹화를 자동으로 자르려면 위 [Auto 모드 켜기]를 누르세요"))
+        except Exception:
+            pass
+
+    def pick_watch_dir(self):
+        p = filedialog.askdirectory(title="감시 폴더", initialdir=self.v["watch_dir"].get() or None)
+        if p:
+            self.v["watch_dir"].set(p)
+            self.refresh_auto_bar()
+
+    def toggle_auto(self):
+        on = not bool(self.v["watch"].get())
+        self.v["watch"].set(on)
+        try:
+            self.app.toggle_watch()
+        except Exception as e:
+            self.app.log(f"※ Auto 모드를 바꾸지 못했습니다: {e}")
+        self.refresh_auto_bar()
+
+    # ---- 0-2) 영상 손질 — v1.4.0 기능을 첫 화면에 (v1.4.1)
+    def _build_tools_card(self):
+        b = card(self, "영상 손질 · 가이드", "v1.4.0 기능")
+        b.grid_columnconfigure(0, weight=1)
+        self.v_silence = self._app_var("v_silence", tk.BooleanVar, False)
+        self.v_loud = self._app_var("v_loud", tk.BooleanVar, True)
+        self.v_safezone = self._app_var("v_safezone", tk.BooleanVar, False)
+        self.v_subfx = self._app_var("v_subfx", tk.StringVar, "팝")
+        row = tk.Frame(b, bg=CARD)
+        row.grid(row=0, column=0, sticky="ew")
+        self.chk_silence = uw.BigCheck(row, text="무음 컷", variable=self.v_silence, bg=CARD,
+                                       fg=TEXT, font=F_BODY, command=self._tool_changed)
+        self.chk_silence.pack(side="left")
+        self.chk_loud = uw.BigCheck(row, text="음량 -14 LUFS", variable=self.v_loud, bg=CARD,
+                                    fg=TEXT, font=F_BODY, command=self._tool_changed)
+        self.chk_loud.pack(side="left", padx=(14, 0))
+        self.chk_safezone = uw.BigCheck(row, text="쇼츠 안전영역", variable=self.v_safezone,
+                                        bg=CARD, fg=TEXT, font=F_BODY,
+                                        command=self._tool_changed)
+        self.chk_safezone.pack(side="left", padx=(14, 0))
+        tk.Label(row, text="자막 효과", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left",
+                                                                         padx=(14, 0))
+        self.cb_subfx = ttk.Combobox(row, textvariable=self.v_subfx, width=8, state="readonly",
+                                     values=["없음", "팝", "카라오케"], font=F_BODY)
+        self.cb_subfx.pack(side="left", padx=(6, 0))
+        self.cb_subfx.bind("<<ComboboxSelected>>", lambda _e: self._tool_changed())
+
+    def _tool_changed(self):
+        try:
+            self.app.save_state()
+        except Exception:
+            pass
+        try:
+            self.app.schedule_preview(force=True)
+        except Exception:
+            pass
+
+    # ---- 1) 원본 영상 — [📂 파일 선택] 이 맨 위에 또렷하게 (v1.4.1)
+    def _build_video_card(self):
         v = self.v
-        b = card(self, "원본 영상", "16:9 비율·해상도를 그대로 지킵니다")
+        b = card(self, "원본 영상", "16:9 그대로")
+        b.grid_columnconfigure(0, weight=1)
+        top = tk.Frame(b, bg=CARD)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        tk.Label(top, text="영상 파일", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        self.b_pick = ttk.Button(top, text="📁 파일 선택", command=self.pick_video)
+        self.b_pick.pack(side="left", padx=(10, 0))
+        self.l_dur = tk.Label(top, text="", bg=CARD, fg=ACCENT, font=F_BOLD, anchor="w")
+        self.l_dur.pack(side="left", padx=(12, 0))
         f = tk.Frame(b, bg=CARD)
-        f.grid(row=0, column=1, sticky="ew", pady=5)
-        ttk.Entry(f, textvariable=v["video"], font=F_INPUT).pack(side="left", fill="x", expand=True)
-        ttk.Button(f, text="찾기", width=6, command=self.pick_video).pack(side="left", padx=(8, 0))
-        self.l_dur = tk.Label(b, text="", bg=CARD, fg=ACCENT, font=F_BOLD, anchor="w")
-        self.l_dur.grid(row=1, column=1, sticky="w")
-        if v["video"].get():
-            self.show_duration()
-        # v1.2.2 — 쇼츠 탭과 똑같이 유튜브 주소로 바로 받아 원본 영상으로 쓴다
-        tk.Label(b, text="유튜브 링크", bg=CARD, fg=TEXT, font=F_BOLD, anchor="w").grid(
-            row=2, column=0, sticky="w", padx=(0, 12), pady=5)
+        f.grid(row=1, column=0, sticky="ew")
+        self.e_video = ttk.Entry(f, textvariable=v["video"], font=F_INPUT)
+        self.e_video.pack(side="left", fill="x", expand=True)
+        ttk.Button(f, text="✕", width=3,
+                   command=lambda: v["video"].set("")).pack(side="left", padx=(5, 0))
+        # 유튜브 주소로 받아 바로 원본 영상으로
         uf = tk.Frame(b, bg=CARD)
-        uf.grid(row=2, column=1, sticky="ew", pady=5)
-        ttk.Entry(uf, textvariable=v["url"], font=F_INPUT).pack(side="left", fill="x", expand=True)
-        self.b_ytdl = ttk.Button(uf, text="⬇️ 유튜브 받기", command=self.download_youtube)
-        self.b_ytdl.pack(side="left", padx=(8, 0))
+        uf.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        tk.Label(uf, text="유튜브 링크", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        ttk.Entry(uf, textvariable=v["url"], font=F_INPUT).pack(side="left", fill="x", expand=True,
+                                                                padx=(10, 0))
+        self.b_ytdl = ttk.Button(uf, text="⬇️ 받기", command=self.download_youtube)
+        self.b_ytdl.pack(side="left", padx=(6, 0))
         self.dl_text = tk.StringVar(value="")
         self.l_dl = tk.Label(b, textvariable=self.dl_text, bg=CARD, fg=ACCENT, font=F_SMALL,
-                             anchor="w", justify="left", wraplength=430)
-        self.l_dl.grid(row=3, column=1, sticky="ew")
-        tk.Label(b, text="유튜브 주소를 붙여넣고 [⬇️ 유튜브 받기]를 누르면 1080p 이하 mp4 로 받아 "
-                         "위 '원본 영상'에 바로 잡힙니다.",
-                 bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left", wraplength=430).grid(
-            row=4, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+                             anchor="w")
+        self.l_dl.grid(row=3, column=0, sticky="ew")
+        if v["video"].get():
+            self.show_duration()
 
-        b = card(self, "구간 자르기 (한 번에 5개)", "20:10 · 1020 · 45 · 1:05:10 — 길이 칸도 같이 맞춰집니다")
+    # ---- 2) 구간 자르기 — 기본 4개, [＋ 구간 추가] 로 늘림 (v1.4.1)
+    def _build_segment_card(self):
+        b = card(self, "구간 자르기", "기본 4개 · ＋ 로 추가")
+        b.grid_columnconfigure(0, weight=1)
+        self.seg_host = tk.Frame(b, bg=CARD)
+        self.seg_host.grid(row=0, column=0, sticky="ew")
         self.seg_labels = {}
         self.seg_entries = {}
         self.art_labels = {}
-        for i in range(1, lm.SEGMENTS + 1):
-            r = (i - 1) * 2
-            row = tk.Frame(b, bg=CARD)
-            row.grid(row=r, column=0, columnspan=4, sticky="ew", pady=(1, 0))
-            BigCheck = uw.BigCheck
-            BigCheck(row, text=f"구간 {i}", variable=v[f"s{i}_on"], bg=CARD, fg=TEXT,
-                     font=F_BOLD, pady=1).pack(side="left")
-            uw.BigRadio(row, text="", variable=self.pv_row, value=i, bg=CARD, size=20,
-                        pady=1, command=self.on_pv_row).pack(side="left", padx=(6, 2))
-            tk.Label(row, text="시작", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            e_start = ttk.Entry(row, textvariable=v[f"s{i}_start"], width=8, font=F_INPUT)
-            e_start.pack(side="left", padx=(3, 5))
-            tk.Label(row, text="끝", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            e_end = ttk.Entry(row, textvariable=v[f"s{i}_end"], width=8, font=F_INPUT)
-            e_end.pack(side="left", padx=(3, 5))
-            # v1.3.2 — '길이' 칸: 시작·끝을 적으면 길이가, 길이를 적으면 끝이 저절로 맞춰집니다
-            tk.Label(row, text="길이", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            e_len = ttk.Entry(row, textvariable=v[f"s{i}_len"], width=7, font=F_INPUT)
-            e_len.pack(side="left", padx=(3, 4))
-            # v1.3.0 — 칸을 누르면 그 칸이 '미리보기 기준'이 되어 미리보기가 그 시각으로 이동
-            for entry, which in ((e_start, "시작"), (e_end, "끝")):
-                entry.bind("<FocusIn>", lambda _e, i=i, w=which: self.set_basis(i, w))
-                entry.bind("<Button-1>", lambda _e, i=i, w=which: self.set_basis(i, w))
-                entry.bind("<FocusOut>", lambda _e, i=i, w=which: self._format_field(i, w))
-                entry.bind("<Return>", lambda _e, i=i, w=which: self._format_field(i, w))
-                self.seg_entries[(i, which)] = entry
-            e_len.bind("<FocusOut>", lambda _e, i=i: self._format_field(i, "길이"))
-            e_len.bind("<Return>", lambda _e, i=i: self._format_field(i, "길이"))
-            self.seg_entries[(i, "길이")] = e_len
-            lb = tk.Label(row, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w", width=8)
-            lb.pack(side="left")
-            self.seg_labels[i] = lb
-            # v1.4.0 — 기사 원고: 첫 줄이 제목, [📄] 로 .txt 를 고르면 이 구간의 기사가 됩니다
-            arow = tk.Frame(b, bg=CARD)
-            arow.grid(row=r + 1, column=0, columnspan=4, sticky="ew", pady=(0, 5))
-            # v1.4.0 — 이 구간의 시작/끝 지점으로 미리보기를 바로 옮깁니다
-            ttk.Button(arow, text="▶시작", width=6,
-                       command=lambda i=i: self.goto_seg(i, "시작")).pack(side="left", padx=(24, 2))
-            ttk.Button(arow, text="▶끝", width=5,
-                       command=lambda i=i: self.goto_seg(i, "끝")).pack(side="left", padx=(2, 8))
-            tk.Label(arow, text="기사", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(0, 4))
-            alab = tk.Label(arow, textvariable=v[f"art{i}"], bg=CARD, fg=TEXT, font=F_SMALL,
-                            anchor="w", width=34)
-            alab.pack(side="left")
-            self.art_labels[i] = alab
-            ttk.Button(arow, text="📄 .txt", width=7,
-                       command=lambda i=i: self.load_article_file(i)).pack(side="left", padx=(4, 0))
-            ttk.Button(arow, text="✕", width=3,
-                       command=lambda i=i: self.clear_article(i)).pack(side="left", padx=(3, 0))
-        base = lm.SEGMENTS * 2
+        self._seg_rows = {}
+        for i in range(1, self.nseg + 1):
+            self._add_seg_row(i)
         tools = tk.Frame(b, bg=CARD)
-        tools.grid(row=base, column=0, columnspan=4, sticky="ew", pady=(7, 2))
-        ttk.Button(tools, text="🔍 기사로 구간 찾기", command=self.find_by_articles).pack(side="left")
-        ttk.Button(tools, text="📄 기사 4개 한 번에 (.txt · --- 구분)",
+        tools.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.b_add_seg = ttk.Button(tools, text="＋ 구간 추가", command=self.add_segment)
+        self.b_add_seg.pack(side="left")
+        ttk.Button(tools, text="🔍 기사로 구간 찾기",
+                   command=self.find_by_articles).pack(side="left", padx=(8, 0))
+        ttk.Button(tools, text="📄 기사 여러 개",
                    command=self.load_articles_bundle).pack(side="left", padx=(8, 0))
-        ttk.Button(tools, text="전체 구간", command=self.reset_range).pack(side="left", padx=(8, 0))
-        ttk.Button(tools, text="✕ 지우기", command=self.clear_segments).pack(side="left", padx=(8, 0))
-        tk.Label(b, textvariable=self.article_note, bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=560).grid(row=base + 1, column=0, columnspan=4,
-                                                     sticky="ew", pady=(2, 0))
+        ttk.Button(tools, text="전체 구간",
+                   command=self.reset_range).pack(side="left", padx=(8, 0))
+        ttk.Button(tools, text="✕ 지우기",
+                   command=self.clear_segments).pack(side="left", padx=(8, 0))
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=560).grid(row=base + 2, column=0, columnspan=4,
-                                                     sticky="ew", pady=(4, 0))
-        tk.Label(b, textvariable=self.found_text, bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=560).grid(row=base + 3, column=0, columnspan=4,
-                                                     sticky="ew")
-        for i in range(1, lm.SEGMENTS + 1):
-            for key in (f"s{i}_start", f"s{i}_end"):
-                v[key].trace_add("write", lambda *_a: self._update_seg_labels())
-            for which, sfx in (("시작", "start"), ("끝", "end")):
-                v[f"s{i}_{sfx}"].trace_add(
-                    "write", lambda *_a, i=i, w=which: self._time_typed(i, w))
-            # 길이 칸 — 시작·끝이 바뀌면 길이를, 길이가 바뀌면 끝을 다시 계산 (v1.3.2)
-            for key in (f"s{i}_start", f"s{i}_end"):
-                v[key].trace_add("write", lambda *_a, i=i: self._update_len_from_range(i))
-            v[f"s{i}_len"].trace_add("write", lambda *_a, i=i: self._apply_len_to_end(i))
+                 justify="left").grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        tk.Label(b, textvariable=self.article_note, bg=CARD, fg=ACCENT, font=F_SMALL,
+                 anchor="w", justify="left").grid(row=3, column=0, sticky="ew")
+        tk.Label(b, textvariable=self.found_text, bg=CARD, fg=ACCENT, font=F_SMALL,
+                 anchor="w", justify="left").grid(row=4, column=0, sticky="ew")
+        self._update_add_button()
+
+    def _add_seg_row(self, i):
+        """구간 한 줄 — 시각 칸과 ▶시작/▶끝 보기 단추를 한 줄에 (v1.4.1)"""
+        v = self.v
+        narrow = str(getattr(self.app, "layout", "2")) == "3"
+        row = tk.Frame(self.seg_host, bg=CARD)
+        row.pack(fill="x", pady=(0, 1))
+        self._seg_rows[i] = row
+        line1 = tk.Frame(row, bg=CARD)
+        line1.pack(fill="x")
+        uw.BigCheck(line1, text=f"구간 {i}", variable=v[f"s{i}_on"], bg=CARD, fg=TEXT,
+                    font=F_BOLD, pady=1).pack(side="left")
+        uw.BigRadio(line1, text="", variable=self.pv_row, value=i, bg=CARD, size=18,
+                    pady=1, command=self.on_pv_row).pack(side="left", padx=(2, 8))
+        for text, key, width in (("시작", "start", 7), ("끝", "end", 7), ("길이", "len", 6)):
+            tk.Label(line1, text=text, bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+            e = ttk.Entry(line1, textvariable=v[f"s{i}_{key}"], width=width, font=F_INPUT)
+            e.pack(side="left", padx=(3, 6))
+            self.seg_entries[(i, text)] = e
+        if not narrow:
+            # 2단 — 보기 단추까지 같은 줄에 놓아 줄 수를 줄입니다
+            ttk.Button(line1, text="▶시작", width=6,
+                       command=lambda i=i: self.goto_seg(i, "시작")).pack(side="left", padx=(2, 2))
+            ttk.Button(line1, text="▶끝", width=5,
+                       command=lambda i=i: self.goto_seg(i, "끝")).pack(side="left", padx=(2, 8))
+        lb = tk.Label(line1, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w", width=7)
+        lb.pack(side="left")
+        self.seg_labels[i] = lb
+        # 둘째 줄 — 좁은 화면의 보기 단추 + 기사 원고
+        line2 = tk.Frame(row, bg=CARD)
+        line2.pack(fill="x", pady=(0, 3))
+        tk.Frame(line2, bg=CARD, width=22).pack(side="left")
+        if narrow:
+            ttk.Button(line2, text="▶시작", width=6,
+                       command=lambda i=i: self.goto_seg(i, "시작")).pack(side="left", padx=(0, 3))
+            ttk.Button(line2, text="▶끝", width=5,
+                       command=lambda i=i: self.goto_seg(i, "끝")).pack(side="left", padx=(0, 8))
+        tk.Label(line2, text="기사", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(0, 4))
+        alab = tk.Label(line2, textvariable=v[f"art{i}"], bg=CARD, fg=TEXT, font=F_SMALL,
+                        anchor="w", width=26)
+        alab.pack(side="left")
+        self.art_labels[i] = alab
+        ttk.Button(line2, text="📄 .txt", width=7,
+                   command=lambda i=i: self.load_article_file(i)).pack(side="left", padx=(4, 0))
+        ttk.Button(line2, text="✕", width=3,
+                   command=lambda i=i: self.clear_article(i)).pack(side="left", padx=(3, 0))
+        self._bind_seg(i)
+
+    def _bind_seg(self, i):
+        v = self.v
+        start_e = self.seg_entries.get((i, "시작"))
+        end_e = self.seg_entries.get((i, "끝"))
+        len_e = self.seg_entries.get((i, "길이"))
+        for entry, which in ((start_e, "시작"), (end_e, "끝")):
+            if entry is None:
+                continue
+            entry.bind("<FocusIn>", lambda _e, i=i, w=which: self.set_basis(i, w))
+            entry.bind("<Button-1>", lambda _e, i=i, w=which: self.set_basis(i, w))
+            entry.bind("<FocusOut>", lambda _e, i=i, w=which: self._format_field(i, w))
+            entry.bind("<Return>", lambda _e, i=i, w=which: self._format_field(i, w))
+        if len_e is not None:
+            len_e.bind("<FocusOut>", lambda _e, i=i: self._format_field(i, "길이"))
+            len_e.bind("<Return>", lambda _e, i=i: self._format_field(i, "길이"))
+        for key in (f"s{i}_start", f"s{i}_end"):
+            v[key].trace_add("write", lambda *_a: self._update_seg_labels())
+        for which, sfx in (("시작", "start"), ("끝", "end")):
+            v[f"s{i}_{sfx}"].trace_add(
+                "write", lambda *_a, i=i, w=which: self._time_typed(i, w))
+        for key in (f"s{i}_start", f"s{i}_end"):
+            v[key].trace_add("write", lambda *_a, i=i: self._update_len_from_range(i))
+        v[f"s{i}_len"].trace_add("write", lambda *_a, i=i: self._apply_len_to_end(i))
+
+    def add_segment(self):
+        """[＋ 구간 추가] — 구간 칸을 하나 더 (최대 8개)"""
+        if self.nseg >= NSEG:
+            return
+        self.nseg += 1
+        self._add_seg_row(self.nseg)
+        self._build_seg_upload_rows(self.nseg)
+        self._update_add_button()
         self._update_seg_labels()
-        hint(b, base + 4,
-             "기사 원고를 넣고 [🔍 기사로 구간 찾기]를 누르면, 각 기사의 첫 문장과 마지막 문장을 "
-             "영상 음성과 대조해 시작·끝을 채웁니다. 기사 첫 줄은 그 구간의 유튜브 제목으로도 쓰입니다.")
-        hint(b, base + 5, "구간을 여러 개 켜면 파일이 구간마다 하나씩(_구간1.mp4 …) 만들어집니다."
-                         " 말자막을 끄면 음성 인식 없이 훨씬 빨리 만듭니다.")
+        for _i in range(1, self.nseg + 1):
+            self._update_len_from_range(_i)
+        self.app.log(f"  · 구간 {self.nseg} 칸을 추가했습니다.")
+        try:
+            self.app.save_state()
+        except Exception:
+            pass
 
-        for i in (1, 2):
-            b = card(self, f"로고 {i}", "위치 6가지 + 가로·세로 미세 이동(px)")
-            uw.BigCheck(b, text="사용", variable=v[f"l{i}_on"], bg=CARD, fg=TEXT,
-                        font=F_BODY).grid(row=0, column=0, sticky="w", pady=4)
-            f = tk.Frame(b, bg=CARD)
-            f.grid(row=0, column=1, columnspan=3, sticky="ew", pady=5)
-            ttk.Entry(f, textvariable=v[f"l{i}_path"], font=F_INPUT).pack(side="left", fill="x", expand=True)
-            ttk.Button(f, text="찾기", width=6,
-                       command=lambda i=i: self.pick_logo(i)).pack(side="left", padx=(8, 0))
-            ttk.Button(f, text="✕", width=3, command=lambda i=i: v[f"l{i}_path"].set("")).pack(
-                side="left", padx=(4, 0))
-            row = tk.Frame(b, bg=CARD)
-            row.grid(row=1, column=1, columnspan=3, sticky="ew", pady=(4, 4))
-            tk.Label(row, text="크기%", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            ttk.Spinbox(row, from_=10, to=300, increment=5, width=6, textvariable=v[f"l{i}_scale"],
-                        font=F_INPUT).pack(side="left", padx=(4, 12))
-            tk.Label(row, text="위치", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            ttk.Combobox(row, textvariable=v[f"l{i}_pos"], values=list(self.POSITIONS), width=9,
-                         state="readonly", font=F_BODY).pack(side="left", padx=(4, 12))
-            tk.Label(row, text="가로", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            ttk.Spinbox(row, from_=-800, to=800, increment=10, width=6,
-                        textvariable=v[f"l{i}_x"], font=F_INPUT).pack(side="left", padx=(4, 10))
-            tk.Label(row, text="세로", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            ttk.Spinbox(row, from_=-800, to=800, increment=10, width=6,
-                        textvariable=v[f"l{i}_y"], font=F_INPUT).pack(side="left", padx=(4, 0))
+    def _update_add_button(self):
+        try:
+            full = self.nseg >= NSEG
+            self.b_add_seg.configure(state=("disabled" if full else "normal"),
+                                     text=(f"구간 {NSEG}개 — 최대" if full else "＋ 구간 추가"))
+        except Exception:
+            pass
 
-        b = card(self, "말자막", "쇼츠와 같은 음성 인식·스타일·글꼴")
-        uw.BigCheck(b, text="말자막 넣기 (끄면 음성 인식 없이 빠르게 제작)", variable=v["sub"],
-                    bg=CARD, fg=TEXT, font=F_BODY).grid(row=0, column=1, sticky="w", pady=4)
-        label(b, 1, "스타일")
-        ttk.Combobox(b, textvariable=v["style"], values=list(STYLE_LABELS.values()), state="readonly",
-                     font=F_BODY).grid(row=1, column=1, sticky="w", pady=5)
-        row = tk.Frame(b, bg=CARD)
-        row.grid(row=2, column=1, sticky="ew", pady=4)
-        tk.Label(row, text="크기", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-        ttk.Spinbox(row, from_=24, to=200, increment=4, width=5, textvariable=v["size"],
-                    font=F_INPUT).pack(side="left", padx=(4, 12))
-        tk.Label(row, text="아래 여백", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-        ttk.Spinbox(row, from_=0, to=300, increment=4, width=5, textvariable=v["gap"],
-                    font=F_INPUT).pack(side="left", padx=(4, 12))
-        tk.Label(row, text="최대 글자", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-        ttk.Spinbox(row, from_=8, to=60, width=5, textvariable=v["maxchars"],
-                    font=F_INPUT).pack(side="left", padx=(4, 0))
-        row = tk.Frame(b, bg=CARD)
-        row.grid(row=3, column=1, sticky="ew", pady=4)
+    # ---- 3) 로고 — 2단은 한 줄(1열)로, 3단은 두 줄로 (v1.4.1)
+    def _build_logo_card(self, i):
+        v = self.v
+        b = card(self, f"로고 {i}", "6자리 · 이동(px)")
+        b.grid_columnconfigure(0, weight=1)
+        narrow = str(getattr(self.app, "layout", "2")) == "3"
+        line = tk.Frame(b, bg=CARD)
+        line.grid(row=0, column=0, sticky="ew", pady=(0, 2))
+        uw.BigCheck(line, text="사용", variable=v[f"l{i}_on"], bg=CARD, fg=TEXT,
+                    font=F_BODY).pack(side="left")
+        ttk.Entry(line, textvariable=v[f"l{i}_path"], font=F_INPUT, width=8).pack(
+            side="left", fill="x", expand=True, padx=(8, 4))
+        ttk.Button(line, text="찾기", width=4,
+                   command=lambda i=i: self.pick_logo(i)).pack(side="left")
+        ttk.Button(line, text="✕", width=2,
+                   command=lambda i=i: v[f"l{i}_path"].set("")).pack(side="left",
+                                                                   padx=(3, 0))
+        nums = line if not narrow else tk.Frame(b, bg=CARD)
+        if narrow:
+            nums.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        else:
+            tk.Frame(line, bg=CARD, width=8).pack(side="left")
+        tk.Label(nums, text="크기%", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Spinbox(nums, from_=10, to=300, increment=5, width=3, textvariable=v[f"l{i}_scale"],
+                    font=F_SMALL).pack(side="left", padx=(3, 6))
+        tk.Label(nums, text="위치", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Combobox(nums, textvariable=v[f"l{i}_pos"], values=list(self.POSITIONS), width=6,
+                     state="readonly", font=F_SMALL).pack(side="left", padx=(3, 6))
+        tk.Label(nums, text="가로", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Spinbox(nums, from_=-800, to=800, increment=10, width=3,
+                    textvariable=v[f"l{i}_x"], font=F_SMALL).pack(side="left", padx=(3, 6))
+        tk.Label(nums, text="세로", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Spinbox(nums, from_=-800, to=800, increment=10, width=3,
+                    textvariable=v[f"l{i}_y"], font=F_SMALL).pack(side="left", padx=(3, 0))
+
+    # ---- 4) 말자막 — 인식 모델을 맨 위에 (v1.4.1)
+    def _build_subtitle_card(self):
+        v = self.v
+        b = card(self, "말자막", "쇼츠와 같은 음성 인식")
+        b.grid_columnconfigure(1, weight=1)
+        uw.BigCheck(b, text="말자막 넣기 (끄면 인식 없이 빠르게)", variable=v["sub"],
+                    bg=CARD, fg=TEXT, font=F_BODY).grid(row=0, column=0, columnspan=2,
+                                                        sticky="w", pady=(0, 2))
+        uw.BigCheck(b, text="반응형 (말하는 단어 강조)", variable=v["react"], bg=CARD, fg=TEXT,
+                    font=F_BODY).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        # 음성 인식 모델 — 예전처럼 고를 수 있게 되살림
+        mrow = tk.Frame(b, bg=CARD)
+        mrow.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        tk.Label(mrow, text="음성 인식 모델", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        self.cb_model = ttk.Combobox(mrow, textvariable=v["model"], width=14, font=F_BODY,
+                                     values=list(MODEL_CHOICES))
+        self.cb_model.pack(side="left", padx=(8, 6))
+        self.cb_model.bind("<<ComboboxSelected>>", lambda _e: self.refresh_model_note())
+        ttk.Button(mrow, text="받기", width=5,
+                   command=lambda: self.app.check_setup(ask=True)).pack(side="left")
+        self.l_model_note = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                                     justify="left")
+        self.l_model_note.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self.refresh_model_note()
+
+        row1 = tk.Frame(b, bg=CARD)
+        row1.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        tk.Label(row1, text="모양", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        cb = ttk.Combobox(row1, textvariable=v["style"], values=list(STYLE_LABELS.values()),
+                          width=16, state="readonly", font=F_BODY)
+        cb.pack(side="left", padx=(6, 12))
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.on_style())
+
+        row2 = tk.Frame(b, bg=CARD)
+        row2.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        tk.Label(row2, text="크기", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Spinbox(row2, from_=24, to=200, increment=4, width=5, textvariable=v["size"],
+                    font=F_INPUT).pack(side="left", padx=(3, 10))
+        tk.Label(row2, text="아래 여백", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Spinbox(row2, from_=0, to=300, increment=4, width=5, textvariable=v["gap"],
+                    font=F_INPUT).pack(side="left", padx=(3, 10))
+        tk.Label(row2, text="최대 글자", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Spinbox(row2, from_=8, to=60, width=5, textvariable=v["maxchars"],
+                    font=F_INPUT).pack(side="left", padx=(3, 0))
+
+        row3 = tk.Frame(b, bg=CARD)
+        row3.grid(row=6, column=0, columnspan=2, sticky="ew")
         for text, key in (("글자색", "color"), ("박스색", "bar"), ("강조색", "hi")):
-            box = tk.Frame(row, bg=CARD)
+            box = tk.Frame(row3, bg=CARD)
             box.pack(side="left", padx=(0, 10))
-            ttk.Button(box, text=text, width=7,
-                       command=lambda key=key: ask_color(self, v[key], text)).pack(side="left")
+            ttk.Button(box, text=text, width=6,
+                       command=lambda key=key, text=text: ask_color(self, v[key], text)).pack(side="left")
             sw = tk.Label(box, text="  ", bg="#" + (v[key].get() or "FFFFFF"), width=2,
                           relief="solid", bd=1)
             sw.pack(side="left", padx=(4, 0))
             v[key].trace_add("write", lambda *_a, sw=sw, key=key: self._swatch(sw, v[key].get()))
-        uw.BigCheck(b, text="반응형 (지금 말하는 단어 강조)", variable=v["react"], bg=CARD,
-                    fg=TEXT, font=F_BODY).grid(row=4, column=1, sticky="w", pady=4)
 
-        b = card(self, "유튜브", "16:9 는 #Shorts 태그를 붙이지 않습니다")
-        uw.BigCheck(b, text="제작 후 유튜브에 올리기", variable=v["yt"], bg=CARD, fg=TEXT,
-                    font=F_BODY).grid(row=0, column=1, sticky="w", pady=4)
-        label(b, 1, "공개")
-        ttk.Combobox(b, textvariable=v["privacy"], values=list(PRIVACY_LABELS.values()),
-                     state="readonly", width=18, font=F_BODY).grid(row=1, column=1, sticky="w", pady=4)
-        label(b, 2, "설명")
-        ttk.Entry(b, textvariable=v["desc"], font=F_INPUT).grid(row=2, column=1, sticky="ew", pady=4)
-        label(b, 3, "태그")
-        ttk.Entry(b, textvariable=v["tags"], font=F_INPUT).grid(row=3, column=1, sticky="ew", pady=4)
-        self.l_thumb = tk.Label(b, text=self._thumb_text(), bg=CARD, fg=MUTED, font=F_SMALL,
-                                anchor="w", justify="left", wraplength=420)
-        self.l_thumb.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(4, 0))
-        # v1.2.3 — 구간 1~4 마다 유튜브 제목·썸네일을 따로 (올릴 때 그 구간 것 먼저, 비면 위 공통 값)
-        tk.Label(b, text="구간별 제목·썸네일", bg=CARD, fg=HEAD, font=F_BOLD, anchor="w").grid(
-            row=5, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+    def refresh_model_note(self):
+        """지금 어떤 음성 인식 모델이 쓰이는지 한 줄로"""
+        try:
+            raw = self.v["model"].get().strip()
+            model, beam = sm.whisper_settings({"모델": raw})
+            where = "GPU 가속" if sm.has_fast_gpu() else "CPU"
+            pick = "자동" if raw.lower() in sm.AUTO_WORDS else "직접 선택"
+            self.l_model_note.configure(text=f"지금: {model} · beam {beam} ({where}, {pick})")
+        except Exception:
+            pass
+
+    def on_style(self):
+        self.app.schedule_preview()
+        self.app.sync_style_controls()
+
+    def pick_sub_font(self):
+        self.app.pick_font(self.v_sfont, "자막")
+
+    # ---- 5) 구간별 제목·썸네일 — 라벨 '제목' + 큰 썸네일 미리보기 (v1.4.1)
+    def _build_seg_upload_card(self):
+        b = card(self, "구간별 제목 · 썸네일", "비우면 공통 값")
         self.seg_thumb_label = {}
-        for i in range(1, lm.SEGMENTS + 1):
-            row = tk.Frame(b, bg=CARD)
-            row.grid(row=6 + (i - 1) * 2, column=0, columnspan=4, sticky="ew", pady=(2, 0))
-            tk.Label(row, text=f"구간 {i}", bg=CARD, fg=MUTED, font=F_SMALL, width=5,
-                     anchor="w").pack(side="left")
-            ttk.Entry(row, textvariable=v[f"yt{i}_title"], font=F_INPUT).pack(
-                side="left", fill="x", expand=True)
-            ttk.Button(row, text="🖼", width=3,
-                       command=lambda i=i: self.pick_seg_thumb(i)).pack(side="left", padx=(6, 0))
-            ttk.Button(row, text="✕", width=2,
-                       command=lambda i=i: self.clear_seg_thumb(i)).pack(side="left", padx=(3, 0))
-            lb = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                          justify="left", wraplength=520)
-            lb.grid(row=7 + (i - 1) * 2, column=0, columnspan=4, sticky="ew")
-            self.seg_thumb_label[i] = lb
-            v[f"yt{i}_thumb"].trace_add("write", lambda *_a: self.refresh_seg_thumbs())
+        self._segup_host = b
+        self._segup_cols = 1 if str(getattr(self.app, "layout", "2")) == "3" else 2
+        for c in range(self._segup_cols):
+            b.grid_columnconfigure(c, weight=1, uniform="segup")
+        for i in range(1, self.nseg + 1):
+            self._build_seg_upload_rows(i)
         self.refresh_seg_thumbs()
-        hint(b, 6 + lm.SEGMENTS * 2,
-             "제목을 비우면 파일 이름으로, 썸네일을 비우면 [썸네일 제작] 탭의 공통 썸네일로 올립니다."
-             " 🖼 = 그 구간 썸네일 고르기 · ✕ = 지우기")
+        self.l_thumb = tk.Label(b, text=self._thumb_text(), bg=CARD, fg=MUTED, font=F_SMALL,
+                                anchor="w", justify="left")
+        self.l_thumb.grid(row=(NSEG + self._segup_cols - 1) // self._segup_cols + 1, column=0,
+                          columnspan=self._segup_cols, sticky="ew", pady=(2, 0))
 
-        b = card(self, "출력", "완성 폴더에 MP4 로 저장")
+    def _build_seg_upload_rows(self, i):
+        b = self._segup_host
+        v = self.v
+        cols = self._segup_cols
+        r, c = divmod(i - 1, cols)
+        cell = tk.Frame(b, bg=CARD, highlightbackground=CARD_LINE, highlightthickness=1,
+                        padx=10, pady=7)
+        cell.grid(row=r, column=c, sticky="nsew", padx=(0, 8), pady=(0, 8))
+        try:
+            cell.grid_columnconfigure(0, weight=1)
+        except Exception:
+            pass
+        tk.Label(cell, text=f"구간 {i}", bg=CARD, fg=HEAD, font=F_BOLD, anchor="w").grid(
+            row=0, column=0, columnspan=2, sticky="ew")
+        tr = tk.Frame(cell, bg=CARD)
+        tr.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 4))
+        tk.Label(tr, text="제목", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        ttk.Entry(tr, textvariable=v[f"yt{i}_title"], font=F_INPUT).pack(
+            side="left", fill="x", expand=True, padx=(6, 0))
+        box = tk.Frame(cell, bg="#0f1115", width=self.THUMB_W + 2, height=self.THUMB_H + 2,
+                       highlightbackground=CARD_LINE, highlightthickness=1)
+        box.grid(row=2, column=0, sticky="w")
+        try:
+            box.pack_propagate(False)
+        except Exception:
+            pass
+        lb = tk.Label(box, bg="#0f1115", fg="#8b96a3", font=F_SMALL, text="썸네일 없음",
+                      justify="center")
+        lb.pack(fill="both", expand=True)
+        self.seg_thumb_label[i] = lb
+        side = tk.Frame(cell, bg=CARD)
+        side.grid(row=2, column=1, sticky="nw", padx=(8, 0))
+        ttk.Button(side, text="🖼 선택", width=8,
+                   command=lambda i=i: self.pick_seg_thumb(i)).pack(anchor="w")
+        ttk.Button(side, text="✨ 자동", width=8,
+                   command=lambda i=i: self.auto_seg_thumb(i)).pack(anchor="w", pady=(3, 0))
+        ttk.Button(side, text="✕ 지우기", width=8,
+                   command=lambda i=i: self.clear_seg_thumb(i)).pack(anchor="w", pady=(3, 0))
+        v[f"yt{i}_thumb"].trace_add("write", lambda *_a: self.refresh_seg_thumbs())
+
+    THUMB_W, THUMB_H = 150, 84
+
+    def _thumb_photo(self, path):
+        """썸네일 그림 — Pillow 가 없으면 글자로 대신"""
+        try:
+            from PIL import Image, ImageTk
+            im = Image.open(path).convert("RGB")
+            im.thumbnail((self.THUMB_W, self.THUMB_H))
+            return ImageTk.PhotoImage(im)
+        except Exception:
+            return None
+
+    def auto_seg_thumb(self, i):
+        """구간 i 의 첫 화면으로 썸네일을 지금 만들어 바로 보여 줍니다"""
+        video = self.video_path()
+        if video is None:
+            messagebox.showwarning("썸네일", "먼저 원본 영상을 고르세요.")
+            return
+        try:
+            txt = self.v[f"s{i}_start"].get().strip()
+            start = lm.parse_timecode(txt) if txt else 0.0
+        except ValueError:
+            start = 0.0
+        title = (self.v.get(f"yt{i}_title").get() or self.v.get(f"art{i}").get() or "").strip()
+        out_dir = Path(self.v["out"].get().strip() or sm.완성) / "썸네일"
+        self.app.log(f"  · 구간 {i} 썸네일을 만드는 중…")
+
+        def work():
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out = out_dir / f"{Path(video).stem}_구간{i}_썸네일.jpg"
+                frame = out_dir / f".구간{i}_frame.png"
+                lm.extract_frame(self.app.ffmpeg, video, start, frame, size=(1280, 720))
+                tm.news_thumb_from_frame(frame, title, out)
+                try:
+                    frame.unlink()
+                except OSError:
+                    pass
+                self.app.q.put(("call", lambda: self._seg_thumb_made(i, out)))
+            except Exception as e:
+                self.app.q.put(f"  ※ 구간 {i} 썸네일을 만들지 못했습니다: {e}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _seg_thumb_made(self, i, path):
+        self.v[f"yt{i}_thumb"].set(str(path))
+        self.refresh_seg_thumbs()
+        self.app.log(f"  · 구간 {i} 썸네일: {Path(path).name}")
+
+    # ---- 6) 출력
+    def _build_output_card(self):
+        b = card(self, "출력", "완성 폴더에 MP4")
+        b.grid_columnconfigure(1, weight=1)
         row = tk.Frame(b, bg=CARD)
-        row.grid(row=0, column=1, sticky="ew", pady=4)
-        ttk.Combobox(row, textvariable=v["size_out"], values=list(lm.SIZES), width=12,
+        row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=2)
+        ttk.Combobox(row, textvariable=self.v["size_out"], values=list(lm.SIZES), width=11,
                      state="readonly", font=F_BODY).pack(side="left")
         tk.Label(row, text="해상도", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(6, 12))
-        ttk.Entry(row, textvariable=v["out"], font=F_INPUT).pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="찾기", width=6, command=self.pick_out).pack(side="left", padx=(6, 0))
+        ttk.Entry(row, textvariable=self.v["out"], font=F_INPUT).pack(side="left", fill="x",
+                                                                     expand=True)
+        ttk.Button(row, text="찾기", width=5, command=self.pick_out).pack(side="left", padx=(6, 0))
         tk.Label(b, textvariable=self.status, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                 justify="left", wraplength=440).grid(row=1, column=0, columnspan=4, sticky="ew",
-                                                      pady=(6, 0))
+                 justify="left").grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
     def _swatch(self, sw, value):
         try:
@@ -456,22 +793,31 @@ class LandscapePanel(tk.Frame):
         self.refresh_seg_thumbs()
 
     def refresh_seg_thumbs(self):
-        for i in range(1, lm.SEGMENTS + 1):
-            lb = getattr(self, "seg_thumb_label", {}).get(i)
-            if lb is None:
-                continue
-            p = (self.v.get(f"yt{i}_thumb").get() or "").strip() if f"yt{i}_thumb" in self.v else ""
+        """구간별 썸네일 — 고른(또는 자동으로 만든) 그림을 칸 안에 바로 보여 줍니다"""
+        photos = getattr(self, "_thumb_photos", None)
+        if photos is None:
+            photos = self._thumb_photos = {}
+        for i, lb in list(getattr(self, "seg_thumb_label", {}).items()):
+            var = self.v.get(f"yt{i}_thumb")
+            p = (var.get() if var is not None else "").strip()
             ok = bool(p) and Path(p).is_file()
             if ok:
-                lb.configure(text=f"     썸네일: {Path(p).name}", fg=ACCENT)
+                ph = self._thumb_photo(p)
+                if ph is not None:
+                    photos[i] = ph
+                    lb.configure(image=ph, text="", fg=ACCENT)
+                else:
+                    lb.configure(image="", text=f"썸네일\n{Path(p).name}", fg=ACCENT)
             else:
-                lb.configure(text=("     썸네일: 없음 — 공통 썸네일을 씁니다" if not p
-                                   else f"     썸네일: {Path(p).name} (파일이 없습니다 — 공통 썸네일)"),
-                             fg=MUTED)
+                photos.pop(i, None)
+                if p:
+                    lb.configure(image="", text=f"파일 없음\n{Path(p).name}", fg=MUTED)
+                else:
+                    lb.configure(image="", text="썸네일 없음\n(올릴 때 자동)", fg="#8b96a3")
 
     def _watch(self):
         for key, var in self.v.items():
-            if key in ("url", "desc", "tags", "privacy", "out"):
+            if key in ("url", "desc", "tags", "privacy", "out", "model"):
                 continue                # 미리보기와 무관한 칸 (v1.2.2 · v1.3.0)
             if key.startswith("yt") or key.startswith("art"):   # 올리기·기사 값 — 미리보기와 무관
                 continue
@@ -535,7 +881,7 @@ class LandscapePanel(tk.Frame):
             self.v["out"].set(p)
 
     def reset_range(self):
-        for i in range(1, lm.SEGMENTS + 1):
+        for i in self._seg_ids():
             self.v[f"s{i}_on"].set(i == 1)
             self.v[f"s{i}_start"].set("")
             self.v[f"s{i}_end"].set("")
@@ -548,7 +894,7 @@ class LandscapePanel(tk.Frame):
         self._update_seg_labels()
 
     def clear_segments(self):
-        for i in range(1, lm.SEGMENTS + 1):
+        for i in self._seg_ids():
             self.v[f"s{i}_on"].set(False)
             self.v[f"s{i}_start"].set("")
             self.v[f"s{i}_end"].set("")
@@ -564,7 +910,7 @@ class LandscapePanel(tk.Frame):
     def segment_settings(self):
         """화면의 구간 5칸만 → 설정 모양 dict (파일을 읽지 않아 빠름)"""
         S = {}
-        for i in range(1, lm.SEGMENTS + 1):
+        for i in self._seg_ids():
             S[f"구간{i}사용"] = bool(self.v[f"s{i}_on"].get())
             S[f"구간{i}시작"] = self.v[f"s{i}_start"].get().strip()
             S[f"구간{i}끝"] = self.v[f"s{i}_end"].get().strip()
@@ -573,6 +919,11 @@ class LandscapePanel(tk.Frame):
     def segments(self, total=None):
         """켜 둔 구간 [(번호, 시작초, 끝초)] — 잘못 적은 값은 ValueError"""
         return lm.enabled_segments(self.segment_settings(), total)
+
+    def _seg_ids(self):
+        """지금 값이 있는 구간 번호 — 화면(기본 4·최대 8)과 검사용 껍데기(1~5) 모두"""
+        have = [i for i in range(1, NSEG + 1) if f"s{i}_on" in self.v]
+        return have or list(range(1, lm.SEGMENTS + 1))
 
     def _seg_text(self, i):
         s = self.v[f"s{i}_start"].get().strip()
@@ -671,7 +1022,7 @@ class LandscapePanel(tk.Frame):
     def set_basis(self, i, which, move=True):
         """'구간 N 시작/끝' 칸을 미리보기 기준으로 — 칸을 누르면 그 시각으로 이동"""
         try:
-            i = max(1, min(lm.SEGMENTS, int(i)))
+            i = max(1, min(NSEG, int(i)))
         except (TypeError, ValueError):
             i = 1
         which = "끝" if str(which).strip() == "끝" else "시작"
@@ -734,7 +1085,7 @@ class LandscapePanel(tk.Frame):
     def articles(self):
         """넣어 둔 기사 [(구간번호, 글)] — 빈 칸은 뺌"""
         out = []
-        for i in range(1, lm.SEGMENTS + 1):
+        for i in self._seg_ids():
             text = (self._articles.get(i) or "").strip()
             if text:
                 out.append((i, text))
@@ -788,11 +1139,11 @@ class LandscapePanel(tk.Frame):
         if not parts:
             messagebox.showwarning("기사 원고", "기사가 없습니다.")
             return
-        for n, part in enumerate(parts[:lm.SEGMENTS], 1):
+        for n, part in enumerate(parts[:NSEG], 1):
             self.set_article(n, part, quiet=True)
-        self.app.log(f"  · 기사 {min(len(parts), lm.SEGMENTS)}개를 구간 1~{min(len(parts), lm.SEGMENTS)} 에 넣었습니다"
+        self.app.log(f"  · 기사 {min(len(parts), NSEG)}개를 구간 1~{min(len(parts), NSEG)} 에 넣었습니다"
                      f" ({Path(path).name})")
-        if len(parts) > lm.SEGMENTS:
+        if len(parts) > NSEG:
             messagebox.showinfo("기사 원고", f"기사 {len(parts)}개 중 앞 4개만 구간에 넣었습니다.")
         self.app.save_state()
 
@@ -1017,7 +1368,7 @@ class LandscapePanel(tk.Frame):
                 pass
 
     def _refresh_found_button(self):
-        found = list(getattr(self, "_found", []) or [])[:lm.SEGMENTS]
+        found = list(getattr(self, "_found", []) or [])[:NSEG]
         if not found:
             self.found_btn_text.set("찾은 구간 끝 보기")
             state = "disabled"
@@ -1035,7 +1386,7 @@ class LandscapePanel(tk.Frame):
 
     def jump_found_end(self):
         """찾은 구간들의 끝을 차례로 — 누를 때마다 다음 구간"""
-        found = list(getattr(self, "_found", []) or [])[:lm.SEGMENTS]
+        found = list(getattr(self, "_found", []) or [])[:NSEG]
         if not found:
             return
         idx = max(0, min(len(found) - 1, int(getattr(self, "_found_i", 0))))
@@ -1141,7 +1492,7 @@ class LandscapePanel(tk.Frame):
             self._clean_frames(keep=None)
             return
         try:
-            img = tk.PhotoImage(file=path)
+            img = tk.PhotoImage(file=path, master=self)
         except Exception:
             return
         try:
@@ -1260,7 +1611,7 @@ class LandscapePanel(tk.Frame):
         self._found_i = 0
         self._writing_time = True
         try:
-            for i in range(1, lm.SEGMENTS + 1):
+            for i in self._seg_ids():
                 hit = next((f for f in ok if int(f["no"]) == i), None)
                 if hit:
                     self.v[f"s{i}_on"].set(True)
@@ -1333,7 +1684,7 @@ class LandscapePanel(tk.Frame):
         style = {v: k for k, v in STYLE_LABELS.items()}.get(self.v["style"].get(), "박스")
         S = lm.load_land_settings()
         segs = self.segment_settings()
-        first = next((segs[f"구간{i}시작"] for i in range(1, lm.SEGMENTS + 1)
+        first = next((segs[f"구간{i}시작"] for i in range(1, NSEG + 1)
                       if segs[f"구간{i}사용"]), "")
         try:
             first_sec = lm.parse_timecode(first) if first else 0.0
@@ -1351,11 +1702,12 @@ class LandscapePanel(tk.Frame):
             "테두리두께": 14, "반응형": bool(self.v["react"].get()),
             "자막여백": num(self.v["gap"].get(), 0, 300, 56),
             "최대글자": int(num(self.v["maxchars"].get(), 8, 60, 24)),
+            "모델": self.v["model"].get().strip() or "자동",
             "유튜브공개": next((k for k, v in PRIVACY_LABELS.items() if v == self.v["privacy"].get()),
                              "private"),
             "유튜브설명": self.v["desc"].get().strip(),
             "유튜브태그": self.v["tags"].get().strip(),
-            **{f"기사{i}": (self._articles.get(i) or "") for i in range(1, lm.SEGMENTS + 1)},
+            **{f"기사{i}": (self._articles.get(i) or "") for i in range(1, NSEG + 1)},
             "썸네일": getattr(self.app, "thumb_file", "") or "",
         })
         S.update(segs)
@@ -1363,6 +1715,9 @@ class LandscapePanel(tk.Frame):
         try:
             main = self.app.settings() if hasattr(self.app, "settings") else {}
             for k in lm.EDIT_KEYS:
+                if k in main:
+                    S[k] = main[k]
+            for k in ("유튜브공개", "유튜브설명", "유튜브태그", "유튜브쇼츠태그"):
                 if k in main:
                     S[k] = main[k]
         except Exception:
@@ -1380,7 +1735,7 @@ class LandscapePanel(tk.Frame):
         out = {k: (bool(var.get()) if isinstance(var, tk.BooleanVar) else var.get())
                for k, var in self.v.items()}
         # v1.4.0 — 기사 원고(여러 줄)는 창설정.json 에 그대로 담아 둡니다
-        out["articles"] = {str(i): (self._articles.get(i) or "") for i in range(1, lm.SEGMENTS + 1)}
+        out["articles"] = {str(i): (self._articles.get(i) or "") for i in range(1, NSEG + 1)}
         return out
 
     def summary(self):
@@ -1455,7 +1810,7 @@ class LandscapePanel(tk.Frame):
             no = int(no)
         except (TypeError, ValueError):
             no = 1
-        no = no if 1 <= no <= lm.SEGMENTS else 1
+        no = no if 1 <= no <= NSEG else 1
         tv = self.v.get(f"yt{no}_title")
         hv = self.v.get(f"yt{no}_thumb")
         title = (tv.get() if tv is not None else "").strip()
@@ -1858,7 +2213,7 @@ class ThumbnailPanel(tk.Frame):
                 if not p.exists():
                     tm.render(t["id"], None, title="", subtitle="", badge="", out=p,
                               size=(tw, th))
-                img = tk.PhotoImage(file=p)
+                img = tk.PhotoImage(file=p, master=self)
             except Exception:
                 continue
             self._tpl_imgs[t["id"]] = img
@@ -1948,7 +2303,7 @@ class ThumbnailPanel(tk.Frame):
                                     if str(s.get("owidth") or "").strip() else None),
                       title_scale=num(s.get("tsize"), 60, 160, 100),
                       pip=bool(s.get("pip", True)))
-            self._tpl_imgs[f"custom:{entry['name']}"] = tk.PhotoImage(file=p)
+            self._tpl_imgs[f"custom:{entry['name']}"] = tk.PhotoImage(file=p, master=self)
             return self._tpl_imgs[f"custom:{entry['name']}"]
         except Exception as e:
             self.app.log(f"  ※ 내 템플릿 '{entry.get('name')}' 미리보기를 그리지 못했습니다: {e}")
@@ -2168,7 +2523,7 @@ class ThumbnailPanel(tk.Frame):
             return
         for i, c in enumerate(cands[:9]):
             try:
-                im = tk.PhotoImage(file=c["path"])
+                im = tk.PhotoImage(file=c["path"], master=self)
                 k = max(1, int(im.width() / 150))
                 im = im.subsample(k, k)
             except Exception:

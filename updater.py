@@ -15,6 +15,7 @@
 
 네트워크·깃허브가 막혀 있으면 조용히 실패하고 창에서 안내만 합니다.
 """
+import hashlib
 import json
 import os
 import platform
@@ -96,6 +97,72 @@ def latest(timeout=8.0):
     if not info["version"]:
         raise RuntimeError("최신 릴리즈에서 버전을 읽지 못했습니다.")
     return info
+
+
+def manifest_name_for(installer_name):
+    """설치 파일 이름 → 옆에 붙는 확인 기록 이름
+
+    Shortmaker-Setup-v1.4.1.exe → Shortmaker-Setup-v1.4.1.manifest.json
+    (빌드할 때 build_installer.py 가 같은 이름으로 만듭니다)
+    """
+    name = str(installer_name or "").strip()
+    base = name[:-4] if name.lower().endswith(".exe") else name
+    return base + ".manifest.json"
+
+
+def sha256_file(path, chunk=1048576):
+    """파일의 sha256 (16진 문자열)"""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def fetch_json(url, timeout=10.0):
+    """작은 JSON 하나 받기 (확인 기록용)"""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def verify_download(path, assets=None, installer_name=None, timeout=10.0):
+    """받은 설치 파일이 릴리즈의 확인 기록(manifest)과 같은지 → (맞음, 사유)
+
+    · 기록이 없으면 (True, '확인 기록 없음') — 예전 릴리즈도 그대로 설치할 수 있게
+    · 크기·sha256 이 다르면 (False, 사유) — 받은 파일을 지우고 다시 받게 합니다
+    """
+    path = Path(path)
+    name = installer_name or path.name
+    mname = manifest_name_for(name)
+    url = ""
+    for a in assets or []:
+        if isinstance(a, dict) and a.get("name") == mname and a.get("url"):
+            url = a["url"]
+            break
+    if not url:
+        return True, "확인 기록 없음"
+    try:
+        data = fetch_json(url, timeout=timeout)
+    except Exception as e:
+        return True, f"확인 기록을 읽지 못함 ({e})"
+    want = str(data.get("sha256") or "").strip().lower()
+    size = int(data.get("size") or 0)
+    if not want and not size:
+        return True, "확인 기록에 해시 없음"
+    try:
+        got_size = path.stat().st_size
+        got = sha256_file(path)
+    except Exception as e:
+        return False, f"받은 파일을 확인하지 못함 ({e})"
+    if size and got_size != size:
+        return False, f"크기 다름 (기록 {size} / 받은 {got_size})"
+    if want and got != want:
+        return False, f"sha256 다름 (기록 {want[:12]}… / 받은 {got[:12]}…)"
+    return True, "sha256 확인"
 
 
 def human_size(n):

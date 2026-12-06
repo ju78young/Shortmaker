@@ -288,7 +288,9 @@ def test_play_panel():
 def test_settings_and_version():
     section("9) 설정.ini·버전·배포 목록")
     S = {k: v for k, v in lm.DEFAULT.items() if k.startswith("기사")}
-    check("설정 기본값에 기사 5칸", len(S) == 5, str(sorted(S)))
+    # v1.4.1 — 구간을 8개까지 늘릴 수 있어 기사 칸도 8개 (기본 4개 표시)
+    check("설정 기본값에 기사 5칸 이상", len(S) >= 5 and all(f"기사{i}" in S for i in range(1, 6)),
+          str(sorted(S)))
     check("기사 기본값은 빈 칸", all(v == "" for v in S.values()), str(S))
 
     import updater
@@ -422,7 +424,8 @@ def test_build_smoke():
     texts = [str(w.kw.get("text") or "") for w in W.made]
     check("구간마다 길이 칸이 있음", all((i, "길이") in p.seg_entries for i in range(1, 5)),
           str(sorted(k for k in p.seg_entries if k[1] == "길이")))
-    check("길이 칸 이름표가 화면에 있음", texts.count("길이") >= lm.SEGMENTS, str(texts.count("길이")))
+    # v1.4.1 — 화면에는 기본 4개만 (남은 칸은 [+ 구간 추가] 로)
+    check("길이 칸 이름표가 화면에 있음", texts.count("길이") >= 4, str(texts.count("길이")))
     check("구간마다 기사 칸이 있음", all(f"art{i}" in p.v for i in range(1, 5)),
           str([k for k in p.v if str(k).startswith("art")]))
     check("기사 파일(.txt) 단추가 화면에 있음", any(".txt" in t for t in texts))
