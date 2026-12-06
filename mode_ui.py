@@ -1822,6 +1822,10 @@ class LandscapePanel(tk.Frame):
         self.set_auto_stage(None, "구간을 찾지 못했습니다")
         self.app.log(f"✖ 기사 구간 찾기 실패: {msg}")
         self._update_seg_labels()
+        if getattr(self, "_auto_start", False):
+            # AUTO 모드는 사람이 화면을 보고 있지 않다 — 창을 띄워 멈추지 않고 기록만 남김
+            self._auto_start = False
+            return
         try:
             messagebox.showwarning("기사로 구간 찾기",
                                    msg + "\n\n구간 카드의 시작·끝 칸에 직접 적을 수도 있습니다.",

@@ -435,6 +435,7 @@ def test_candidates():
     src = text_of("mode_ui.py")
     check("후보 창이 있음", "class CandidateDialog" in src)
     check("후보를 구간에 넣기", "def apply_candidate" in src)
+    check("AUTO 모드에서는 실패 창을 띄우지 않음", "_auto_start" in src and "창을 띄워 멈추지 않고" in src)
     check("직접 입력을 안내", "직접 적" in src)
 
 
