@@ -42,9 +42,11 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version():
     section("1) 버전 v1.4.4 · 문서 · 설치 목록")
-    check("APP_VERSION = 1.4.4", sm.APP_VERSION == "1.4.4", sm.APP_VERSION)
+    check("APP_VERSION = 1.4.4 이상",
+          tuple(int(x) for x in sm.APP_VERSION.split(".")) >= (1, 4, 4), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.4.4", bi.VERSION == "1.4.4", bi.VERSION)
+    check("빌드 버전 1.4.4 이상",
+          tuple(int(x) for x in bi.VERSION.split(".")) >= (1, 4, 4), bi.VERSION)
     check("README 에 v1.4.4", "v1.4.4" in text_of("README.md"))
     check("사용법에 v1.4.4", "v1.4.4" in text_of("사용법.txt"))
     check("맥_사용법에 v1.4.4", "v1.4.4" in text_of("맥_사용법.txt"))

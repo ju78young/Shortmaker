@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.4.4"
+VERSION = "1.4.5"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -68,7 +68,8 @@ WITH_FFMPEG = True          # --no-ffmpeg 로 끄면 첫 실행 때 내려받는
 APP_FILES = [
     "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "youtube_panel.py",
     "landscape_maker.py",
-    "edit_tools.py", "nle_export.py", "article_segments.py", "article_match.py",
+    "edit_tools.py", "nle_export.py", "article_segments.py",
+    "pattern_segments.py", "article_match.py",
     "watcher.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
     "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",

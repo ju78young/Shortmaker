@@ -460,10 +460,16 @@ class App:
         except (TypeError, ValueError):
             s3 = [0.335, 0.665]
         self.split3 = [min(0.58, max(0.18, s3[0])), min(0.82, max(0.45, s3[-1]))]
-        # 3단 2열의 카드 : 진행 기록 높이 비율 (v1.4.4 — 진행 기록을 2단으로)
-        self._mid_ratio = 0.62
+        # v1.4.5 — 16:9 탭 3단은 1단(설정) · 2단(구간+진행기록) · 3단(큰 미리보기) 비율을 따로 기억
         try:
-            self._mid_ratio = min(0.85, max(0.25, float(st.get("mid_ratio", 0.62) or 0.62)))
+            l3 = [float(v) for v in (st.get("split3_land") or [0.225, 0.60])][:2]
+        except (TypeError, ValueError):
+            l3 = [0.225, 0.60]
+        self.split3_land = [min(0.45, max(0.16, l3[0])), min(0.80, max(0.42, l3[-1]))]
+        # 3단 2열의 카드 : 진행 기록 높이 비율 (v1.4.4 — 진행 기록을 2단으로)
+        self._mid_ratio = 0.70
+        try:
+            self._mid_ratio = min(0.85, max(0.25, float(st.get("mid_ratio", 0.70) or 0.70)))
         except (TypeError, ValueError):
             self._mid_ratio = 0.62
         self._mp_h = 0
@@ -1080,6 +1086,36 @@ class App:
         mp.bind("<Configure>", self._on_mid_configure)
         self.root.after(280, lambda: self._place_mid_sash(redraw=False))
 
+    def _build_land_mid_pane(self):
+        """가로(16:9) 3단의 2단 — 위: 구간·구간별 제목/썸네일(스크롤), 아래: 진행 기록
+
+        쇼츠 3단 보기와 같은 모양입니다. 카드는 LandscapePanel 이 mid_host 로 받아
+        이 칸에 만듭니다(1단은 AUTO·영상·손질·로고·말자막·출력).
+        """
+        mid = tk.Frame(self.pw, bg=BG)
+        self.pw.add(mid, minsize=self.px(MID_MIN3), stretch="always", sticky="nsew")
+        mp = tk.PanedWindow(mid, orient=tk.VERTICAL, sashwidth=SASH_W,
+                            sashrelief=tk.RAISED, sashcursor="sb_v_double_arrow",
+                            showhandle=True, handlesize=12, opaqueresize=True, bd=0,
+                            relief="flat", bg=LINE, sashpad=0)
+        mp.pack(fill="both", expand=True)
+        self.mp = mp
+        top = tk.Frame(mp, bg=BG)
+        mp.add(top, minsize=self.px(240), stretch="always", sticky="nsew")
+        h2, self.mcanvas, self.mid = self._scroll_pane(top)
+        h2.pack(fill="both", expand=True)
+        self._wrap_cur = self._wrap_mid
+        self.mcanvas.bind("<Configure>",
+                          lambda e, c=self.mcanvas, w=self.mid, wraps=self._wrap_mid:
+                          self._on_pane_configure(e, c, w, wraps))
+        bot = tk.Frame(mp, bg=BG)
+        self.log_pane = bot
+        mp.add(bot, minsize=self.px(LOG_MIN_H), stretch="always", sticky="nsew")
+        self._card_log(bot)
+        mp.bind("<ButtonRelease-1>", self._on_mid_log_sash)
+        mp.bind("<Configure>", self._on_mid_configure)
+        self.root.after(280, lambda: self._place_mid_sash(redraw=False))
+
     def _on_mid_configure(self, e):
         """2단 분할(카드 ↕ 진행 기록) 높이가 바뀌면 기억한 비율로 다시 잡는다"""
         h = getattr(e, "height", 0)
@@ -1214,13 +1250,21 @@ class App:
         self.pw.pack(fill="both", expand=True)
         self.pw.bind("<Configure>", self._on_pw_configure)
         self.pw.bind("<ButtonRelease-1>", self._on_sash_release)
+        three = (self.layout == "3" and self.mode == "land")   # v1.4.5 — 16:9 도 3단
         h1, self.lcanvas, self.left = self._scroll_pane()
-        self.pw.add(h1, minsize=self.px(LEFT_MIN), stretch="always", sticky="nsew")
+        self.pw.add(h1, minsize=self.px(LEFT_MIN3 if three else LEFT_MIN),
+                    stretch="always", sticky="nsew")
         self._wrap_cur = self._wrap_left
         state = self._mode_state.get(self.mode) if isinstance(self._mode_state, dict) else None
+        if three:
+            # 2단(가운데) — 위: 구간·제목/썸네일, 아래: 진행 기록 (세로 분할창)
+            self._build_land_mid_pane()
         if self.mode == "land":
-            self.land_panel = mode_ui.LandscapePanel(self.left, self, state)
+            self.land_panel = mode_ui.LandscapePanel(self.left, self, state,
+                                                     mid=(self.mid if three else None))
             self.land_panel.pack(fill="both", expand=True)
+            if three:
+                self._bind_wheel(self.mid, self.mcanvas)
         elif self.mode == "yt":
             import youtube_panel
             self.yt_panel = youtube_panel.YouTubePanel(self.left, self, state)
@@ -1240,11 +1284,23 @@ class App:
             self._card_upload_results(self.right)
             self._bind_wheel(self.right, self.lcanvas)
         elif self.mode == "land":
-            # v1.4.2 — 가로 탭도 미리보기 ↕ 진행 기록으로 나눠 기록이 넉넉히 보이게
-            self.right = tk.Frame(self.pw, bg=BG)
-            self.pw.add(self.right, minsize=self.px(RIGHT_MIN), stretch="always", sticky="nsew")
-            self._wrap_cur = self._wrap_right
-            self._split_right(self.right)
+            if three:
+                # v1.4.5 — 3단: 오른쪽은 미리보기만 (진행 기록은 2단 아래) → 16:9 를 크게
+                self.right = tk.Frame(self.pw, bg=BG)
+                self.pw.add(self.right, minsize=self.px(RIGHT_MIN3), stretch="always",
+                            sticky="nsew")
+                self._wrap_cur = self._wrap_right
+                self.rp = None
+                self.pv_pane = self.right
+                self.right.bind("<Configure>", self._on_pv_pane_configure)
+                self._card_preview(self.right)
+            else:
+                # v1.4.2 — 가로 탭도 미리보기 ↕ 진행 기록으로 나눠 기록이 넉넉히 보이게
+                self.right = tk.Frame(self.pw, bg=BG)
+                self.pw.add(self.right, minsize=self.px(RIGHT_MIN), stretch="always",
+                            sticky="nsew")
+                self._wrap_cur = self._wrap_right
+                self._split_right(self.right)
         else:
             h2, self.rcanvas, self.right = self._scroll_pane()
             self.pw.add(h2, minsize=self.px(RIGHT_MIN), stretch="always", sticky="nsew")
@@ -1275,8 +1331,8 @@ class App:
         try:
             total = self.pw.winfo_width()
             if isinstance(total, int) and total > 200:
-                if self.layout == "3" and self.mode == "shorts":
-                    a, b = self.split3
+                if self.layout == "3" and self.mode in ("shorts", "land"):
+                    a, b = (self.split3_land if self.mode == "land" else self.split3)
                     x1 = int(total * a)
                     x1 = max(self.px(LEFT_MIN3),
                              min(x1, total - self.px(MID_MIN3 + RIGHT_MIN3) - 2 * SASH_W))
@@ -1300,11 +1356,16 @@ class App:
         try:
             total = self.pw.winfo_width()
             if isinstance(total, int) and total > 200:
-                if self.layout == "3" and self.mode == "shorts":
+                if self.layout == "3" and self.mode in ("shorts", "land"):
                     xs = [self.pw.sash_coord(i)[0] for i in (0, 1)]
                     if xs[0] < xs[1]:
-                        self.split3 = [min(0.58, max(0.18, xs[0] / total)),
-                                       min(0.82, max(0.45, xs[1] / total))]
+                        got = [min(0.58, max(0.18, xs[0] / total)),
+                               min(0.82, max(0.45, xs[1] / total))]
+                        if self.mode == "land":
+                            self.split3_land = [min(0.45, max(0.16, got[0])),
+                                                min(0.80, max(0.42, got[1]))]
+                        else:
+                            self.split3 = got
                 else:
                     pos = self.pw.sash_coord(0)
                     x = pos[0] if isinstance(pos, (tuple, list)) else pos
@@ -1314,6 +1375,13 @@ class App:
         except Exception:
             pass
         self._layout_preview(force=True)
+
+    def _s3(self):
+        """지금 탭의 3단 경계 비율 — 쇼츠와 가로(16:9)를 따로 기억한다 (v1.4.5)"""
+        try:
+            return self.split3_land if self.mode == "land" else self.split3
+        except Exception:
+            return [0.335, 0.665]
 
     def _preview_area(self):
         """미리보기가 차지할 수 있는 폭·높이(px)
@@ -1511,6 +1579,8 @@ class App:
         self.l_gpu_note = tk.Label(row2, textvariable=self.v_gpu_note, bg=CARD, fg=MUTED, font=F_SMALL,
                                    anchor="e", justify="right", wraplength=self.px(300))
         self.l_gpu_note.pack(side="right", padx=(0, self.px(4)))
+        # v1.4.5 — 자기 폭 안에서만 줄을 바꿔 창 오른쪽에서 글자가 잘리지 않게
+        self.l_gpu_note.bind("<Configure>", self._on_gpu_note_configure)
 
     # ------------------------------------------------------------ 업데이트 확인 (v1.3.0)
     def check_update(self):
@@ -1686,6 +1756,16 @@ class App:
                                f"업데이트를 하지 못했습니다.\n{msg}\n\n"
                                f"인터넷 연결을 확인하거나 아래 주소에서 직접 받으세요.\n{page}",
                                parent=self.root)
+
+    def _on_gpu_note_configure(self, e):
+        """상태 안내 — 라벨 폭에 맞춰 줄바꿈 폭을 다시 잡는다 (글자 잘림 방지, v1.4.5)"""
+        try:
+            w = int(getattr(e, "width", 0)) - 4
+            cur = int(float(self.l_gpu_note.cget("wraplength") or 0))
+            if w > 80 and abs(w - cur) > 8:
+                self.l_gpu_note.configure(wraplength=w)
+        except Exception:
+            pass
 
     def _on_topbar_configure(self, e):
         """창이 좁아지면 제작자·인증 배지와 상세 상태를 잠시 감춰 자리를 비켜 준다"""
@@ -2597,20 +2677,27 @@ class App:
         tk.Label(head, text="■ 미리보기", bg=CARD_HEAD, fg=HEAD, font=F_HEAD).pack(
             side="left", padx=(13, 0), pady=(8, 7))
         # v1.4.1 — 좁은 칸에서도 단추가 잘리지 않게 크기·크게 보기는 머리 줄 오른쪽으로
-        ttk.Button(head, text="◀ 크기 ▶", command=self.cycle_preview_zoom).pack(
-            side="right", padx=(4, 10), pady=4)
-        ttk.Button(head, text="크게 보기", command=self.preview_big).pack(side="right", pady=4)
+        _narrow = (str(getattr(self, "layout", "2")) == "3" and self.mode == "shorts")
+        ttk.Button(head, text=("크기" if _narrow else "◀ 크기 ▶"),
+                   command=self.cycle_preview_zoom).pack(
+            side="right", padx=(4, 8), pady=4)
+        ttk.Button(head, text=("크게" if _narrow else "크게 보기"),
+                   command=self.preview_big).pack(side="right", pady=4)
         if self.mode == "land":
             # v1.4.2 — 1초 넘김은 머리 줄로 (조작부는 3줄로 깔끔하게)
-            self.b_play = uw.make_button(head, text="1초 넘김", command=self.toggle_land_play,
+            self.b_play = uw.make_button(head, text=("1초" if _narrow else "1초 넘김"),
+                                         command=self.toggle_land_play,
                                          relief="flat", bd=0, highlightthickness=1,
                                          highlightbackground=CARD_LINE, bg=CARD_HEAD, fg=TEXT,
                                          activebackground="#dbe7f7", cursor="hand2",
                                          font=(FONT_NAME, 11), padx=8, pady=3, tk_module=tk)
             self.b_play.pack(side="right", padx=(0, 6), pady=4)
-        self.pv_hint = tk.Label(head, text="↕ 끌어서", bg=CARD_HEAD, fg=MUTED,
-                                font=F_SMALL)
-        self.pv_hint.pack(side="left", padx=(10, 8), pady=(10, 2))
+        self.pv_hint = tk.Label(head,
+                                text=("" if _narrow else
+                                      ("↔ 끌어서 폭 조절" if self.layout == "3" else "↕ 끌어서")),
+                                bg=CARD_HEAD, fg=MUTED, font=F_SMALL)
+        if not _narrow:
+            self.pv_hint.pack(side="left", padx=(10, 8), pady=(10, 2))
         self._wrap_right.append(self.pv_hint)
         tk.Frame(outer, bg=CARD_LINE, height=1).pack(fill="x")
 
@@ -2662,9 +2749,13 @@ class App:
         if self.layout == "3":
             # 3단 — 2번 경계선을 옮겨 미리보기 칸을 넓히고 좁힌다
             stops = [0.60, 0.65, 0.70, 0.755]
-            cur = self.split3[1]
+            cur = self._s3()[1]
             nxt = next((v for v in stops if v > cur + 0.005), stops[0])
-            self.split3 = [min(self.split3[0], max(0.20, nxt - 0.24)), nxt]
+            pair = [min(self._s3()[0], max(0.20, nxt - 0.24)), nxt]
+            if self.mode == "land":
+                self.split3_land = pair
+            else:
+                self.split3 = pair
             self._place_sash()
             return
         cur = self.split_ratio
@@ -3574,6 +3665,10 @@ class App:
         # 배지에 이미 'CPU 모드/GPU 가속'이 있으니 아랫줄은 장치·음성·인코딩만 짧게
         summ = str(st.get("summary", ""))
         detail = summ[len(head):].lstrip(" ·") if summ.startswith(head) else summ
+        # v1.4.5 — 창 오른쪽에서 잘리지 않게 항목 단위로 두 줄에 나눠 쓴다
+        parts = [p.strip() for p in detail.split("·") if p.strip()]
+        if len(parts) >= 3:
+            detail = " · ".join(parts[:-1]) + "\n" + parts[-1]
         self.v_gpu_note.set(detail)
         if st.get("note"):
             self.log("가속: " + str(st.get("summary", "")))
@@ -4665,6 +4760,7 @@ class App:
             "split": round(float(getattr(self, "split_ratio", 0.57)), 4),
             "layout": self.layout,
             "split3": [round(float(v), 4) for v in self.split3],
+            "split3_land": [round(float(v), 4) for v in getattr(self, "split3_land", [0.225, 0.60])],
             "mid_ratio": round(float(getattr(self, "_mid_ratio", 0.62)), 4),
             "log_ratio": round(float(getattr(self, "_log_ratio", 0.72)), 4),
             "land_yt": bool(self.v_land_yt.get()),
