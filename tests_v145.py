@@ -54,9 +54,10 @@ def words_of(*pairs):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.4.5 · 문서 · 설치 목록 · 회사명 없음")
-    check("APP_VERSION = 1.4.5", sm.APP_VERSION == "1.4.5", sm.APP_VERSION)
+    # v1.4.6 에서는 앱·빌드 버전이 1.4.6 입니다 (이 검사는 계속 현재 판을 봅니다)
+    check("APP_VERSION = 현재 판", sm.APP_VERSION in ("1.4.5", "1.4.6"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.4.5", bi.VERSION == "1.4.5", bi.VERSION)
+    check("빌드 버전 = 현재 판", bi.VERSION in ("1.4.5", "1.4.6"), bi.VERSION)
     check("README 에 v1.4.5", "v1.4.5" in text_of("README.md"))
     check("사용법에 v1.4.5", "v1.4.5" in text_of("사용법.txt"))
     check("맥_사용법에 v1.4.5", "v1.4.5" in text_of("맥_사용법.txt"))

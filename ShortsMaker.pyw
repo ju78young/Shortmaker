@@ -82,6 +82,8 @@ try:
     import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
     import mode_ui  # noqa: E402                  v1.2.2 — 구간 4개 · 썸네일 17종 · 16:9 유튜브 받기
     import ui_widgets as uw  # noqa: E402         v1.2.1 — 큰 체크·라디오 · 창 크기 맞춤
+    import layout_prefs  # noqa: E402             v1.4.6 — 카드 배치 편집(layout.json)
+    import layout_editor  # noqa: E402            v1.4.6 — [⚙ 배치 편집] 창
 except Exception:
     _tb = _log_exc_text()
     try:
@@ -408,6 +410,12 @@ class App:
         self.ui = ui_scale(root)
         lw, lh = sw / self.ui, sh / self.ui          # 배율을 벗긴 '논리' 화면 크기
         st = self.load_state()
+        # v1.4.6 — 카드 배치(layout.json) — 어느 단에 무엇을 둘지, 숨길지, 접을지
+        self.layout_file = STATE_FILE.parent / "layout.json"
+        self.layout_data = layout_prefs.load(self.layout_file)
+        self._cards_ui = {}
+        self._col_panes = {}
+        self._pv_scale = 1.0
         # 레이아웃 — 화면이 크면(32인치 등) 처음부터 3단, 좁으면 2단. 지난번에 고른 값이 먼저다.
         big = lw >= LAYOUT3_SCREEN[0] and lh >= LAYOUT3_SCREEN[1]
         self.layout = str(st.get("layout") or ("3" if big else "2"))
@@ -722,6 +730,8 @@ class App:
         body = tk.Frame(outer, bg=CARD)
         body.pack(fill="x", padx=14, pady=(10, 13))
         body.grid_columnconfigure(1, weight=1)
+        body._outer = outer          # v1.4.6 — 배치 편집(숨김·접힘)이 쓰는 틀
+        body._head = head
         return body
 
     def card_head(self, head, title, hint=None):
@@ -758,10 +768,19 @@ class App:
 
     @staticmethod
     def cell(row, r, c, text, pad=(0, 12)):
-        """칸 하나 — 이름을 위에 두고 그 아래에 입력칸을 꽉 채워 넣음"""
+        """칸 하나 — 이름을 위에 두고 그 아래에 입력칸을 꽉 채워 넣음
+
+        v1.4.6 — 칸이 좁아지면 이름표가 잘리는 대신 줄을 바꿉니다(2줄).
+        """
         box = tk.Frame(row, bg=CARD)
         box.grid(row=r, column=c, sticky="ew", padx=pad, pady=(0, 10))
-        tk.Label(box, text=text, bg=CARD, fg=TEXT, font=F_BOLD, anchor="w").pack(fill="x")
+        lb = tk.Label(box, text=text, bg=CARD, fg=TEXT, font=F_BOLD, anchor="w",
+                      justify="left")
+        lb.pack(fill="x")
+        box.bind("<Configure>",
+                 lambda e, lb=lb: lb.configure(wraplength=max(60, int(e.width) - 4))
+                 if isinstance(getattr(e, "width", 0), int) and e.width > 20 else None,
+                 add="+")
         ctl = tk.Frame(box, bg=CARD)
         ctl.pack(fill="x", pady=(4, 0))
         return ctl
@@ -770,10 +789,11 @@ class App:
         self.label(body, r, text)
         f = tk.Frame(body, bg=CARD)
         f.grid(row=r, column=1, columnspan=2, sticky="ew", pady=5)
-        ttk.Entry(f, textvariable=var, font=F_INPUT).pack(side="left", fill="x", expand=True)
-        ttk.Button(f, text="찾기", width=6, command=browse).pack(side="left", padx=(8, 0))
         if clear:
-            ttk.Button(f, text="✕", width=3, command=lambda: var.set("")).pack(side="left", padx=(5, 0))
+            ttk.Button(f, text="✕", width=3, command=lambda: var.set("")).pack(side="right", padx=(5, 0))
+        ttk.Button(f, text="찾기", command=browse).pack(side="right", padx=(8, 0))
+        ttk.Entry(f, textvariable=var, font=F_INPUT, width=6).pack(side="left", fill="x",
+                                                                   expand=True)
 
     # ------------------------------------------------------------ 화면 구성
     def build(self):
@@ -787,28 +807,38 @@ class App:
 
     # ------------------------------------------------------------ 탭 (v1.2.0)
     def _modebar(self):
-        """쇼츠 제작(9:16) / 가로 영상 편집(16:9) / 썸네일 제작 — 큰 탭 세 개"""
+        """탭 줄 — v1.4.6: 오른쪽에 레이아웃·배치 편집·상태 안내를 한 줄로 (잘리지 않게)"""
         bar = tk.Frame(self.root, bg="#dfe6f0")
         bar.pack(fill="x", side="top")
         self.modebar = bar
+        bar.bind("<Configure>", self._on_topbar_configure)
         inner = tk.Frame(bar, bg="#dfe6f0")
-        inner.pack(side="left", padx=(12, 0), pady=7)
+        inner.pack(side="left", padx=(12, 0), pady=4)
         self.mode_buttons = {}
         for key, text, hint in (("shorts", "🎬 쇼츠 제작 (9:16)", "세로 1080x1920"),
                                 ("land", "🖥 가로 영상 편집 (16:9)", "자르기 · 로고"),
                                 ("thumb", "🖼 썸네일 제작", "1280x720"),
                                 ("yt", "📺 유튜브 연결", "계정 · 업로드 설정")):
             b = uw.make_button(inner, text=text, font=(FONT_NAME, 13, "bold"), bd=0,
-                               highlightthickness=0, padx=16, pady=8, cursor="hand2",
+                               highlightthickness=0, padx=16, pady=7, cursor="hand2",
                                takefocus=True, tk_module=tk, command=lambda k=key: self.set_mode(k))
             b.pack(side="left", padx=(0, 6))
             self.mode_buttons[key] = b
         tk.Label(inner, text=hint, bg="#dfe6f0", fg=MUTED, font=F_SMALL).pack(side="left",
                                                                              padx=(8, 0))
+        self.l_mode_hint = tk.Label(bar, text="", bg="#dfe6f0", fg=HEAD,
+                                    font=(FONT_NAME, 11, "bold"))
+        # 넓은 창에서만 (좁으면 탭 옆 안내와 겹쳐 오른쪽 단추를 밀어냄) — v1.4.6
+
         self.b_help = ttk.Button(bar, text="? 도움말", width=9, command=self.open_help)
-        self.b_help.pack(side="right", padx=(10, 6), pady=4)
-        self.l_mode_hint = tk.Label(bar, text="", bg="#dfe6f0", fg=HEAD, font=(FONT_NAME, 11, "bold"))
-        self.l_mode_hint.pack(side="right", padx=(0, 4))
+        self.b_help.pack(side="right", padx=(10, 10), pady=4)
+        # ---- 오른쪽: [⚙ 레이아웃] 하나로 (2단/3단·카드 배치·비율을 그 안에서) — v1.4.6
+        self.b_layout_open = ttk.Button(bar, text="⚙ 레이아웃", command=self.open_layout_editor)
+        self.b_layout_open.pack(side="right", padx=(6, 2), pady=4)
+        # 장치·음성·인코딩 상태 — 한 줄로 넉넉히 (줄바꿈 없음)
+        self.l_gpu_note = tk.Label(bar, textvariable=self.v_gpu_note, bg="#dfe6f0", fg=MUTED,
+                                   font=F_SMALL, anchor="e", justify="right")
+        self.l_gpu_note.pack(side="right", padx=(0, 10))
 
     def open_help(self):
         """[? 도움말] — 화면에 긴 설명을 늘어놓는 대신 사용법 파일을 연다
@@ -839,8 +869,8 @@ class App:
                  "thumb": "로컬 모델 · 외부 AI 없음", "yt": "계정 연결 · 업로드 기본값 · 발행"}
         try:
             self.l_mode_hint.configure(text=hints.get(self.mode, ""))
-            for val in ("2", "3"):
-                self.rb_layout[val].configure(state="normal" if self.mode == "shorts" else "disabled")
+            self.b_layout_open.configure(
+                state="normal" if self.mode in ("shorts", "land") else "disabled")
         except Exception:
             pass
 
@@ -1009,50 +1039,367 @@ class App:
         self.pw.pack(fill="both", expand=True)
         self.pw.bind("<Configure>", self._on_pw_configure)
         self.pw.bind("<ButtonRelease-1>", self._on_sash_release)
+        self._build_columns("shorts")
 
-        if self.layout == "3":
-            # ---- 1단 — 영상·유튜브 입력, 로고, 제목, 말자막
-            h1, self.lcanvas, self.left = self._scroll_pane()
-            self.pw.add(h1, minsize=self.px(LEFT_MIN3), stretch="always", sticky="nsew")
-            self._wrap_cur = self._wrap_left
-            self._card_files()
-            self._card_edit()
-            self._card_logo()
-            self._card_title()
-            self._card_subtitle()
-            self._card_background()
-            self._card_options()
-            tk.Frame(self.left, bg=BG, height=8).pack(fill="x")
-            self._bind_wheel(self.left, self.lcanvas)
-            self.lcanvas.bind("<Configure>", lambda e, c=self.lcanvas, w=self.left, wraps=self._wrap_left:
-                              self._on_pane_configure(e, c, w, wraps))
-            # ---- 2단 — 구간·제작 목록 + 진행 기록 (v1.4.4: 진행 기록을 2단으로 옮겨
-            #      3단은 미리보기만 두어 2단·3단 높이 균형을 맞춤)
-            mid = tk.Frame(self.pw, bg=BG)
-            self.pw.add(mid, minsize=self.px(MID_MIN3), stretch="always", sticky="nsew")
-            self._build_mid_pane(mid)
-            # ---- 3단 — 미리보기 (진행 기록은 2단으로)
-            self._build_preview_pane(self.px(RIGHT_MIN3), with_log=False)
+    # ============================================================ v1.4.6 카드 배치
+    SHORTS_CARDS = {"files": "_card_files", "edit": "_card_edit", "logo": "_card_logo",
+                    "title": "_card_title", "subtitle": "_card_subtitle",
+                    "background": "_card_background", "options": "_card_options",
+                    "jobs": "_card_jobs", "jobs_list": "_card_jobs_list"}
+
+    def _layout_conf(self, tab=None, layout=None):
+        """지금 탭·배치의 카드 설정"""
+        tab = tab or ("land" if self.mode == "land" else "shorts")
+        return layout_prefs.get(self.layout_data, tab, layout or self.layout)
+
+    def _card_props(self, key, tab=None):
+        try:
+            return self._layout_conf(tab)["cards"].get(key, {}) or {}
+        except Exception:
+            return {}
+
+    def _register_card(self, key, outer, body=None, head=None, tab=None):
+        """카드 틀을 기억 — 숨김·기본 접힘을 한 곳에서 켜고 끕니다 (v1.4.6)
+
+        한 키에 카드가 둘일 수 있습니다 (2단 로고 1·2 카드).
+        """
+        if outer is None:
+            return
+        try:
+            if head is None:
+                head = outer.winfo_children()[0]
+        except Exception:
+            head = None
+        try:
+            pack = {k: v for k, v in outer.pack_info().items() if k != "in"}
+        except Exception:
+            pack = {"fill": "x"}
+        bpack = {}
+        if body is not None:
+            try:
+                bpack = {k: v for k, v in body.pack_info().items() if k != "in"}
+            except Exception:
+                bpack = {"fill": "x"}
+        info = {"outer": outer, "body": body, "head": head, "btn": None,
+                "pack": pack, "bpack": bpack}
+        self._cards_ui.setdefault(key, []).append(info)
+        props = self._card_props(key, tab)
+        if props.get("collapsed") and body is not None:
+            self._set_card_collapsed(key, True)
+        self._apply_card_hidden(key)
+
+    def _card_toggle_btn(self, key, idx=0):
+        try:
+            info = self._cards_ui.get(key, [])[idx]
+        except Exception:
+            return None
+        if info.get("head") is None:
+            return None
+        if info.get("btn") is not None:
+            return info["btn"]
+        head = info["head"]
+        try:
+            bg = head.cget("bg")
+        except Exception:
+            bg = CARD_HEAD
+        btn = tk.Button(head, text="▾", command=lambda k=key, i=idx: self._toggle_card(k, i),
+                        relief="flat", bd=0, highlightthickness=1, highlightbackground=LINE,
+                        bg=bg, fg=MUTED, activebackground="#e3e7ee", cursor="hand2",
+                        font=(FONT_NAME, 10), padx=5, pady=0)
+        btn.pack(side="right", padx=(0, 6), pady=3)
+        info["btn"] = btn
+        return btn
+
+    def _set_card_collapsed(self, key, collapsed, only=None):
+        for i, info in enumerate(self._cards_ui.get(key, [])):
+            if only is not None and i != only:
+                continue
+            if info.get("body") is None:
+                continue
+            btn = self._card_toggle_btn(key, i)
+            try:
+                if collapsed:
+                    info["body"].pack_forget()
+                    if btn is not None:
+                        btn.configure(text="▸")
+                else:
+                    info["body"].pack(**info.get("bpack") or {"fill": "x"})
+                    if btn is not None:
+                        btn.configure(text="▾")
+            except Exception:
+                pass
+        conf = self._layout_conf()
+        if key in (conf.get("cards") or {}):
+            conf["cards"][key]["collapsed"] = bool(collapsed)
+
+    def _toggle_card(self, key, idx=0):
+        try:
+            info = self._cards_ui.get(key, [])[idx]
+        except Exception:
+            return
+        if info.get("body") is None:
+            return
+        now = bool(info["body"].winfo_ismapped())
+        self._set_card_collapsed(key, now, only=idx)
+        # 한 키에 카드가 둘이면 둘 다 같은 상태로 (로고 1·2)
+        for j, other in enumerate(self._cards_ui.get(key, [])):
+            if j != idx and other.get("body") is not None:
+                self._set_card_collapsed(key, now, only=j)
+        self._save_layout()
+
+    def _apply_card_hidden(self, key):
+        hidden = bool(self._card_props(key).get("hidden"))
+        for info in self._cards_ui.get(key, []):
+            try:
+                if hidden:
+                    info["outer"].pack_forget()
+                elif not info["outer"].winfo_ismapped():
+                    info["outer"].pack(**info.get("pack") or {"fill": "x"})
+            except Exception:
+                pass
+
+    def _apply_card_states(self):
+        for key in list(self._cards_ui):
+            self._apply_card_hidden(key)
+
+    def _save_layout(self):
+        try:
+            layout_prefs.save(self.layout_data, self.layout_file)
+        except Exception:
+            pass
+
+    def _build_short_card(self, key, host):
+        meth = self.SHORTS_CARDS.get(key)
+        if not meth:
+            return None
+        try:
+            body = getattr(self, meth)(host)
+        except TypeError:
+            body = getattr(self, meth)()
+        if body is not None:
+            self._register_card(key, getattr(body, "_outer", None), body,
+                                getattr(body, "_head", None))
+        return body
+
+    def _build_columns(self, tab, panel=None):
+        """탭 본문을 카드 설정(layout.json)대로 만든다 (v1.4.6)
+
+        · 각 단은 (미리보기) + (카드 스크롤) + (진행 기록) 을 세로 분할창으로 담습니다.
+        · 카드는 정해진 단에 정해진 순서로 놓이고, 좁은 폭은 카드 안에서 줄을 바꿔 견딥니다.
+        """
+        conf = self._layout_conf(tab)
+        three = (self.layout == "3")
+        colkeys = list(layout_prefs.COLS3 if three else layout_prefs.COLS2)
+        mins3 = {"1": LEFT_MIN3, "2": MID_MIN3, "3": RIGHT_MIN3}
+        mins2 = {"L": LEFT_MIN, "R": RIGHT_MIN}
+        self.cols = {}
+        self._col_panes = {}
+        self._cards_ui = {}
+        self._wrap_by_col = {}
+        self.mp = None
+        self.rp = None
+        self.log_pane = None
+        self.pv_pane = None
+        self.right = None
+        self.left = None
+        self.lcanvas = None
+        self.rcanvas = None
+        self._pv_scale = float((self.layout_data.get("preview_scale") or {}).get(tab, 1.0) or 1.0)
+        pv_col = next((k for k in colkeys if "preview" in layout_prefs.column_cards(conf, k)), None)
+        for ck in colkeys:
+            keys = layout_prefs.column_cards(conf, ck)
+            frame = tk.Frame(self.pw, bg=BG)
+            self.pw.add(frame, minsize=self.px(mins3[ck] if three else mins2[ck]),
+                        stretch="always", sticky="nsew")
+            self.cols[ck] = frame
+            if ck == pv_col:
+                self.right = frame
+            stack = [k for k in keys if k not in ("preview", "log")]
+            need = (1 if "preview" in keys else 0) + (1 if (stack or not keys) else 0) \
+                + (1 if "log" in keys else 0)
+            vp = None
+            if need >= 2:
+                vp = tk.PanedWindow(frame, orient=tk.VERTICAL, sashwidth=SASH_W,
+                                    sashrelief=tk.RAISED, sashcursor="sb_v_double_arrow",
+                                    showhandle=True, handlesize=12, opaqueresize=True, bd=0,
+                                    relief="flat", bg=LINE, sashpad=0)
+                vp.pack(fill="both", expand=True)
+            host_par = vp if vp is not None else frame
+            panes = {}
+            # ---- 미리보기
+            if "preview" in keys:
+                pv = tk.Frame(host_par, bg=BG)
+                if vp is not None:
+                    vp.add(pv, minsize=self.px(190), stretch="never", sticky="nsew")
+                else:
+                    pv.pack(fill="both", expand=True)
+                panes["preview"] = pv
+                self.pv_pane = pv if vp is not None else frame
+                self.pv_hold = None
+                outer = self._card_preview(pv)
+                self._register_card("preview", outer)
+                pv.bind("<Configure>", self._on_pv_pane_configure)
+            # ---- 카드 스크롤
+            inner = None
+            if stack or not keys:
+                holder = tk.Frame(host_par, bg=BG)
+                if vp is not None:
+                    vp.add(holder, minsize=self.px(220), stretch="always", sticky="nsew")
+                else:
+                    holder.pack(fill="both", expand=True)
+                h, canvas, inner = self._scroll_pane(holder)
+                h.pack(fill="both", expand=True)
+                panes["stack"] = holder
+                self._wrap_by_col[ck] = []
+                self._wrap_cur = self._wrap_by_col[ck]
+                if self.left is None:
+                    self.left, self.lcanvas = inner, canvas
+                    self._wrap_left = self._wrap_by_col[ck]
+                canvas.bind("<Configure>",
+                            lambda e, c=canvas, w=inner, ck=ck:
+                            self._on_pane_configure(e, c, w, self._wrap_by_col.get(ck, [])))
+                self._bind_wheel(inner, canvas)
+                if tab == "shorts":
+                    for key in stack:
+                        self._build_short_card(key, inner)
+                    tk.Frame(inner, bg=BG, height=8).pack(fill="x")
+            # ---- 진행 기록
+            if "log" in keys:
+                lg = tk.Frame(host_par, bg=BG)
+                if vp is not None:
+                    vp.add(lg, minsize=self.px(LOG_MIN_H), stretch="always", sticky="nsew")
+                else:
+                    lg.pack(fill="both", expand=True)
+                panes["log"] = lg
+                self.log_pane = lg
+                self._wrap_cur = []
+                outer = self._card_log(lg)
+                self._register_card("log", outer)
+            if self.left is None:            # 카드 단이 하나도 없으면 첫 단을 기준으로
+                self.left, self.lcanvas = frame, None
+            self._col_panes[ck] = {"sash": vp, "panes": panes, "frame": frame, "inner": inner}
+            if vp is not None:
+                vp.bind("<ButtonRelease-1>", self._on_col_sash)
+                vp.bind("<Configure>", lambda e, ck=ck: self._on_col_configure(e, ck))
+            if "stack" in panes and "log" in panes and "preview" not in panes:
+                self.mp = vp
+            if "preview" in panes and "log" in panes and "stack" not in panes:
+                self.rp = vp
+        if getattr(self, "_wrap_mid", None) is None:
+            self._wrap_mid = []
+        if getattr(self, "_wrap_right", None) is None:
+            self._wrap_right = []
+        for ck in colkeys:                       # 가로 칸이 하나도 없으면 빈 칸 유지
+            if ck not in self._col_panes:
+                self._col_panes[ck] = {"sash": None, "panes": {}, "frame": self.cols[ck],
+                                       "inner": None}
+        if tab == "land":
+            self._build_land_cards(colkeys, conf)
+        self._apply_card_states()
+        self._layout_ready_at = time.time()
+        self.root.after_idle(lambda: self._place_col_sashes(redraw=False))
+        # 경계선을 잡은 뒤 칸 크기가 정해지면 미리보기를 그 크기에 맞춤 (v1.4.6)
+        self.root.after(260, lambda: self._layout_preview(force=True, redraw=False))
+        self.root.after(700, lambda: self._layout_preview(force=True, redraw=True))
+
+    def _build_land_cards(self, colkeys, conf):
+        """가로(16:9) 탭 — LandscapePanel 이 정해진 단에 카드를 놓습니다 (v1.4.6)"""
+        first = colkeys[0]
+        info = self._col_panes.get(first) or {}
+        host0 = info.get("inner") or self.cols.get(first)
+        state = self._mode_state.get("land") if isinstance(self._mode_state, dict) else None
+        self.land_panel = mode_ui.LandscapePanel(host0, self, state, conf=conf, deferred=True)
+        self.land_panel.pack(fill="both", expand=True)
+        hosts = {}
+        for ck in colkeys:
+            if ck == first:
+                hosts[ck] = self.land_panel
+            else:
+                hosts[ck] = (self._col_panes.get(ck) or {}).get("inner") or self.cols.get(ck)
+        try:
+            self.land_panel.build_cards(hosts)
+        except Exception as e:
+            self.log(f"※ 배치를 만들지 못했습니다: {e}")
+        self.build_land_nav()
+
+    def _on_col_configure(self, _e, ck):
+        self.root.after_idle(lambda: self._place_col_sashes(redraw=False))
+
+    def _place_col_sashes(self, redraw=True):
+        """단 안의 세로 경계선 — 미리보기 크기 · (카드 : 진행 기록) 비율"""
+        for ck, info in list(getattr(self, "_col_panes", {}).items()):
+            vp = info.get("sash")
+            panes = info.get("panes") or {}
+            if vp is None:
+                continue
+            try:
+                total = vp.winfo_height()
+                if not isinstance(total, int) or total < 120:
+                    continue
+                mins = self.px(LOG_MIN_H) + SASH_W
+                if "preview" in panes and "log" in panes and "stack" not in panes:
+                    # 2단 오른쪽 — 미리보기 ↕ 진행 기록 (예전처럼 기억한 비율)
+                    want = int(total * float(getattr(self, "_log_ratio", 0.58)))
+                    want = max(self.px(210) + SASH_W,
+                               min(want, total - self.px(LOG_MIN_H) - SASH_W))
+                    vp.sash_place(0, 0, want)
+                elif "preview" in panes and "stack" in panes:
+                    want = self._preview_wanted_h(info.get("frame"))
+                    other = 220 + (self.px(LOG_MIN_H) if "log" in panes else 0)
+                    want = max(self.px(190) + SASH_W, min(want, total - other - SASH_W))
+                    vp.sash_place(0, 0, want)
+                    if "log" in panes:
+                        rest = total - want - SASH_W
+                        vp.sash_place(1, 0, want + SASH_W + int(rest * self._mid_ratio))
+                elif "stack" in panes and "log" in panes:
+                    want = int(total * float(self._mid_ratio))
+                    want = max(self.px(200), min(want, total - self.px(LOG_MIN_H) - SASH_W))
+                    vp.sash_place(0, 0, want)
+            except Exception:
+                pass
+        if redraw:
+            self._layout_preview(force=True)
+
+    def _preview_wanted_h(self, frame=None):
+        """미리보기 단이 차지할 높이 — 폭과 배율로 계산 (v1.4.6)"""
+        try:
+            w = frame.winfo_width() if frame is not None else self.pw.winfo_width()
+        except Exception:
+            w = 500
+        if not isinstance(w, int) or w <= 1:
+            w = 500
+        avail_w = max(140, w - 54)
+        scale = float(getattr(self, "_pv_scale", 1.0) or 1.0)
+        if self.mode in ("land", "thumb"):
+            iw = max(160, min(avail_w, int(avail_w * scale)))
+            ih = int(round(iw * 9 / 16))
         else:
-            # ---------------- 왼쪽 (스크롤) — 카드가 폭을 꽉 채움
-            h1, self.lcanvas, self.left = self._scroll_pane()
-            self.pw.add(h1, minsize=self.px(LEFT_MIN), stretch="always", sticky="nsew")
-            self._wrap_cur = self._wrap_left
-            self._card_files()
-            self._card_edit()
-            self._card_jobs()
-            self._card_jobs_list(self.left)
-            self._card_logo()
-            self._card_title()
-            self._card_subtitle()
-            self._card_background()
-            self._card_options()
-            tk.Frame(self.left, bg=BG, height=8).pack(fill="x")    # 맨 아래 카드가 경계선에 붙지 않게
-            self._bind_wheel(self.left, self.lcanvas)
-            self.lcanvas.bind("<Configure>", lambda e, c=self.lcanvas, w=self.left, wraps=self._wrap_left:
-                              self._on_pane_configure(e, c, w, wraps))
-            # ---------------- 오른쪽 (분할) — 미리보기 ↕ 진행 기록
-            self._build_preview_pane(self.px(RIGHT_MIN))
+            ih = max(PV_MIN_H, int(round(min(avail_w * 16 / 9, 2000) * scale)))
+        return self._preview_fixed_h() + ih + 40
+
+    def _on_col_sash(self, _e=None):
+        """단 안 경계선을 놓았을 때 비율을 기억"""
+        for ck, info in list(getattr(self, "_col_panes", {}).items()):
+            vp = info.get("sash")
+            panes = info.get("panes") or {}
+            if vp is None:
+                continue
+            try:
+                total = vp.winfo_height()
+                y = vp.sash_coord(0)
+                y = y[1] if isinstance(y, (tuple, list)) else y
+                if not isinstance(total, int) or total < 120:
+                    continue
+                if "preview" in panes and "log" in panes and "stack" not in panes:
+                    self._log_ratio = min(0.90, max(0.30, y / total))
+                    continue
+                if "preview" in panes:
+                    continue                     # 미리보기 높이는 '크기'가 정한다
+                if "stack" in panes and "log" in panes:
+                    self._mid_ratio = min(0.85, max(0.25, y / total))
+            except Exception:
+                pass
+        self._layout_preview(force=True)
 
     def _build_mid_pane(self, container):
         """2단 — 위: 구간·제작 목록(스크롤), 아래: 진행 기록 (v1.4.4)
@@ -1194,6 +1541,13 @@ class App:
     def _on_pv_pane_configure(self, e):
         self._pv_pane_h = e.height
         self._layout_preview()
+        # 경계선을 옮긴 직후에는 칸 크기가 한 박자 늦게 정해집니다 — 한 번 더 맞춤 (v1.4.6)
+        if getattr(self, "_pv_fit_job", None):
+            try:
+                self.root.after_cancel(self._pv_fit_job)
+            except Exception:
+                pass
+        self._pv_fit_job = self.root.after(160, lambda: self._layout_preview(force=True, redraw=False))
 
     def _on_rp_configure(self, e):
         """오른쪽 분할 창 높이가 바뀌면 기억한 비율로 경계선을 다시 잡는다"""
@@ -1250,6 +1604,8 @@ class App:
         self.pw.pack(fill="both", expand=True)
         self.pw.bind("<Configure>", self._on_pw_configure)
         self.pw.bind("<ButtonRelease-1>", self._on_sash_release)
+        if self.mode == "land":          # v1.4.6 — 가로 탭도 카드 배치를 따릅니다
+            return self._build_columns("land")
         three = (self.layout == "3" and self.mode == "land")   # v1.4.5 — 16:9 도 3단
         h1, self.lcanvas, self.left = self._scroll_pane()
         self.pw.add(h1, minsize=self.px(LEFT_MIN3 if three else LEFT_MIN),
@@ -1350,6 +1706,7 @@ class App:
             ok = False
         self._sash_ok = ok
         self._layout_preview(force=True, redraw=redraw)
+        self.root.after(200, lambda: self._layout_preview(force=True, redraw=False))
 
     def _on_sash_release(self, _e=None):
         """경계선을 놓았을 때 그 비율을 기억(다음 실행 때 그대로)"""
@@ -1438,14 +1795,20 @@ class App:
         return 0
 
     def _fit_preview_size(self):
-        """미리보기 비율 — 쇼츠는 9:16, 가로·썸네일은 16:9 로 그 칸에 가장 크게"""
+        """미리보기 비율 — 쇼츠는 9:16, 가로·썸네일은 16:9 로 그 칸에 가장 크게
+
+        v1.4.6 — [⚙ 배치 편집] 의 미리보기 크기(%)만큼 줄이거나 키웁니다.
+        """
         avail_w, avail_h = self._preview_area()
+        scale = float(getattr(self, "_pv_scale", 1.0) or 1.0)
         if self.mode in ("land", "thumb"):
             w = min(avail_w, int(round(avail_h * 16 / 9)))
             w = max(160, min(w, 1600))
+            w = max(160, min(avail_w, int(round(w * scale))))
             return max(1, w), max(1, int(round(w * 9 / 16)))
         h = min(avail_h, int(round(avail_w * 16 / 9)))
         h = max(PV_MIN_H, min(h, 2000))
+        h = max(PV_MIN_H, min(avail_h, int(round(h * scale))))
         return max(1, int(round(h * 9 / 16))), h
 
     def _layout_preview(self, force=False, redraw=True):
@@ -1453,6 +1816,17 @@ class App:
         if getattr(self, "pv_hold", None) is None:
             return
         w, h = self._fit_preview_size()
+        # 칸 밖으로 넘치지 않게 마지막으로 한 번 더 (v1.4.6)
+        try:
+            avail_w, avail_h = self._preview_area()
+            if h > avail_h:
+                h = max(PV_MIN_H if self.mode == "shorts" else 90, avail_h)
+                w = int(round(h * (9 / 16 if self.mode == "shorts" else 16 / 9)))
+            if w > avail_w:
+                w = avail_w
+                h = int(round(w * (16 / 9 if self.mode == "shorts" else 9 / 16)))
+        except Exception:
+            pass
         changed = abs(w - self.pv_w) > 2 or abs(h - self.pv_h) > 2
         if not changed and not force:
             return
@@ -1514,73 +1888,60 @@ class App:
         return "break"
 
     def _topbar(self):
+        """위 막대 — v1.4.6: 한 줄에 몰아넣지 않고 **1행(이름·프리셋 | 후원·업데이트·GPU 배지)** 만
+
+        레이아웃·상태 안내는 바로 아래 탭 줄 오른쪽으로 내려 두 줄 머리로 정리했습니다.
+        """
         bar = tk.Frame(self.root, bg=CARD, highlightbackground=LINE, highlightthickness=1)
         bar.pack(fill="x", side="top")
         self.tb = bar
         bar.bind("<Configure>", self._on_topbar_configure)
 
         left = tk.Frame(bar, bg=CARD)
-        left.pack(side="left", padx=(14, 6), pady=9)
+        left.pack(side="left", padx=(14, 6), pady=(5, 4))
         self.tb_left = left
         tk.Label(left, text="🎬 쇼츠 메이커", bg=CARD, fg=HEAD, font=F_APP).pack(side="left")
-        tk.Label(left, text=f"v{sm.APP_VERSION}", bg=CARD, fg="#8b96a2", font=(FONT_NAME, 12, "bold")).pack(
-            side="left", padx=(6, 10), pady=(9, 0))
+        tk.Label(left, text=f"v{sm.APP_VERSION}", bg=CARD, fg="#8b96a2",
+                 font=(FONT_NAME, 12, "bold")).pack(side="left", padx=(6, 10), pady=(9, 0))
         self.l_credit = tk.Label(left, text="제작자 Jang Juyoung", bg=CARD, fg="#5b6b7c",
                                  font=(FONT_NAME, 10, "bold"))
-        self.l_credit.pack(side="left", padx=(0, 22), pady=(7, 0))
+        self.l_credit.pack(side="left", padx=(0, 18), pady=(7, 0))
         # 정품 인증 배지 — 누르면 인증 정보 창
         self.l_license = tk.Label(left, text="정품 인증 확인 중…", bg="#eef1f6", fg=MUTED,
                                   font=(FONT_NAME, 10, "bold"), padx=8, pady=3, cursor="hand2")
-        self.l_license.pack(side="left", padx=(0, 22), pady=(6, 0))
+        self.l_license.pack(side="left", padx=(0, 18), pady=(6, 0))
         self.l_license.bind("<Button-1>", lambda _e: self.on_badge())
         self.l_preset = tk.Label(left, text="프리셋", bg=CARD, fg=TEXT, font=F_BOLD)
         self.l_preset.pack(side="left")
-        self.cb_preset = ttk.Combobox(left, textvariable=self.v_preset, width=14, state="readonly", font=F_BODY)
+        self.cb_preset = ttk.Combobox(left, textvariable=self.v_preset, width=14, state="readonly",
+                                      font=F_BODY)
         self.cb_preset.pack(side="left", padx=(8, 6))
         self.cb_preset.bind("<<ComboboxSelected>>", lambda _e: self.on_preset_pick())
-        ttk.Button(left, text="현재 설정 저장", command=self.save_current_preset).pack(side="left", padx=2)
-        ttk.Button(left, text="삭제", width=6, command=self.delete_current_preset).pack(side="left", padx=2)
+        ttk.Button(left, text="현재 설정 저장",
+                   command=self.save_current_preset).pack(side="left", padx=2)
+        ttk.Button(left, text="삭제", width=6,
+                   command=self.delete_current_preset).pack(side="left", padx=2)
 
-        # 오른쪽 — 1줄: GPU 배지(+받기 버튼), 2줄: 장치·음성·인코딩 상태 (좁아도 찌그러지지 않게 두 줄)
         right = tk.Frame(bar, bg=CARD)
-        right.pack(side="right", padx=(6, self.px(14)), pady=7)
+        right.pack(side="right", padx=(6, self.px(12)), pady=(5, 4))
         self.tb_right = right
-        row1 = tk.Frame(right, bg=CARD)
-        row1.pack(side="top", fill="x")
-        self.tb_row1 = row1
-        self.l_badge = tk.Label(row1, text="GPU 확인 중…", bg="#eef1f6", fg=MUTED,
-                                font=(FONT_NAME, 11, "bold"), padx=12, pady=5)
+        self.tb_row1 = right
+        self.l_badge = tk.Label(right, text="GPU 확인 중…", bg="#eef1f6", fg=MUTED,
+                                font=(FONT_NAME, 11, "bold"), padx=12, pady=4)
         self.l_badge.pack(side="right", anchor="e")
         # v1.3.0 — 최신 릴리즈 확인·설치 파일 내려받기
-        self.b_update = ttk.Button(row1, text="🔄 업데이트 확인", command=self.check_update)
+        self.b_update = ttk.Button(right, text="🔄 업데이트 확인", command=self.check_update)
         self.b_update.pack(side="right", padx=(0, 8))
         # 무료 배포(후원) 모드에서만 보이는 [☕ 제작자 후원하기]
         try:
             if lic.is_free_mode(self.lic_cfg) and lic.sponsor_info(self.lic_cfg).get("enabled"):
-                self.b_sponsor = ttk.Button(row1, text="☕ 제작자 후원하기", command=self.show_sponsor)
+                self.b_sponsor = ttk.Button(right, text="☕ 제작자 후원하기",
+                                            command=self.show_sponsor)
                 self.b_sponsor.pack(side="right", padx=(0, 10))
         except Exception:
             pass
-        self.b_gpulibs = ttk.Button(row1, text="GPU 라이브러리 받기", command=self.install_gpu_libs)
-        row2 = tk.Frame(right, bg=CARD)
-        row2.pack(side="top", fill="x", pady=(3, 0))
-        # 레이아웃 2단 / 3단 — 3단은 32인치처럼 넓은 화면에서 미리보기·진행 기록을 오른쪽에 고정
-        lay = tk.Frame(row2, bg=CARD)
-        lay.pack(side="left")
-        self.l_lay = tk.Label(lay, text="레이아웃", bg=CARD, fg=TEXT, font=F_BOLD)
-        self.l_lay.pack(side="left", padx=(0, 6))
-        self.rb_layout = {}
-        for val, text in (("2", "2단"), ("3", "3단")):
-            rb = uw.BigRadio(lay, text=text, variable=self.v_layout, value=val,
-                             command=lambda m=val: self.set_layout(m),
-                             bg=CARD, fg=TEXT, font=F_BODY)
-            rb.pack(side="left", padx=(0, 10))
-            self.rb_layout[val] = rb
-        self.l_gpu_note = tk.Label(row2, textvariable=self.v_gpu_note, bg=CARD, fg=MUTED, font=F_SMALL,
-                                   anchor="e", justify="right", wraplength=self.px(300))
-        self.l_gpu_note.pack(side="right", padx=(0, self.px(4)))
-        # v1.4.5 — 자기 폭 안에서만 줄을 바꿔 창 오른쪽에서 글자가 잘리지 않게
-        self.l_gpu_note.bind("<Configure>", self._on_gpu_note_configure)
+        self.b_gpulibs = ttk.Button(right, text="GPU 라이브러리 받기",
+                                    command=self.install_gpu_libs)
 
     # ------------------------------------------------------------ 업데이트 확인 (v1.3.0)
     def check_update(self):
@@ -1768,12 +2129,15 @@ class App:
             pass
 
     def _on_topbar_configure(self, e):
-        """창이 좁아지면 제작자·인증 배지와 상세 상태를 잠시 감춰 자리를 비켜 준다"""
+        """창이 좁아지면 배지·상세 상태·후원 단추를 차례로 감춰 오른쪽이 잘리지 않게 (v1.4.6)"""
         w = getattr(e, "width", 0)
+        if not w or w < 200:
+            return
         u = getattr(self, "ui", 1.0)
-        compact = w < 1400 * u       # 제작자·인증 배지 감춤
-        tight = w < 1240 * u         # 상세 상태·후원 버튼도 감춤
+        compact = w < 1560 * u       # 제작자·인증 배지 감춤 (프리셋 자리 확보)
+        tight = w < 1560 * u         # 긴 상태 안내·후원 단추는 넓은 창에서만
         ultra = w < 1080 * u         # '레이아웃' 글자도 감춤 (2단/3단 단추만 남김)
+        wide = w >= 1600 * u         # 모드 안내(세로 1080x1920)는 아주 넓을 때만
         if getattr(self, "_tb_compact", None) != compact:
             self._tb_compact = compact
             for wdg in (getattr(self, "l_credit", None), getattr(self, "l_license", None)):
@@ -1788,24 +2152,28 @@ class App:
                     pass
         if getattr(self, "_tb_tight", None) != tight:
             self._tb_tight = tight
-            for wdg, side, pad in ((getattr(self, "l_gpu_note", None), "right", 0),
+            for wdg, side, pad in ((getattr(self, "l_gpu_note", None), "right", (0, 10)),
                                    (getattr(self, "b_sponsor", None), "right", (0, 10))):
                 if wdg is None:
                     continue
                 try:
                     if tight:
                         wdg.pack_forget()
+                    elif wdg is getattr(self, "l_gpu_note", None) and \
+                            getattr(self, "b_layout_open", None) is not None:
+                        wdg.pack(side=side, padx=pad, before=self.b_layout_open)
                     else:
                         wdg.pack(side=side, padx=pad)
                 except Exception:
                     pass
-        if getattr(self, "_tb_ultra", None) != ultra:
-            self._tb_ultra = ultra
+        if getattr(self, "_tb_wide", None) != wide:
+            self._tb_wide = wide
             try:
-                if ultra:
-                    self.l_lay.pack_forget()
+                if wide:
+                    self.l_mode_hint.pack(side="left", padx=(10, 0),
+                                          before=getattr(self, "b_layout_open", None))
                 else:
-                    self.l_lay.pack(side="left", padx=(0, 6), before=self.rb_layout["2"])
+                    self.l_mode_hint.pack_forget()
             except Exception:
                 pass
 
@@ -1840,6 +2208,44 @@ class App:
         self._rebuild_ui()
         self.save_state()
         self.root.after(150, lambda: self._place_sash(redraw=False))
+
+    def build_land_nav(self):
+        """가로 탭 시간 탐색줄 — 패널이 준비되면 미리보기 아래 자리(_nav_holder)에 채움"""
+        holder = getattr(self, "_nav_holder", None)
+        if holder is None or getattr(self, "_nav_built", False):
+            return
+        if getattr(self, "land_panel", None) is None:
+            return
+        try:
+            if not holder.winfo_exists():
+                return
+            self.land_panel.build_nav(holder)
+            self._nav_built = True
+            self.root.after(120, lambda: self._layout_preview(force=True, redraw=False))
+        except Exception as e:
+            try:
+                self.pv_hint.configure(text=f"시간 탐색줄을 만들지 못했습니다: {e}")
+            except Exception:
+                pass
+
+    def open_layout_editor(self):
+        """[⚙ 배치 편집] — 지금 탭의 카드 배치·크기를 직접 맞추는 창 (v1.4.6)"""
+        if self.mode not in ("shorts", "land"):
+            self.log("배치 편집은 쇼츠 제작·가로 영상 편집 탭에서만 쓸 수 있습니다.")
+            return None
+        try:
+            if getattr(self, "_layout_editor", None) is not None:
+                try:
+                    self._layout_editor.destroy()
+                except Exception:
+                    pass
+            self._layout_editor = layout_editor.LayoutEditor(self)
+            return self._layout_editor
+        except Exception as e:
+            self.log(f"※ 배치 편집 창을 열지 못했습니다: {e}")
+            messagebox.showwarning("배치 편집", f"배치 편집 창을 열지 못했습니다.\n{e}",
+                                   parent=self.root)
+            return None
 
     def _rebuild_ui(self):
         """화면(카드)을 통째로 다시 만든다 — 적어 둔 제작 목록·진행 기록·완성 목록은 그대로 살린다"""
@@ -1944,8 +2350,8 @@ class App:
             except Exception:
                 break
 
-    def _card_files(self):
-        body = self.card(self.left, "파일")
+    def _card_files(self, host=None):
+        body = self.card(host if host is not None else self.left, "파일")
         self.path_row(body, 0, "원본 영상", self.v_video, self.pick_video)
         tk.Label(body, textvariable=self.v_dur, bg=CARD, fg=ACCENT, font=F_BOLD, anchor="w").grid(
             row=1, column=1, sticky="w")
@@ -1963,10 +2369,11 @@ class App:
         self.l_dl.grid(row=3, column=1, columnspan=2, sticky="ew")
         self._wrap_cur.append(self.l_dl)
         self.path_row(body, 4, "저장 폴더", self.v_out, self.pick_out)
+        return body
 
-    def _card_edit(self):
+    def _card_edit(self, host=None):
         """v1.4.0 기능 — 화면에서 바로 보이고 켜고 끌 수 있게 (v1.4.1)"""
-        body = self.card(self.left, "영상 손질 · 가이드", "v1.4.0 기능")
+        body = self.card(host if host is not None else self.left, "영상 손질 · 가이드", "v1.4.0 기능")
         narrow = self.layout == "3"
         checks = [("무음 자동 컷", self.v_silence, None),
                   ("음량 -14 LUFS", self.v_loud, None),
@@ -1995,7 +2402,7 @@ class App:
                         bg=CARD, fg=TEXT,
                         font=F_BODY).grid(row=5, column=0, columnspan=2, sticky="w",
                                           pady=(2, 0))
-            return
+            return body
         row = self.orow(body, 0, 4, key="e0")
         self.chk_silence = uw.BigCheck(row, text="무음 자동 컷", variable=self.v_silence,
                                        bg=CARD, fg=TEXT, font=F_BODY)
@@ -2019,6 +2426,7 @@ class App:
         self.chk_nle = uw.BigCheck(row2, text="편집용 XML 내보내기 (XML + SRT)",
                                    variable=self.v_nle, bg=CARD, fg=TEXT, font=F_BODY)
         self.chk_nle.grid(row=0, column=2, columnspan=2, sticky="w")
+        return body
 
     def logo_row(self, body, r, text, var, browse, pct, dx, dy):
         """로고 한 칸 — 파일 줄(찾기·✕) + 바로 아래 크기·가로·세로 조절 줄"""
@@ -2044,14 +2452,15 @@ class App:
                             font=F_INPUT).pack(side="left", padx=(4, 1))
                 tk.Label(line, text=unit, bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(0, 9))
 
-    def _card_logo(self):
-        body = self.card(self.left, "로고", "상단 1개 · 하단 2개까지")
+    def _card_logo(self, host=None):
+        body = self.card(host if host is not None else self.left, "로고", "상단 1개 · 하단 2개까지")
         self.logo_row(body, 0, "상단 로고", self.v_top, lambda: self.pick_image(self.v_top, "상단 로고"),
                       self.v_lg_tp, self.v_lg_tx, self.v_lg_ty)
         self.logo_row(body, 2, "하단 로고 1", self.v_bot, lambda: self.pick_image(self.v_bot, "하단 로고 1"),
                       self.v_lg_bp, self.v_lg_bx, self.v_lg_by)
         self.logo_row(body, 4, "하단 로고 2", self.v_bot2, lambda: self.pick_image(self.v_bot2, "하단 로고 2"),
                       self.v_lg_b2p, self.v_lg_b2x, self.v_lg_b2y)
+        return body
 
     def _card_jobs(self, parent=None):
         """구간 자르기 — 가로영상편집과 같은 모양 (v1.4.2)
@@ -2066,31 +2475,37 @@ class App:
         self.v_s_start = tk.StringVar(value="")
         self.v_s_end = tk.StringVar(value="")
         self.v_s_len = tk.StringVar(value="")
-        add = tk.Frame(body, bg=CARD)
-        add.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        # v1.4.6 — 폭이 모자라면 오른쪽 칸이 아래 줄로 내려갑니다(FlowRow)
+        add = uw.FlowRow(body, gap=(6 if str(getattr(self, "layout", "2")) == "3" else 12))
+        add.grid(row=0, column=0, columnspan=8, sticky="ew", pady=(0, 6))
         # v1.4.5 — 3단의 2단 칸(좁음)에서는 칸 폭을 줄여 잘리지 않게
         _nw = str(getattr(self, "layout", "2")) == "3"
         w1, w2, w3 = (6, 6, 4) if _nw else (10, 10, 8)
-        gap = 6 if _nw else 12
-        tk.Label(add, text="시작", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
-        self.e_start = ttk.Entry(add, width=w1, font=F_BIG, textvariable=self.v_s_start)
-        self.e_start.pack(side="left", padx=(4 if _nw else 5, 0))
-        self.b_s_start = self._nav_button(add, "▶", lambda: self.goto_shorts("시작"))
-        self.b_s_start.pack(side="left", padx=(2 if _nw else 3, gap), pady=1)
-        tk.Label(add, text="끝", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
-        self.e_end = ttk.Entry(add, width=w2, font=F_BIG, textvariable=self.v_s_end)
-        self.e_end.pack(side="left", padx=(4 if _nw else 5, 0))
-        self.b_s_end = self._nav_button(add, "▶", lambda: self.goto_shorts("끝"))
-        self.b_s_end.pack(side="left", padx=(2 if _nw else 3, gap), pady=1)
-        tk.Label(add, text="길이", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
-        self.e_slen = ttk.Entry(add, width=w3, font=F_BIG, textvariable=self.v_s_len)
-        self.e_slen.pack(side="left", padx=(4 if _nw else 5, 6 if _nw else 10))
+        for text, var, w, goto in (("시작", self.v_s_start, w1, "시작"),
+                                   ("끝", self.v_s_end, w2, "끝"),
+                                   ("길이", self.v_s_len, w3, None)):
+            grp = tk.Frame(add, bg=CARD)
+            tk.Label(grp, text=text, bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+            ent = ttk.Entry(grp, width=w, font=F_BIG, textvariable=var)
+            ent.pack(side="left", padx=(4 if _nw else 5, 0))
+            if text == "시작":
+                self.e_start = ent
+                self.b_s_start = self._nav_button(grp, "▶",
+                                                 lambda: self.goto_shorts("시작"))
+                self.b_s_start.pack(side="left", padx=(2 if _nw else 3, 0), pady=1)
+            elif text == "끝":
+                self.e_end = ent
+                self.b_s_end = self._nav_button(grp, "▶", lambda: self.goto_shorts("끝"))
+                self.b_s_end.pack(side="left", padx=(2 if _nw else 3, 0), pady=1)
+            else:
+                self.e_slen = ent
+            add.add(grp)
 
-        add2 = tk.Frame(body, bg=CARD)
-        add2.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 4))
-        ttk.Button(add2, text="＋ 목록에 추가", command=self.add_item).pack(side="left")
+        add2 = uw.FlowRow(body, gap=10)
+        add2.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(0, 4))
+        add2.add(ttk.Button(add2, text="＋ 목록에 추가", command=self.add_item))
         self.l_s_pv = tk.Label(add2, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w")
-        self.l_s_pv.pack(side="left", padx=(10, 0))
+        add2.add(self.l_s_pv)
 
         for e in (self.e_start, self.e_end):
             e.bind("<Return>", lambda _e: self.add_item())
@@ -2102,6 +2517,7 @@ class App:
         self.v_s_start.trace_add("write", lambda *_a: self._len_from_range())
         self.v_s_end.trace_add("write", lambda *_a: self._len_from_range())
         self.v_s_len.trace_add("write", lambda *_a: self._len_to_end())
+        return body
 
     # --- 쇼츠 구간: 시간 다루기 (v1.4.2)
     def _fmt_shorts(self, which):
@@ -2275,8 +2691,8 @@ class App:
         self.l_s_pv.configure(text="")
         self.schedule_preview(force=True)
 
-    def _card_background(self):
-        body = self.card(self.left, "배경")
+    def _card_background(self, host=None):
+        body = self.card(host if host is not None else self.left, "배경")
         row0 = self.orow(body, 0, 2, key="bg0")
         c = self.cell(row0, 0, 0, "화면 모드")
         modes = tk.Frame(c, bg=CARD)
@@ -2288,7 +2704,7 @@ class App:
                                                            pady=(0, 3))
         c = self.cell(row0, 0, 1, "배경색", pad=(0, 0))
         self.btn_bg = self.color_button(c, self.v_bgcolor, "배경색", "000000")
-        tk.Label(c, text="(black 모드에서 보임)", bg=CARD, fg=MUTED, font=(FONT_NAME, 10)).pack(
+        tk.Label(c, text="(검정 배경에서)", bg=CARD, fg=MUTED, font=(FONT_NAME, 10)).pack(
             side="left", padx=(8, 0))
 
         row1 = self.orow(body, 1, 3, key="bg1")
@@ -2317,14 +2733,18 @@ class App:
         c = self.cell(row3, 0, 0, "배경 사진 (사진 배경)", pad=(0, 0))
         line = tk.Frame(c, bg=CARD)
         line.pack(fill="x")
-        ttk.Entry(line, textvariable=self.v_bgimage, font=F_INPUT).pack(side="left", fill="x", expand=True)
-        ttk.Button(line, text="사진 선택", command=self.pick_bg_image).pack(side="left", padx=(6, 0))
-        ttk.Button(line, text="✕", width=3, command=lambda: self.v_bgimage.set("")).pack(side="left", padx=(4, 0))
+        ttk.Button(line, text="사진 선택", command=self.pick_bg_image).pack(side="right", padx=(6, 0))
+        ttk.Button(line, text="✕", width=3,
+                   command=lambda: self.v_bgimage.set("")).pack(side="right", padx=(4, 0))
+        ttk.Entry(line, textvariable=self.v_bgimage, font=F_INPUT, width=6).pack(
+            side="left", fill="x", expand=True)
+        return body
 
 
 
-    def _card_title(self):
-        body = self.card(self.left, "제목 모양", "제목을 적으면 미리보기·유튜브 제목에 바로 반영")
+    def _card_title(self, host=None):
+        body = self.card(host if host is not None else self.left, "제목 모양",
+                         "제목을 적으면 미리보기·유튜브 제목에 바로 반영")
         # 제목 글자 + 제목 넣기 칸을 한 줄에 (구간 카드에서 [+ 추가] 하면 이 제목이 함께 들어감)
         top = tk.Frame(body, bg=CARD)
         top.grid(row=0, column=0, columnspan=8, sticky="ew", pady=(0, 8))
@@ -2339,11 +2759,13 @@ class App:
         c = self.cell(row1, 0, 0, "글꼴", pad=(0, 0))
         line_a = tk.Frame(c, bg=CARD)
         line_a.pack(fill="x")
+        # v1.4.6 — 단추를 먼저 오른쪽에 붙여 좁은 칸에서도 찌그러지지 않게
+        ttk.Button(line_a, text="↻", width=3, command=self.refresh_fonts).pack(side="right", padx=(6, 0))
+        ttk.Button(line_a, text="다른 글꼴…",
+                   command=lambda: self.pick_font(self.v_tfont, "제목")).pack(side="right", padx=(8, 0))
         self.cb_tfont = ttk.Combobox(line_a, textvariable=self.v_tfont, values=list(self.fonts),
-                                     state="readonly", font=F_BODY)
+                                     state="readonly", font=F_BODY, width=8)
         self.cb_tfont.pack(side="left", fill="x", expand=True)
-        ttk.Button(line_a, text="다른 글꼴…", command=lambda: self.pick_font(self.v_tfont, "제목")).pack(side="left", padx=(8, 0))
-        ttk.Button(line_a, text="↻", width=3, command=self.refresh_fonts).pack(side="left", padx=(6, 0))
         line_b = tk.Frame(c, bg=CARD)
         line_b.pack(fill="x", pady=(6, 0))
         ttk.Button(line_b, text="무료 글꼴 더 받기", command=self.open_font_store).pack(side="left")
@@ -2353,7 +2775,7 @@ class App:
         ttk.Combobox(c, textvariable=self.v_tsize, width=6, font=F_BODY,
                      values=["자동", "80", "100", "120", "140", "160", "180", "200"]).pack(
             side="left", fill="x", expand=True)
-        c = self.cell(row2, 0, 1, "가로 비율 (%)")
+        c = self.cell(row2, 0, 1, "가로폭 (%)")
         ttk.Spinbox(c, from_=40, to=100, increment=1, width=5, textvariable=self.v_tratio,
                     font=F_INPUT).pack(side="left", fill="x", expand=True)
         c = self.cell(row2, 0, 2, "글자색")
@@ -2362,9 +2784,10 @@ class App:
         ttk.Combobox(c, textvariable=self.v_ty, width=7, font=F_BODY,
                      values=["자동", "240", "300", "400", "500", "600"]).pack(
             side="left", fill="x", expand=True)
+        return body
 
-    def _card_subtitle(self):
-        body = self.card(self.left, "말자막 모양")
+    def _card_subtitle(self, host=None):
+        body = self.card(host if host is not None else self.left, "말자막 모양")
         top = tk.Frame(body, bg=CARD)
         top.grid(row=0, column=0, columnspan=8, sticky="w", pady=(0, 8))
         # 긴 글씨 두 개는 줄을 나눠 놓는다 — 좁은 칸에서도 글자가 잘리지 않게
@@ -2375,18 +2798,27 @@ class App:
         # v1.4.1 — 어떤 모델을 쓰는지 보이고, 직접 고를 수 있게 되살림
         mrow = tk.Frame(top, bg=CARD)
         mrow.pack(side="top", anchor="w", pady=(4, 2))
-        tk.Label(mrow, text="음성 인식 모델", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
-        self.cb_model = ttk.Combobox(mrow, textvariable=self.v_model, width=16, font=F_BODY,
+        # v1.4.6 — 3단(좁은 칸)이면 [⬇ 모델 받기] 를 드롭다운 아래 줄로
+        _narrow = str(getattr(self, "layout", "2")) == "3"
+        mline = tk.Frame(mrow, bg=CARD) if _narrow else mrow
+        if _narrow:
+            mline.pack(side="top", anchor="w")
+        tk.Label(mline, text="음성 인식 모델", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        self.cb_model = ttk.Combobox(mline, textvariable=self.v_model, width=14, font=F_BODY,
                                      values=list(sm.MODEL_CHOICES))
         self.cb_model.pack(side="left", padx=(8, 6))
         self.cb_model.bind("<<ComboboxSelected>>",
                            lambda _e: self.refresh_model_note(save=True))
-        self.b_model_dl = ttk.Button(mrow, text="⬇ 모델 받기",
+        if _narrow:
+            self._shorts_model_btnrow = tk.Frame(mrow, bg=CARD)
+            self._shorts_model_btnrow.pack(side="top", anchor="w", pady=(3, 0))
+            mline = self._shorts_model_btnrow
+        self.b_model_dl = ttk.Button(mline, text="⬇ 모델 받기",
                                      command=lambda: self.start_model_download(
                                          self.v_model.get().strip()))
         self.b_model_dl.pack(side="left")
         # 내려받는 동안에만 보이는 [취소] (v1.4.4)
-        self.b_model_cancel = ttk.Button(mrow, text="취소", width=5,
+        self.b_model_cancel = ttk.Button(mline, text="취소", width=5,
                                          command=self.cancel_model_download)
         # 상태 줄은 아래에 따로 — 좁은 카드에서도 글자가 잘리지 않게 (v1.4.2)
         self.l_model_note = tk.Label(top, text="", bg=CARD, fg=MUTED, font=F_SMALL,
@@ -2402,10 +2834,11 @@ class App:
         cb.pack(side="left", fill="x", expand=True)
         cb.bind("<<ComboboxSelected>>", lambda _e: self.on_sub_style())
         c = self.cell(row1, 0, 1, "글꼴", pad=(0, 0))
+        ttk.Button(c, text="다른 글꼴…",
+                   command=lambda: self.pick_font(self.v_sfont, "자막")).pack(side="right", padx=(8, 0))
         self.cb_sfont = ttk.Combobox(c, textvariable=self.v_sfont, values=list(self.fonts),
-                                     width=14, state="readonly", font=F_BODY)
+                                     width=8, state="readonly", font=F_BODY)
         self.cb_sfont.pack(side="left", fill="x", expand=True)
-        ttk.Button(c, text="다른 글꼴…", command=lambda: self.pick_font(self.v_sfont, "자막")).pack(side="left", padx=(8, 0))
 
         row2 = self.orow(body, 2, 4, key="s2")
         c = self.cell(row2, 0, 0, "크기 (px)")
@@ -2420,7 +2853,7 @@ class App:
         self.btn_shi = self.color_button(c, self.v_shi, "말하는 단어 강조색", "E8251F")
 
         row3 = self.orow(body, 3, 3, key="s3")
-        c = self.cell(row3, 0, 0, "영상과 간격 (px)")
+        c = self.cell(row3, 0, 0, "영상 간격 (px)")
         ttk.Spinbox(c, from_=0, to=300, increment=10, width=5, textvariable=self.v_sgap,
                     font=F_INPUT).pack(side="left", fill="x", expand=True)
         c = self.cell(row3, 0, 1, "바 높이 (px)")
@@ -2431,9 +2864,10 @@ class App:
         self.sb_pad = ttk.Spinbox(c, from_=0, to=60, increment=2, width=4, textvariable=self.v_spad,
                                   font=F_INPUT)
         self.sb_pad.pack(side="left", fill="x", expand=True)
+        return body
 
-    def _card_options(self):
-        body = self.card(self.left, "옵션 · 성능")
+    def _card_options(self, host=None):
+        body = self.card(host if host is not None else self.left, "옵션 · 성능")
         row0 = self.orow(body, 0, 3, key="o0")
         c = self.cell(row0, 0, 0, "가속")
         cb = ttk.Combobox(c, textvariable=self.v_accel, width=12, state="readonly", font=F_BODY,
@@ -2458,6 +2892,7 @@ class App:
         self.chk_open = uw.BigCheck(row2, text="완료되면 완성 폴더 열기", variable=self.v_open_done,
                                     bg=CARD, fg=TEXT, font=F_BODY)
         self.chk_open.pack(side="left", padx=(16, 0))
+        return body
 
     def ensure_default_model(self):
         """기본 음성 인식 모델(large-v3-turbo)이 없으면 받아 둡니다 (v1.4.2 · v1.4.4 맥 MLX)
@@ -2680,22 +3115,37 @@ class App:
         head.pack(fill="x")
         tk.Label(head, text="■ 미리보기", bg=CARD_HEAD, fg=HEAD, font=F_HEAD).pack(
             side="left", padx=(13, 0), pady=(8, 7))
-        # v1.4.1 — 좁은 칸에서도 단추가 잘리지 않게 크기·크게 보기는 머리 줄 오른쪽으로
-        _narrow = (str(getattr(self, "layout", "2")) == "3" and self.mode == "shorts")
-        ttk.Button(head, text=("크기" if _narrow else "◀ 크기 ▶"),
-                   command=self.cycle_preview_zoom).pack(
-            side="right", padx=(4, 8), pady=4)
-        ttk.Button(head, text=("크게" if _narrow else "크게 보기"),
-                   command=self.preview_big).pack(side="right", pady=4)
+        # v1.4.6 — 좁은 칸에서는 폭이 모자랄 때만 단추가 아래 줄로 (FlowRow)
+        _narrow = (str(getattr(self, "layout", "2")) == "3")
+        if _narrow:
+            btnhost = uw.FlowRow(head, gap=6, bg=CARD_HEAD)
+            btnhost.pack(side="left", fill="x", expand=True, pady=3)
+            btnhost.add(tk.Label(btnhost, text="", bg=CARD_HEAD, width=1))
+        else:
+            btnhost = head
+        _side = "left" if _narrow else "right"
+
+        def _pbtn(text, cmd):
+            b = ttk.Button(btnhost, text=text, command=cmd)
+            if _narrow:
+                btnhost.add(b)
+            else:
+                b.pack(side=_side, padx=(4, 6), pady=4)
+            return b
+        _pbtn(("크기" if _narrow else "◀ 크기 ▶"), self.cycle_preview_zoom)
+        _pbtn(("크게" if _narrow else "크게 보기"), self.preview_big)
         if self.mode == "land":
             # v1.4.2 — 1초 넘김은 머리 줄로 (조작부는 3줄로 깔끔하게)
-            self.b_play = uw.make_button(head, text=("1초" if _narrow else "1초 넘김"),
+            self.b_play = uw.make_button(btnhost, text=("1초" if _narrow else "1초 넘김"),
                                          command=self.toggle_land_play,
                                          relief="flat", bd=0, highlightthickness=1,
                                          highlightbackground=CARD_LINE, bg=CARD_HEAD, fg=TEXT,
                                          activebackground="#dbe7f7", cursor="hand2",
                                          font=(FONT_NAME, 11), padx=8, pady=3, tk_module=tk)
-            self.b_play.pack(side="right", padx=(0, 6), pady=4)
+            if _narrow:
+                btnhost.add(self.b_play)
+            else:
+                self.b_play.pack(side=_side, padx=(0, 6), pady=4)
         self.pv_hint = tk.Label(head,
                                 text=("" if _narrow else
                                       ("↔ 끌어서 폭 조절" if self.layout == "3" else "↕ 끌어서")),
@@ -2710,18 +3160,23 @@ class App:
         hold.pack_propagate(False)
         self.pv_hold = hold
         self.pv_label = tk.Label(hold, bg=PREVIEW_BG, fg="#8b96a3", font=F_BODY,
-                                 text="미리보기를 준비하는 중…", compound="center")
+                                 text="미리보기를 준비하는 중…", compound="center",
+                                 justify="center", wraplength=max(120, self.pv_w - 24))
         self.pv_label.pack(fill="both", expand=True)
+        hold.bind("<Configure>", lambda e: self.pv_label.configure(
+            wraplength=max(120, int(e.width) - 24)), add="+")
 
         # v1.3.0 — 16:9 미리보기 아래 시간 탐색줄(±10초·±1초·시작/끝 보기·반영)
-        if self.mode == "land" and self.land_panel is not None:
-            try:
-                self.land_panel.build_nav(outer)
-            except Exception as e:
-                self.pv_hint.configure(text=f"시간 탐색줄을 만들지 못했습니다: {e}")
+        # v1.4.6 — 가로 탭은 패널(구간 카드)이 나중에 만들어져, 그때 이 자리에 채웁니다
+        self._nav_holder = tk.Frame(outer, bg=CARD)
+        self._nav_holder.pack(fill="x")
+        self._nav_built = False
+        if self.mode == "land":
+            self.root.after_idle(self.build_land_nav)
         elif self.mode == "shorts":
             try:
-                self._build_shorts_nav(outer)
+                self._build_shorts_nav(self._nav_holder)
+                self._nav_built = True
             except Exception as e:
                 self.pv_hint.configure(text=f"시간 탐색줄을 만들지 못했습니다: {e}")
 
@@ -2730,14 +3185,14 @@ class App:
         sum_lb.pack(fill="x", padx=14)
         self._wrap_right.append(sum_lb)
 
-        foot = tk.Frame(outer, bg=CARD)
+        foot = uw.FlowRow(outer, gap=8)      # v1.4.6 — 좁으면 아래 줄로
         foot.pack(fill="x", padx=14, pady=(8, 12))
-        uw.BigCheck(foot, text="자동 미리보기", variable=self.v_autopv, bg=CARD, fg=TEXT,
-                    font=F_BODY).pack(side="left")
-        ttk.Button(foot, text="🖼 썸네일", command=self.goto_thumb).pack(side="right")
-        ttk.Button(foot, text="지금 그리기",
-                   command=lambda: self.schedule_preview(force=True)).pack(side="right",
-                                                                           padx=(0, 6))
+        foot.add(uw.BigCheck(foot, text="자동 미리보기", variable=self.v_autopv, bg=CARD, fg=TEXT,
+                             font=F_BODY))
+        foot.add(ttk.Button(foot, text="지금 그리기",
+                            command=lambda: self.schedule_preview(force=True)))
+        foot.add(ttk.Button(foot, text="🖼 썸네일", command=self.goto_thumb))
+        return outer
 
     def toggle_land_play(self):
         """[1초 넘김] — 가로 탭 느린 재생 켜고 끄기"""
@@ -2775,6 +3230,7 @@ class App:
                            bg="#fbfcfe", fg=TEXT, insertbackground=TEXT, highlightthickness=1,
                            highlightbackground=LINE, padx=9, pady=6)
         self.cmd.grid(row=1, column=0, sticky="ew")
+        return body
 
     def _card_log(self, parent):
         outer = tk.Frame(parent, bg=CARD, highlightbackground=CARD_LINE, highlightthickness=1)
@@ -2789,6 +3245,7 @@ class App:
                                    background="#171b21", foreground="#dfe6ee", relief="flat", bd=0,
                                    insertbackground="#dfe6ee", padx=9, pady=7)
         self.logbox.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        return outer
 
     def _bottombar(self):
         bar = tk.Frame(self.root, bg=BG)
@@ -3669,11 +4126,8 @@ class App:
         # 배지에 이미 'CPU 모드/GPU 가속'이 있으니 아랫줄은 장치·음성·인코딩만 짧게
         summ = str(st.get("summary", ""))
         detail = summ[len(head):].lstrip(" ·") if summ.startswith(head) else summ
-        # v1.4.5 — 창 오른쪽에서 잘리지 않게 항목 단위로 두 줄에 나눠 쓴다
-        parts = [p.strip() for p in detail.split("·") if p.strip()]
-        if len(parts) >= 3:
-            detail = " · ".join(parts[:-1]) + "\n" + parts[-1]
-        self.v_gpu_note.set(detail)
+        # v1.4.6 — 한 줄로 시원하게 (좁으면 _on_topbar_configure 가 숨김)
+        self.v_gpu_note.set(" · ".join(p.strip() for p in detail.split("·") if p.strip()))
         if st.get("note"):
             self.log("가속: " + str(st.get("summary", "")))
             self.log("  " + str(st["note"]))
@@ -4060,8 +4514,20 @@ class App:
         btn = uw.make_button(holder, width=3, relief="solid", bd=1, highlightthickness=0,
                              cursor="hand2", font=F_SMALL, text="", tk_module=tk)
         btn.pack(side="left")
-        lbl = tk.Label(holder, textvariable=var, bg=CARD, fg=MUTED, font=(FONT_NAME, 10), width=6, anchor="w")
+        lbl = tk.Label(holder, textvariable=var, bg=CARD, fg=MUTED, font=(FONT_NAME, 9), anchor="w")
         lbl.pack(side="left", padx=(3, 0))
+
+        def _fit_color(*_a):
+            """칸이 좁으면 16진수 글자는 감추고 색 견본만 (잘림 방지, v1.4.6)"""
+            try:
+                need = btn.winfo_reqwidth() + lbl.winfo_reqwidth() + 3
+                if holder.winfo_width() >= 20 and holder.winfo_width() < need:
+                    lbl.pack_forget()
+                elif not lbl.winfo_manager():
+                    lbl.pack(side="left", padx=(3, 0))
+            except Exception:
+                pass
+        holder.bind("<Configure>", _fit_color, add="+")
 
         def paint(*_a):
             h = var.get().strip().lstrip("#")

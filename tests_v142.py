@@ -137,7 +137,9 @@ def test_shorts_segment_fields():
     src = text_of("ShortsMaker.pyw")
     check("시작·끝·길이 칸을 만든다", all(k in src for k in ('self.v_s_start', 'self.v_s_end',
                                                            'self.v_s_len')))
-    check("시작·끝 옆에 ▶ 바로가기", src.count('self._nav_button(add, "▶"') == 2)
+    # v1.4.6 — 시각 칸마다 ▶ (칸 묶음 안), 시작·끝 두 개
+    check("시작·끝 옆에 ▶ 바로가기", "self.b_s_start" in src and "self.b_s_end" in src
+          and src.count("_nav_button(") >= 2)
     check("칸을 나가면 '12:21' 로 정리(_fmt_shorts)", "def _fmt_shorts" in src)
     check("길이 → 끝 계산(_len_to_end)", "def _len_to_end" in src)
     check("시작·끝 → 길이 계산(_len_from_range)", "def _len_from_range" in src)

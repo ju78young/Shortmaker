@@ -702,6 +702,134 @@ def make_button(parent, text: str = "", command=None, tk_module=None, **kw):
     return mod.Button(parent, text=text, command=command, **kw)
 
 
+class FlowRow(tk.Frame):
+    """좁은 칸에서 오른쪽이 잘릴 것 같으면 다음 줄로 넘기는 줄 (v1.4.6)
+
+    한 줄에 넣고 싶은 위젯을 add() 로 넣기만 하면, 칸 폭이 모자랄 때
+    뒤쪽 위젯부터 자동으로 아래 줄로 내려 갑니다(2줄·3줄).
+    위젯은 place 로 이 틀 안에 직접 놓습니다 — 줄이 바뀌어도 잘리지 않습니다.
+
+        row = FlowRow(body, gap=8)
+        row.add(uw.BigCheck(row, text="무음 컷", ...))
+        row.add(uw.BigCheck(row, text="음량 -14 LUFS", ...))
+    """
+
+    def __init__(self, parent, gap: int = 8, bg: str = None, line_gap: int = 3, **kw):
+        try:
+            bg = bg or parent.cget("bg")
+        except Exception:
+            bg = bg or "#ffffff"
+        super().__init__(parent, bg=bg, **kw)
+        self._gap = gap
+        self._line_gap = line_gap
+        self._items = []
+        self._breaks = set()
+        self._height = 1
+        self._width = 0
+        self._last_error = None
+        try:
+            self.bind("<Configure>", self._on_configure, add="+")
+        except Exception:
+            pass
+        # 카드 틀이 폭을 정하지 않으므로(칸 0 은 늘어나지 않음) 부모 폭을 따라갑니다
+        try:
+            self.master.bind("<Configure>", self._on_master_configure, add="+")
+        except Exception:
+            pass
+
+    def _on_master_configure(self, e=None):
+        w = int(getattr(e, "width", 0) or 0)
+        if w and abs(w - getattr(self, "_mw", 0)) < 4:
+            return
+        self._mw = w
+        try:
+            if getattr(self, "_job", None):
+                self.after_cancel(self._job)
+        except Exception:
+            pass
+        self._job = self.after(40, self.reflow)
+
+    def _avail(self):
+        w = 0
+        try:
+            w = int(self.master.winfo_width())
+        except Exception:
+            w = 0
+        if w <= 1:
+            try:
+                w = int(self.winfo_toplevel().winfo_width())
+            except Exception:
+                w = 0
+        if w <= 1:
+            w = int(self.winfo_width())
+        return w
+
+    def add(self, widget, newline: bool = False, **place_kw):
+        """위젯 하나 추가 — newline=True 면 그 위젯부터 새 줄"""
+        self._items.append(widget)
+        if newline:
+            self._breaks.add(id(widget))
+        try:
+            widget.place(in_=self, x=0, y=0)
+        except Exception:
+            # place 를 못 쓰는 환경(검사용 흉내 창)에서는 그냥 한 줄로 붙입니다
+            try:
+                widget.pack(side="left", padx=(self._gap, 0))
+            except Exception:
+                pass
+        self.after_idle(self.reflow)
+        return widget
+
+    def _on_configure(self, _e):
+        self.reflow()
+
+    def rows(self, width: int = None):
+        """폭에 맞춰 나눈 줄 목록 (검사에서도 씁니다)"""
+        w = int(width if width is not None else self.winfo_width())
+        rows, cur, curw = [], [], 0
+        for it in self._items:
+            try:
+                iw = max(1, int(it.winfo_reqwidth()))
+            except Exception:
+                iw = 1
+            sep = self._gap if cur else 0
+            if cur and (id(it) in self._breaks or (w > 1 and curw + sep + iw > w)):
+                rows.append(cur)
+                cur, curw = [it], iw
+            else:
+                cur.append(it)
+                curw += sep + iw
+        if cur:
+            rows.append(cur)
+        return rows
+
+    def reflow(self):
+        try:
+            self._job = None
+            w = int(self.winfo_width())
+            if w <= 1:
+                w = self._avail()
+            rows = self.rows(max(40, w))
+            y = 0
+            for row in rows:
+                x = 0
+                h = 0
+                for j, it in enumerate(row):
+                    iw = max(1, int(it.winfo_reqwidth()))
+                    ih = max(1, int(it.winfo_reqheight()))
+                    it.place(in_=self, x=x, y=y)
+                    x += iw + self._gap
+                    h = max(h, ih)
+                y += h + self._line_gap
+            total = max(1, y - self._line_gap) if rows else 1
+            if total != getattr(self, "_height", None):
+                self._height = total
+                self.configure(height=total)
+            self._last_error = None
+        except Exception as e:
+            import traceback
+            self._last_error = repr(e) + "\n" + traceback.format_exc()
+
 def bind_wrap(label, margin: int = 40, lo: int = 240):
     """부모 폭이 바뀌면 글 줄바꿈 폭도 따라 바꿈 (글자가 잘리지 않게)"""
     holder = label.master

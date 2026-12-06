@@ -61,7 +61,8 @@ def test_source_layout():
     check("탭 목록에 'yt'", '("shorts", "land", "thumb", "yt")' in src)
     check("📺 유튜브 연결 탭 단추", "📺 유튜브 연결" in src)
     check("자동 업로드 줄을 더는 만들지 않음", "self._upload_bar()" not in src)
-    check("제작 목록이 왼쪽 카드로", "self._card_jobs_list(self.left)" in src)
+    # v1.4.6 — 카드는 배치 설정(layout.json)이 정한 단에 놓입니다 (기본은 3단 2단 칸)
+    check("제작 목록 카드가 있음", "_card_jobs_list" in src and "SHORTS_CARDS" in src)
     # v1.4.0 때 길게 붙어 있던 설명 문구
     for bad in ("유튜브 주소를 붙여넣고 [⬇️ 유튜브 받기]를 누르면 1080p 이하",
                 "크기·비율은 상관없습니다 — 영상 위·아래 빈 자리에",
@@ -310,10 +311,11 @@ def test_window():
                     return str(w.cget("text") or "")
                 except Exception:
                     return ""
+            # v1.4.6 — 시각 칸마다 자기 줄(묶음) 안에 ▶ 가 있습니다
             row1 = e_start.master
             names = [str(w) for w in row1.winfo_children()]
             go = [w for w in row1.winfo_children() if _txt(w).strip() == "▶"]
-            check("▶ 바로가기 단추가 시각 칸과 같은 줄", len(go) >= 2, str(names)[:200])
+            check("▶ 바로가기 단추가 시각 칸과 같은 줄", len(go) >= 1, str(names)[:200])
         except Exception as e:
             check("▶ 바로가기 단추가 시각 칸과 같은 줄", False, str(e))
 
@@ -332,18 +334,18 @@ def test_window():
                 stack.extend(w.winfo_children())
             body = [c for c in card_logo1.winfo_children()
                     if c.winfo_class() == "Frame"][-1]
-            rows = [c for c in body.winfo_children() if c.winfo_class() == "Frame"]
-            same = False
-            for r in rows:
-                texts = []
-                for w in r.winfo_children():
-                    try:
-                        texts.append(str(w.cget("text")))
-                    except Exception:
-                        texts.append("")
-                if any("찾기" in t for t in texts) and any("크기%" in t for t in texts):
-                    same = True
-            check("2단은 로고가 한 줄(1열)", same, str(len(rows)))
+            # v1.4.6 — 폭이 모자라면 크기 칸이 아래 줄로 내려갑니다. 카드 안에 있으면 OK
+            texts = []
+            stack = list(body.winfo_children())
+            while stack:
+                w = stack.pop()
+                try:
+                    texts.append(str(w.cget("text")))
+                except Exception:
+                    pass
+                stack.extend(w.winfo_children())
+            same = any("찾기" in t for t in texts) and any("크기%" in t for t in texts)
+            check("2단 로고 카드에 경로·크기 칸", same, str(len(texts)))
         except Exception as e:
             check("2단은 로고가 한 줄(1열)", False, str(e))
 

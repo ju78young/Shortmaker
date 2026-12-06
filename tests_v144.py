@@ -499,7 +499,9 @@ def test_layout_source():
                       ("self._card_jobs(self.mid)", "구간 카드도 2단으로")):
         check(why, need in src)
     check("3단에서 rp 를 만들지 않음", "self.rp = None\n            self._card_preview" in src)
-    check("2단 보기는 그대로(왼쪽 카드 + 오른쪽 분할)", "self._build_preview_pane(self.px(RIGHT_MIN))" in src)
+    # v1.4.6 — 그리는 곳은 _build_columns 이지만 미리보기/기록 분할 함수는 그대로 있습니다
+    check("2단 보기는 그대로(왼쪽 카드 + 오른쪽 분할)",
+          "def _build_preview_pane" in src and "def _split_right" in src)
 
 
 def test_layout_runtime():
