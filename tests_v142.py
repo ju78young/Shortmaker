@@ -230,6 +230,58 @@ def test_model_choice():
         check("다른 절도 남아 있음", "[유튜브]" in text)
 
 
+def test_model_download_flow():
+    section("4-2) ⬇ 모델 받기 — 반응·진행률·완료 기록")
+    import queue
+    import time as _t
+    from importlib.machinery import SourceFileLoader
+    import importlib.util
+    loader = SourceFileLoader("sm_app_for_test", str(HERE / "ShortsMaker.pyw"))
+    spec = importlib.util.spec_from_loader("sm_app_for_test", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    app = object.__new__(mod.App)
+    app.q = queue.Queue()
+    app.logs = []
+    app.log = lambda m, *a, **k: app.logs.append(str(m))
+    app._model_dl = None
+    app.land_panel = None
+    app.thumb_panel = None
+    app.l_model_note = W()
+    app.v_model = Var("자동")
+    app.save_state = lambda: None
+
+    real_cached, real_dl = sm.model_cached, sm.download_model
+    try:
+        sm.model_cached = lambda name: False
+        sm.download_model = lambda name, on_progress=None, should_stop=None: (
+            on_progress(200) if on_progress else None)
+        app.start_model_download("자동")
+        for _ in range(80):
+            if app._model_dl is None:
+                break
+            _t.sleep(0.02)
+        got = []
+        while not app.q.empty():
+            got.append(app.q.get())
+        check("기본 모델('자동' → turbo)로 받기 시작", any("large-v3-turbo" in m for m in app.logs),
+              str(app.logs)[:120])
+        check("진행률 메시지를 큐로 보냄", any(isinstance(g, tuple) and g[0] == "model_dl_done"
+                                              for g in got), str(got)[:100])
+        done = [g for g in got if isinstance(g, tuple) and g[0] == "model_dl_done"][0]
+        app.on_model_done(*done[1])
+        check("완료 기록", any("준비 완료" in m for m in app.logs), str(app.logs)[-1])
+        check("받는 중 표시 해제", app._model_dl is None)
+
+        # 이미 받아져 있으면 내려받지 않고 알려 줌
+        app.logs.clear()
+        sm.model_cached = lambda name: True
+        app.start_model_download("small")
+        check("이미 받았으면 안내", any("이미 받아져" in m for m in app.logs), str(app.logs))
+    finally:
+        sm.model_cached, sm.download_model = real_cached, real_dl
+
+
 # ================================================================ 5) 조작부 (실제 Tk)
 def test_nav_real_tk():
     section("5) 미리보기 조작부 — 3열 그리드 · 글자 잘림 0 (실제 Tk)")
@@ -625,6 +677,7 @@ def main():
     test_shorts_segment_fields()
     test_land_rows_and_article()
     test_model_choice()
+    test_model_download_flow()
     test_nav_real_tk()
     test_log_ratio()
     test_match_engine()

@@ -3428,6 +3428,7 @@ class App:
         start = Path(self.v_video.get()).parent if self.v_video.get() else sm.입력
         p = filedialog.askopenfilename(title="원본 영상 선택", initialdir=start, filetypes=VIDEO_TYPES)
         if p:
+            self._pv_at = None          # v1.4.2 — 새 영상이면 미리보기 시각도 처음으로
             if p != self.v_video.get() and (self.v_crop_t.get() not in ("0", "") or self.v_crop_b.get() not in ("0", "")):
                 self.v_crop_t.set("0")
                 self.v_crop_b.set("0")
