@@ -1954,12 +1954,12 @@ class App:
     def _card_options(self):
         body = self.card(self.left, "옵션 · 성능")
         row0 = self.orow(body, 0, 3, key="o0")
-        c = self.cell(row0, 0, 1, "가속")
+        c = self.cell(row0, 0, 0, "가속")
         cb = ttk.Combobox(c, textvariable=self.v_accel, width=12, state="readonly", font=F_BODY,
                           values=["자동", "GPU", "CPU"])
         cb.pack(side="left", fill="x", expand=True)
         cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_gpu())
-        c = self.cell(row0, 0, 2, "영상 인코딩", pad=(0, 0))
+        c = self.cell(row0, 0, 1, "영상 인코딩", pad=(0, 0))
         cb2 = ttk.Combobox(c, textvariable=self.v_encoder, width=16, state="readonly", font=F_BODY,
                            values=[ENCODER_AUTO, ENCODER_CPU])
         cb2.pack(side="left", fill="x", expand=True)
