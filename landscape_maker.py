@@ -65,7 +65,7 @@ DEFAULT = {
 SECTION = "가로영상"
 # v1.4.0 — 설정.ini [편집] 의 영상 손질 옵션을 16:9 에서도 그대로 씁니다
 EDIT_KEYS = ("무음컷", "무음임계", "무음최소", "무음여백", "음량정규화", "음량LUFS",
-             "음량TP", "출력검증")
+             "음량TP", "출력검증", "NLE내보내기")
 # 같은 설정.ini 를 여러 번 읽지 않게 — (경로, 크기, 수정시각)이 그대로면 지난 결과를 씁니다
 _LAND_CACHE = {}
 _MIGRATED = {}
@@ -653,15 +653,98 @@ def make_landscape_segments(ffmpeg, ffprobe, video, out_dir, S, logos, segments=
 
 # ---------------------------------------------------------------- 파란 배경 자동 찾기
 # ---------------------------------------------------------------- 기사로 구간 찾기 (v1.4.0)
+# ---------------------------------------------------------------- 화면 전환 · 무음 경계 (v1.4.2)
+_bound_cache = {}
+
+
+def detect_scene_cuts(ffmpeg, video, t0=0.0, dur=None, threshold=0.30, fps=4, width=320):
+    """그 구간에서 화면이 바뀌는 시각 목록(영상 전체 기준 초)
+
+    방송 리포트는 앵커 화면 → 자료 화면 → 현장 화면처럼 화면이 바뀌며 꼭지가 시작됩니다.
+    작은 크기로 줄여 초당 4장만 보므로 긴 영상도 빠릅니다.
+    """
+    if not ffmpeg or not video:
+        return []
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "info", "-nostats"]
+    if t0:
+        cmd += ["-ss", f"{max(0.0, float(t0)):.3f}"]
+    if dur:
+        cmd += ["-t", f"{float(dur):.3f}"]
+    cmd += ["-i", str(video), "-an", "-sn",
+            "-vf", f"fps={fps},scale={width}:-2,select='gt(scene,{threshold})',showinfo",
+            "-f", "null", "-"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           creationflags=sm.NOWIN, timeout=600)
+        text = (r.stderr or "") + (r.stdout or "")
+    except Exception:
+        return []
+    out = []
+    for m in re.finditer(r"pts_time:\s*([0-9]+(?:\.[0-9]+)?)", text):
+        out.append(round(float(t0) + float(m.group(1)), 2))
+    return sorted(set(out))
+
+
+def detect_silences(ffmpeg, video, t0=0.0, dur=None, noise_db=-32.0, min_d=0.35):
+    """그 구간의 무음 경계 시각(영상 전체 기준) — 짧은 숨 고르기 지점"""
+    if not ffmpeg or not video:
+        return []
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "info", "-nostats"]
+    if t0:
+        cmd += ["-ss", f"{max(0.0, float(t0)):.3f}"]
+    if dur:
+        cmd += ["-t", f"{float(dur):.3f}"]
+    cmd += ["-i", str(video), "-vn",
+            "-af", f"silencedetect=noise={noise_db}dB:d={min_d}", "-f", "null", "-"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           creationflags=sm.NOWIN, timeout=600)
+        text = (r.stderr or "") + (r.stdout or "")
+    except Exception:
+        return []
+    out = []
+    for m in re.finditer(r"silence_(?:start|end):\s*([0-9]+(?:\.[0-9]+)?)", text):
+        out.append(round(float(t0) + float(m.group(1)), 2))
+    return sorted(set(out))
+
+
+def detect_boundaries(ffmpeg, video, start, end, pad=8.0, total=None):
+    """찾은 구간 둘레(pad 초)의 화면 전환·무음 경계 → (cuts, silences)
+
+    영상 전체를 훑지 않고 그 구간만 보므로 빠릅니다. 결과는 파일별로 기억합니다.
+    """
+    if total is None:
+        total = _video_seconds(ffmpeg, video)
+    a = max(0.0, float(start) - pad)
+    b = float(end) + pad
+    if total:
+        b = min(float(total), b)
+    if b <= a:
+        return [], []
+    key = (str(video), round(a, 1), round(b, 1))
+    if key in _bound_cache:
+        return _bound_cache[key]
+    cuts = detect_scene_cuts(ffmpeg, video, a, b - a)
+    sils = detect_silences(ffmpeg, video, a, b - a)
+    _bound_cache[key] = (cuts, sils)
+    if len(_bound_cache) > 60:
+        _bound_cache.clear()
+    return cuts, sils
+
+
 def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
-    """기사 원고로 구간 1~4 를 찾습니다.
+    """기사 원고로 구간을 찾습니다 (v1.4.2 — 고속 인식 + 순차 매칭 + 경계 스냅)
 
     articles : [(번호, 글)] — 번호는 구간 번호
-    돌려주는 값: [{'no','start','end','score','제목','찾음','첫문장찾음','끝문장찾음'}]
-    영상 전체 음성을 한 번 받아쓴 뒤, 기사의 첫 문장·마지막 문장과 대조합니다.
-    기사 글은 Whisper 초기 프롬프트로도 넘겨 고유명사 오타를 줄입니다.
+    돌려주는 값: [{'no','start','end','score','제목','찾음','첫문장찾음','끝문장찾음','스냅'}]
+
+    1) 영상 소리를 16kHz 모노 WAV 로 **한 번만** 뽑아 10분씩 나눠 받아씁니다
+       (예전에는 조각마다 원본을 다시 디코딩했습니다). beam 1 · VAD 로 빠르게.
+    2) 기사는 구간 번호 순서대로만 찾습니다 — 앞 구간이 끝난 뒤에서 다음 구간을 찾습니다.
+    3) 찾은 시작·끝 둘레의 **화면 전환·무음 경계**로 시각을 맞춥니다(±4초).
     """
-    from article_segments import match_articles, prompt_for
+    from article_segments import match_articles, prompt_for, tidy_found
+    import article_match as am
 
     articles = [(int(no), str(text or "").strip()) for no, text in articles or []
                 if str(text or "").strip()]
@@ -675,26 +758,54 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
            "부호제거": True, "최대글자": 24, "가속": S.get("가속") or "자동",
            "초기프롬프트": prompt_for(articles)}
     if progress:
-        progress(f"음성 인식 중… ({' · '.join(article_segments_titles(articles))})")
+        progress("음성 인식 준비 — 소리를 한 번만 뽑습니다"
+                 + (f" ({fmt_clock(total)})" if total else ""))
     with tempfile.TemporaryDirectory(prefix="art_") as td:
         tmp = Path(td)
+        whole = tmp / "whole.wav"
+        got_wav = sm.extract_audio(ffmpeg, video, whole)
+        if not got_wav and progress:
+            progress("소리를 뽑지 못해 원본에서 바로 받아씁니다")
         words = []
-        step = 600.0                      # 긴 영상은 10분씩 나눠 받아씁니다(메모리·시간)
+        step = 600.0                      # 긴 영상은 10분씩 나눠 받아씁니다(메모리)
         pos = 0.0
-        while total and pos < total and not (should_stop and should_stop()):
-            dur = min(step, total - pos)
-            part = sm.transcribe(ffmpeg, video, pos, dur, tmp, dict(sub))
-            words += [(a + pos, b + pos, t) for a, b, t in part]
-            pos += dur
-            if progress and total > step:
-                progress(f"음성 인식 {min(100, int(pos / total * 100))}%")
-        if not total:
-            words = sm.transcribe(ffmpeg, video, 0, 0, tmp, dict(sub)) or []
+        if total:
+            while pos < total and not (should_stop and should_stop()):
+                dur = min(step, total - pos)
+                if progress:
+                    progress(f"음성 인식 {int(pos / total * 100)}% "
+                             f"({fmt_clock(pos)} / {fmt_clock(total)})")
+                part = sm.transcribe(ffmpeg, video, pos, dur, tmp, dict(sub),
+                                     wav=whole if got_wav else None, fast=True)
+                words += [(a + pos, b + pos, t) for a, b, t in part]
+                pos += dur
+        else:
+            words = sm.transcribe(ffmpeg, video, 0, 0, tmp, dict(sub),
+                                  wav=whole if got_wav else None, fast=True) or []
     if should_stop and should_stop():
         return []
     if not words:
         raise RuntimeError("영상에서 말을 알아듣지 못했습니다 — 소리가 있는 영상인지 확인해 주세요.")
+    if progress:
+        progress(f"기사 {len(articles)}개와 음성을 대조하는 중… (낱말 {len(words)}개)")
     found = match_articles(articles, words, total=total)
+    ok = [f for f in found if f.get("찾음")]
+    # 3) 화면 전환·무음 경계에 시작·끝 맞추기
+    if ok and not (should_stop and should_stop()):
+        for f in ok:
+            cuts, sils = detect_boundaries(ffmpeg, video, f["start"], f["end"], pad=8.0,
+                                           total=total)
+            if not cuts and not sils:
+                continue
+            ns, ne, moved = am.snap_range(f["start"], f["end"], cuts, sils,
+                                          tol=am.SNAP_TOL, min_gap=8.0)
+            if moved:
+                if progress:
+                    progress(f"구간 {f['no']}: 화면 전환에 맞춰 "
+                             f"{fmt_clock(ns)} ~ {fmt_clock(ne)}")
+                f["start"], f["end"] = ns, ne
+                f["스냅"] = int(f.get("스냅", 0)) + moved
+        found = tidy_found(found, total=total)
     if progress:
         ok = [f for f in found if f.get("찾음")]
         progress(f"기사 {len(articles)}개 중 {len(ok)}개 구간을 찾았습니다")
@@ -746,6 +857,9 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
     S = dict(S)
     if not dur:
         raise ValueError("끝 시간이 시작 시간보다 앞설 수 없습니다.")
+    # v1.4.2 — 편집용 XML 은 '원본 영상의 원래 시각'으로 만들어야 다른 편집기에서 맞습니다
+    orig_video, orig_start, orig_dur = video, start, dur
+    compacted = False
     L = compute_layout(S, sm.probe_size(ffprobe, video) if ffprobe else None,
                        tuple(logos or ()) + (None,) * (2 - len(logos or ())))
     if progress:
@@ -770,6 +884,7 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
                             ffmpeg, video, _compact,
                             [(start + a, start + b) for a, b in _keep], has_audio=True)
                         video, start = _compact, 0.0
+                        compacted = True
             except Exception as _e:
                 sm.log(f"  ※ 무음 컷을 하지 못해 원본 그대로 만듭니다: {_e}")
         chunks = []
@@ -823,6 +938,27 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
                                    + " / ".join(chk["problems"])[:300])
                 except Exception:
                     pass
+                if S.get("NLE내보내기"):
+                    try:
+                        import nle_export as nle
+                        fps = 30.0
+                        try:
+                            info = sm.et.probe_media(ffprobe, orig_video) if ffprobe else {}
+                            fps = float(info.get("fps") or 30.0) or 30.0
+                        except Exception:
+                            fps = 30.0
+                        W2, H2 = output_size(S)
+                        res = nle.export_nle(
+                            Path(out).parent / "NLE", Path(out).stem, orig_video,
+                            [(orig_start, orig_start + orig_dur)],
+                            None if compacted else chunks, fps=fps,
+                            width=W2, height=H2,
+                            title=(S.get("제목") and Path(out).stem) or "",
+                            has_audio=bool(_has_audio), source_duration=total)
+                        sm.log(f"  ✔ 편집용 프로젝트: NLE\\{res['xml'].name}"
+                               + (f" + {res['srt'].name}" if res.get("srt") else ""))
+                    except Exception as e:
+                        sm.log(f"  ※ 편집용 프로젝트를 만들지 못했습니다: {e}")
                 return Path(out)
             detail = (r.stderr or b"").decode("utf-8", "replace").strip()[-400:]
             if i + 1 < len(tries):

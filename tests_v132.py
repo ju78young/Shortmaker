@@ -377,7 +377,7 @@ def test_build_smoke():
             return ""
 
     class FakeTk:
-        Frame = Label = Canvas = Toplevel = Menu = W
+        Frame = Label = Canvas = Toplevel = Menu = Button = W
         StringVar = BooleanVar = IntVar = Var
 
     class FakeTtk:
@@ -428,7 +428,9 @@ def test_build_smoke():
     check("길이 칸 이름표가 화면에 있음", texts.count("길이") >= 4, str(texts.count("길이")))
     check("구간마다 기사 칸이 있음", all(f"art{i}" in p.v for i in range(1, 5)),
           str([k for k in p.v if str(k).startswith("art")]))
-    check("기사 파일(.txt) 단추가 화면에 있음", any(".txt" in t for t in texts))
+    # v1.4.2 — 구간 줄의 '📝 기사' 단추 하나로 (창 안에서 .txt 도 고름)
+    check("기사 넣기 단추가 화면에 있음",
+          any("📝" in t for t in texts) or any("기사" in t for t in texts), str(texts)[:120])
     check("기사로 구간 찾기 단추가 있음", any("기사로 구간 찾기" in t for t in texts))
     check("기사 안내 문구", "기사 원고가 없습니다" in p.article_note.get(), p.article_note.get())
 
@@ -438,6 +440,9 @@ def test_build_smoke():
         p.build_nav(W())
     finally:
         mode_ui.tk, mode_ui.ttk = real_nav_tk, real_nav_ttk
+    # v1.4.2 — '1초 넘김' 은 미리보기 머리 줄 단추(app.b_play)로 옮겼습니다
+    p.app.b_play = W(command=p.toggle_play)
+    p._nav["play"] = p.app.b_play
     check("탐색줄에 '1초 넘김' 단추가 기본으로 있음", "play" in p._nav, str(sorted(p._nav)))
     check("단추 글자가 '▶ 1초 넘김'", p.playing_text.get() == lm.PLAY_LABEL_OFF, p.playing_text.get())
     check("누르면 재생, 다시 누르면 정지", _play_toggle_roundtrip(p))

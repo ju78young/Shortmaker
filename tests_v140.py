@@ -622,8 +622,12 @@ def test_articles():
     real_avail = sm.whisper_available
     seen_prompts = []
 
-    def fake_tr(ffmpeg, video, start, dur, tmp, S):
+    fast_flags = []
+
+    def fake_tr(ffmpeg, video, start, dur, tmp, S, **kw):
+        # v1.4.2 — find_articles 는 wav·fast 인자를 함께 넘깁니다
         seen_prompts.append(str(S.get("초기프롬프트") or ""))
+        fast_flags.append(bool(kw.get("fast")))
         return [(t + start, t + start + 0.4, " " + w) for t, w in fake_words]
 
     sm.transcribe = fake_tr
@@ -636,6 +640,7 @@ def test_articles():
         sm.whisper_available = real_avail
     check("엔진이 기사 2개 구간을 찾음", len([g for g in got if g.get("찾음")]) == 2, str(got))
     check("기사 글을 프롬프트로 넘김", any("어선" in p for p in seen_prompts), str(seen_prompts)[:80])
+    check("구간 찾기는 고속 옵션(fast=True)으로", bool(fast_flags) and all(fast_flags), str(fast_flags))
 
     try:
         lm.find_articles(FF or "ffmpeg", "/tmp/x.mp4", {}, [])

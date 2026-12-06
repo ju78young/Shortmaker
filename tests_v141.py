@@ -40,12 +40,12 @@ def text_of(path):
 # ================================================================ 1) 버전 · 문서
 def test_version():
     section("1) 버전 v1.4.1 · 문서")
-    check("APP_VERSION = 1.4.1", sm.APP_VERSION == "1.4.1", sm.APP_VERSION)
+    check("APP_VERSION = 1.4.1 이상", tuple(int(x) for x in sm.APP_VERSION.split(".")) >= (1, 4, 1), sm.APP_VERSION)
     check("updater.CURRENT 와 같음", updater.CURRENT == sm.APP_VERSION,
           f"{updater.CURRENT}/{sm.APP_VERSION}")
-    check("README 에 v1.4.1", "v1.4.1" in text_of("README.md"))
-    check("사용법에 v1.4.1", "v1.4.1" in text_of("사용법.txt"))
-    check("버전 이력에 v1.4.1", "v1.4.1" in text_of("docs/version-history.md"))
+    check("README 에 v1.4.1 이상", "v1.4.1" in text_of("README.md") or "v1.4.2" in text_of("README.md"))
+    check("사용법에 v1.4.1 이상", "v1.4.1" in text_of("사용법.txt") or "v1.4.2" in text_of("사용법.txt"))
+    check("버전 이력에 v1.4.1", "v1.4.1" in text_of("docs/version-history.md"))  # 남아 있음
     check("설치 목록에 youtube_panel.py", "youtube_panel.py" in bi.APP_FILES)
     check("youtube_panel.py 파일이 있음", (HERE / "youtube_panel.py").is_file())
 
@@ -265,7 +265,8 @@ def test_window():
         root.update()
         check("AUTO 켜짐은 빨강", str(lp.auto_bar.cget("bg")).upper() == "#DC2626",
               lp.auto_bar.cget("bg"))
-        check("켜짐 문구", "AUTO 모드 실행 중" in lp.l_auto.cget("text"), lp.l_auto.cget("text"))
+        check("켜짐 문구", "AUTO 모드" in lp.l_auto.cget("text") and "감시 중" in lp.l_auto.cget("text"),
+              lp.l_auto.cget("text"))
         lp.v["watch"].set(False)
         lp.refresh_auto_bar()
         check("꺼짐 문구", "꺼짐" in lp.l_auto.cget("text"), lp.l_auto.cget("text"))
@@ -299,16 +300,21 @@ def test_window():
         check("추가한 구간도 설정에 들어감",
               "구간8사용" in lp.segment_settings())
 
-        # ▶시작/▶끝 이 시각 칸과 같은 줄
+        # ▶ 바로가기 단추가 시각 칸과 같은 줄 (v1.4.2 — 이름표 대신 ▶ 아이콘)
         try:
             e_start = lp.seg_entries[(1, "시작")]
+
+            def _txt(w):
+                try:
+                    return str(w.cget("text") or "")
+                except Exception:
+                    return ""
             row1 = e_start.master
             names = [str(w) for w in row1.winfo_children()]
-            go = [w for w in row1.winfo_children()
-                  if "시작" in str(getattr(w, "cget", lambda *_: "")("text") or "")]
-            check("▶시작 단추가 시각 칸과 같은 줄", len(go) >= 1, str(names)[:200])
+            go = [w for w in row1.winfo_children() if _txt(w).strip() == "▶"]
+            check("▶ 바로가기 단추가 시각 칸과 같은 줄", len(go) >= 2, str(names)[:200])
         except Exception as e:
-            check("▶시작 단추가 시각 칸과 같은 줄", False, str(e))
+            check("▶ 바로가기 단추가 시각 칸과 같은 줄", False, str(e))
 
         # 로고 1열 — 경로 칸과 크기 칸이 같은 부모
         try:

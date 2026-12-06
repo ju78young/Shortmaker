@@ -323,11 +323,20 @@ def test_nav_widgets():
         def invoke(self):
             cmd = self.kw.get("command")
             return cmd() if cmd else None
+        def grid_columnconfigure(self, *a, **k):
+            return None
+        def pack_propagate(self, *a, **k):
+            return None
+        def winfo_reqwidth(self):
+            return 10
+        def winfo_width(self):
+            return 10
 
     class FakeTk:
         Frame = W
         Label = W
         Toplevel = W
+        Button = W          # v1.4.2 — 조작부는 tk.Button(색을 입히려고)을 씁니다
 
     class FakeTtk:
         Button = W

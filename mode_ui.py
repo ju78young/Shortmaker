@@ -50,7 +50,8 @@ SEG_TARGETS = [SEG_TARGET_COMMON] + [f"구간 {i}" for i in range(1, NSEG + 1)]
 MODEL_CHOICES = ("자동", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
 
 
-def card(parent, title, hint=None):
+def card(parent, title, hint=None, action=None):
+    """카드 한 장. action=(글자, 명령) 을 주면 머리 오른쪽에 눈에 띄는 단추가 붙습니다."""
     outer = tk.Frame(parent, bg=CARD, highlightbackground=CARD_LINE, highlightthickness=1)
     outer.pack(fill="x", padx=2, pady=(0, 11))
     head = tk.Frame(outer, bg=CARD_HEAD)
@@ -61,6 +62,13 @@ def card(parent, title, hint=None):
         tk.Label(head, text=hint, bg=CARD_HEAD, fg=MUTED, font=F_SMALL,
                  anchor="w", justify="left", wraplength=320).pack(side="left", padx=(10, 12),
                                                                   pady=(10, 2))
+    if action:
+        text, command = action
+        btn = tk.Button(head, text=text, command=command, relief="flat", bd=0,
+                        highlightthickness=0, cursor="hand2", bg="#1565c0", fg="#ffffff",
+                        activebackground="#0d47a1", activeforeground="#ffffff",
+                        font=(FONT_NAME, 12, "bold"), padx=12, pady=5)
+        btn.pack(side="right", padx=(6, 10), pady=5)
     tk.Frame(outer, bg=CARD_LINE, height=1).pack(fill="x")
     body = tk.Frame(outer, bg=CARD)
     body.pack(fill="x", padx=14, pady=(10, 13))
@@ -274,8 +282,31 @@ class LandscapePanel(tk.Frame):
         self.b_watch_dir.pack(side="left")
         self.l_auto_state = tk.Label(bar, text="", bg=self.AUTO_OFF_BG, fg="#e8ecf2",
                                      font=F_SMALL, anchor="w", justify="left")
-        self.l_auto_state.pack(fill="x", padx=13, pady=(0, 8))
+        self.l_auto_state.pack(fill="x", padx=13, pady=(0, 2))
+        # v1.4.2 — 지금 어느 단계인지 네 칸으로 또렷하게
+        self.l_auto_steps = tk.Label(bar, text="", bg=self.AUTO_OFF_BG, fg="#ffffff",
+                                     font=(FONT_NAME, 11, "bold"), anchor="w",
+                                     justify="left")
+        self.l_auto_steps.pack(fill="x", padx=13, pady=(0, 8))
         self.refresh_auto_bar()
+
+    AUTO_STAGES = ("감시 중", "기사 매칭 중", "구간 자르기 중", "업로드 중")
+
+    def set_auto_stage(self, stage=None, detail=None):
+        """AUTO 진행 단계 — 감시 중 → 기사 매칭 중 → 구간 자르기 중 → 업로드 중 (v1.4.2)"""
+        self._auto_stage = stage
+        if detail is not None:
+            self._auto_detail = str(detail)
+        try:
+            self.refresh_auto_bar()
+        except Exception:
+            pass
+
+    def _stage_line(self, cur):
+        out = []
+        for n in self.AUTO_STAGES:
+            out.append(("▶ " + n) if n == cur else ("· " + n))
+        return "    ".join(out)
 
     def refresh_auto_bar(self):
         """AUTO 모드 켜짐 = 빨간 바 · 흰 굵은 글씨 / 꺼짐 = 잿빛 바"""
@@ -301,10 +332,18 @@ class LandscapePanel(tk.Frame):
                 w.configure(bg=bg, fg=("#ffffff" if on else "#d5dae1"))
             except Exception:
                 pass
+        stage = getattr(self, "_auto_stage", None)
         try:
             self.l_auto.configure(
-                text=("🤖 AUTO 모드 실행 중 — 감시 중" if on else "🤖 AUTO 모드 꺼짐"),
+                text=(f"🤖 AUTO 모드 — {stage or '감시 중'}" if on else "🤖 AUTO 모드 꺼짐"),
                 bg=bg, fg="#ffffff")
+        except Exception:
+            pass
+        try:
+            steps = getattr(self, "l_auto_steps", None)
+            if steps is not None:
+                steps.configure(bg=bg, fg="#ffffff",
+                                text=(self._stage_line(stage or "감시 중") if on else ""))
         except Exception:
             pass
         try:                       # ttk.Button 은 bg/fg 를 받지 않는다 — 글자만 바꾼다
@@ -313,9 +352,13 @@ class LandscapePanel(tk.Frame):
             pass
         try:
             folder = self.v["watch_dir"].get().strip() or str(sm.입력)
-            self.l_auto_state.configure(
-                text=(("● 감시 중 · 새 영상이 다 쓰이면 자동으로 자르고 올립니다 — " + folder) if on
-                      else "새 녹화를 자동으로 자르려면 위 [Auto 모드 켜기]를 누르세요"))
+            detail = getattr(self, "_auto_detail", "")
+            if on:
+                text = (f"● {stage or '감시 중'}" + (f" — {detail}" if detail else "")
+                        + f"   ·   감시 폴더 {folder}")
+            else:
+                text = "새 녹화를 자동으로 자르려면 위 [Auto 모드 켜기]를 누르세요"
+            self.l_auto_state.configure(text=text)
         except Exception:
             pass
 
@@ -360,6 +403,12 @@ class LandscapePanel(tk.Frame):
                                      values=["없음", "팝", "카라오케"], font=F_BODY)
         self.cb_subfx.pack(side="left", padx=(6, 0))
         self.cb_subfx.bind("<<ComboboxSelected>>", lambda _e: self._tool_changed())
+        # v1.4.2 — 후반작업용 편집 XML 내보내기 (쇼츠 탭과 같은 설정을 함께 씁니다)
+        self.v_nle = self._app_var("v_nle", tk.BooleanVar, False)
+        self.chk_nle = uw.BigCheck(b, text="편집용 XML 내보내기 (XML + SRT · 다빈치·프리미어)",
+                                   variable=self.v_nle, bg=CARD, fg=TEXT, font=F_BODY,
+                                   command=self._tool_changed)
+        self.chk_nle.grid(row=1, column=0, sticky="w", pady=(8, 0))
 
     def _tool_changed(self):
         try:
@@ -406,13 +455,15 @@ class LandscapePanel(tk.Frame):
 
     # ---- 2) 구간 자르기 — 기본 4개, [＋ 구간 추가] 로 늘림 (v1.4.1)
     def _build_segment_card(self):
-        b = card(self, "구간 자르기", "기본 4개 · ＋ 로 추가")
+        b = card(self, "구간 자르기", "기본 4개 · ＋ 로 추가",
+                 action=("🔍 기사로 찾기", self.find_by_articles))
         b.grid_columnconfigure(0, weight=1)
         self.seg_host = tk.Frame(b, bg=CARD)
         self.seg_host.grid(row=0, column=0, sticky="ew")
         self.seg_labels = {}
         self.seg_entries = {}
         self.art_labels = {}
+        self.art_buttons = {}
         self._seg_rows = {}
         for i in range(1, self.nseg + 1):
             self._add_seg_row(i)
@@ -437,11 +488,14 @@ class LandscapePanel(tk.Frame):
         self._update_add_button()
 
     def _add_seg_row(self, i):
-        """구간 한 줄 — 시각 칸과 ▶시작/▶끝 보기 단추를 한 줄에 (v1.4.1)"""
+        """구간 한 줄 — 시작 [ ] ▶ · 끝 [ ] ▶ · 길이 [ ] · 📝 기사 (v1.4.2)
+
+        가로가 넉넉하면(2단) 한 줄에, 좁으면(3단) 두 줄에 같은 순서로 놓습니다.
+        """
         v = self.v
         narrow = str(getattr(self.app, "layout", "2")) == "3"
         row = tk.Frame(self.seg_host, bg=CARD)
-        row.pack(fill="x", pady=(0, 1))
+        row.pack(fill="x", pady=(0, 2))
         self._seg_rows[i] = row
         line1 = tk.Frame(row, bg=CARD)
         line1.pack(fill="x")
@@ -450,38 +504,72 @@ class LandscapePanel(tk.Frame):
         uw.BigRadio(line1, text="", variable=self.pv_row, value=i, bg=CARD, size=18,
                     pady=1, command=self.on_pv_row).pack(side="left", padx=(2, 8))
         for text, key, width in (("시작", "start", 7), ("끝", "end", 7), ("길이", "len", 6)):
-            tk.Label(line1, text=text, bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            e = ttk.Entry(line1, textvariable=v[f"s{i}_{key}"], width=width, font=F_INPUT)
-            e.pack(side="left", padx=(3, 6))
-            self.seg_entries[(i, text)] = e
+            tk.Label(line1, text=text, bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
+            ent = ttk.Entry(line1, textvariable=v[f"s{i}_{key}"], width=width, font=F_INPUT)
+            ent.pack(side="left", padx=(3, 0))
+            self.seg_entries[(i, text)] = ent
+            if key != "len":
+                # 바로가기 아이콘 — 그 시점으로 미리보기를 즉시 옮깁니다
+                self._nav_button(line1, "▶",
+                                 lambda i=i, w=text: self.goto_seg(i, w)).pack(
+                    side="left", padx=(2, 7), pady=1)
+            else:
+                tk.Frame(line1, bg=CARD, width=5).pack(side="left")
         if not narrow:
-            # 2단 — 보기 단추까지 같은 줄에 놓아 줄 수를 줄입니다
-            ttk.Button(line1, text="▶시작", width=6,
-                       command=lambda i=i: self.goto_seg(i, "시작")).pack(side="left", padx=(2, 2))
-            ttk.Button(line1, text="▶끝", width=5,
-                       command=lambda i=i: self.goto_seg(i, "끝")).pack(side="left", padx=(2, 8))
-        lb = tk.Label(line1, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w", width=7)
-        lb.pack(side="left")
+            self._article_button(line1, i).pack(side="left")
+            self._clear_button(line1, i).pack(side="left", padx=(4, 0))
+        lb = tk.Label(line1, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w", width=8)
+        lb.pack(side="left", padx=(6, 0))
         self.seg_labels[i] = lb
-        # 둘째 줄 — 좁은 화면의 보기 단추 + 기사 원고
-        line2 = tk.Frame(row, bg=CARD)
-        line2.pack(fill="x", pady=(0, 3))
-        tk.Frame(line2, bg=CARD, width=22).pack(side="left")
+        # 둘째 줄 — 좁은 화면에서만 기사·지우기
         if narrow:
-            ttk.Button(line2, text="▶시작", width=6,
-                       command=lambda i=i: self.goto_seg(i, "시작")).pack(side="left", padx=(0, 3))
-            ttk.Button(line2, text="▶끝", width=5,
-                       command=lambda i=i: self.goto_seg(i, "끝")).pack(side="left", padx=(0, 8))
-        tk.Label(line2, text="기사", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(0, 4))
-        alab = tk.Label(line2, textvariable=v[f"art{i}"], bg=CARD, fg=TEXT, font=F_SMALL,
-                        anchor="w", width=26)
-        alab.pack(side="left")
-        self.art_labels[i] = alab
-        ttk.Button(line2, text="📄 .txt", width=7,
-                   command=lambda i=i: self.load_article_file(i)).pack(side="left", padx=(4, 0))
-        ttk.Button(line2, text="✕", width=3,
-                   command=lambda i=i: self.clear_article(i)).pack(side="left", padx=(3, 0))
+            line2 = tk.Frame(row, bg=CARD)
+            line2.pack(fill="x", pady=(1, 2))
+            tk.Frame(line2, bg=CARD, width=22).pack(side="left")
+            self._article_button(line2, i).pack(side="left")
+            self._clear_button(line2, i).pack(side="left", padx=(4, 0))
         self._bind_seg(i)
+
+    def _article_button(self, parent, i):
+        """📝 기사 — 누르면 붙여넣기 창(우선) 또는 .txt 파일 중에서 고릅니다"""
+        btn = tk.Button(parent, text="", command=lambda i=i: self.edit_article(i),
+                        relief="flat", bd=0, highlightthickness=1,
+                        highlightbackground=CARD_LINE, cursor="hand2",
+                        font=F_SMALL, padx=8, pady=3)
+        self.art_buttons[i] = btn
+        self._paint_article_button(i)
+        return btn
+
+    def _clear_button(self, parent, i):
+        return tk.Button(parent, text="✕", command=lambda i=i: self.clear_article(i),
+                         relief="flat", bd=0, highlightthickness=1,
+                         highlightbackground=CARD_LINE, bg="#f2f4f7", fg=MUTED,
+                         activebackground="#e3e7ee", cursor="hand2",
+                         font=F_SMALL, padx=6, pady=3)
+
+    def _paint_article_button(self, i):
+        """기사가 들어간 구간은 색으로 표시 — '📝 기사 2줄' / '📝 기사 없음'"""
+        btn = (getattr(self, "art_buttons", {}) or {}).get(i)
+        if btn is None:
+            return
+        text = (self._articles.get(i) or "").strip()
+        n = len(text.splitlines()) if text else 0
+        try:
+            if text:
+                title = art.article_title(text)
+                label = "📝 " + (title[:12] + "…" if len(title) > 12 else title or f"기사 {n}줄")
+                btn.configure(text=label, bg="#e8f1fd", fg=HEAD,
+                              activebackground="#d8e8fb",
+                              highlightbackground=ACCENT)
+            else:
+                btn.configure(text="📝 기사", bg="#f2f4f7", fg=TEXT,
+                              activebackground="#e3e7ee", highlightbackground=CARD_LINE)
+        except Exception:
+            pass
+
+    def edit_article(self, i):
+        """📝 기사 — 붙여넣기 창을 엽니다 (.txt 파일도 같은 창에서 불러옴, v1.4.2)"""
+        ArticleDialog(self, i)
 
     def _bind_seg(self, i):
         v = self.v
@@ -577,18 +665,20 @@ class LandscapePanel(tk.Frame):
                                                         sticky="w", pady=(0, 2))
         uw.BigCheck(b, text="반응형 (말하는 단어 강조)", variable=v["react"], bg=CARD, fg=TEXT,
                     font=F_BODY).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 4))
-        # 음성 인식 모델 — 예전처럼 고를 수 있게 되살림
+        # 음성 인식 모델 — 고르면 '받아졌는지'를 바로 보여 주고, 없으면 [⬇ 모델 받기] (v1.4.2)
         mrow = tk.Frame(b, bg=CARD)
         mrow.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         tk.Label(mrow, text="음성 인식 모델", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
-        self.cb_model = ttk.Combobox(mrow, textvariable=v["model"], width=14, font=F_BODY,
+        self.cb_model = ttk.Combobox(mrow, textvariable=v["model"], width=16, font=F_BODY,
                                      values=list(MODEL_CHOICES))
         self.cb_model.pack(side="left", padx=(8, 6))
-        self.cb_model.bind("<<ComboboxSelected>>", lambda _e: self.refresh_model_note())
-        ttk.Button(mrow, text="받기", width=5,
-                   command=lambda: self.app.check_setup(ask=True)).pack(side="left")
+        self.cb_model.bind("<<ComboboxSelected>>", lambda _e: self.refresh_model_note(save=True))
+        self.b_model_dl = ttk.Button(mrow, text="⬇ 모델 받기",
+                                     command=lambda: self.app.start_model_download(
+                                         self.v["model"].get().strip(), self))
+        self.b_model_dl.pack(side="left")
         self.l_model_note = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                                     justify="left")
+                                     justify="left", wraplength=430)
         self.l_model_note.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         self.refresh_model_note()
 
@@ -624,14 +714,20 @@ class LandscapePanel(tk.Frame):
             sw.pack(side="left", padx=(4, 0))
             v[key].trace_add("write", lambda *_a, sw=sw, key=key: self._swatch(sw, v[key].get()))
 
-    def refresh_model_note(self):
-        """지금 어떤 음성 인식 모델이 쓰이는지 한 줄로"""
+    def refresh_model_note(self, save=False):
+        """지금 어떤 모델이 쓰이는지 + 받아져 있는지 한 줄로 (v1.4.2)"""
         try:
             raw = self.v["model"].get().strip()
             model, beam = sm.whisper_settings({"모델": raw})
             where = "GPU 가속" if sm.has_fast_gpu() else "CPU"
             pick = "자동" if raw.lower() in sm.AUTO_WORDS else "직접 선택"
-            self.l_model_note.configure(text=f"지금: {model} · beam {beam} ({where}, {pick})")
+            status = sm.model_status_text(raw)
+            self.l_model_note.configure(text=f"지금: {model} · {status} ({where}, {pick}, beam {beam})")
+            if save:
+                try:
+                    self.app.save_state()
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -1096,6 +1192,7 @@ class LandscapePanel(tk.Frame):
         text = str(text or "").strip()
         self._articles[i] = text
         self.v[f"art{i}"].set(art.article_title(text) if text else "")
+        self._paint_article_button(i)
         key = f"yt{i}_title"
         if text and key in self.v and not self.v[key].get().strip():
             self.v[key].set(art.article_title(text))
@@ -1150,9 +1247,10 @@ class LandscapePanel(tk.Frame):
     def refresh_article_note(self):
         n = len(self.articles())
         if n:
-            self.article_note.set(f"기사 {n}개 넣음 — [🔍 기사로 구간 찾기]를 누르면 시작·끝을 자동으로 채웁니다.")
+            self.article_note.set(f"기사 {n}개 넣음 — 위 [🔍 기사로 찾기]를 누르면 "
+                                  f"각 구간의 시작·끝·길이가 자동으로 채워집니다.")
         else:
-            self.article_note.set("기사 원고가 없습니다 — [📄 .txt]로 구간마다 넣거나, "
+            self.article_note.set("기사 원고가 없습니다 — 구간 줄의 [📝 기사]를 눌러 붙여넣거나, "
                                   "[📄 기사 여러 개]로 한 파일(--- 구분)을 채우세요.")
 
     # ------------------------------------------------------------ ▶ 1초 넘김 (v1.3.2)
@@ -1169,6 +1267,7 @@ class LandscapePanel(tk.Frame):
             return
         self._playing = True
         self.playing_text.set(lm.PLAY_LABEL_ON)
+        self._sync_play_label()
         self._play_tick()
 
     def _play_tick(self):
@@ -1204,6 +1303,7 @@ class LandscapePanel(tk.Frame):
                 pass
         try:
             self.playing_text.set(lm.PLAY_LABEL_OFF)
+            self._sync_play_label()
         except Exception:
             pass
 
@@ -1357,13 +1457,14 @@ class LandscapePanel(tk.Frame):
     def _refresh_basis_buttons(self):
         """[▶ 시작 보기]/[▶ 끝 보기] — 지금 기준을 앞의 ▶ 로 보여 줌"""
         nav = getattr(self, "_nav", {}) or {}
-        for which, key, text in (("시작", "show_start", "시작 보기"),
-                                 ("끝", "show_end", "끝 보기")):
+        for which, key, text in (("시작", "show_start", "시작 위치 보기"),
+                                 ("끝", "show_end", "끝 위치 보기")):
             b = nav.get(key)
             if b is None:
                 continue
             try:
-                b.configure(text=("▶ " + text) if self._basis[1] == which else text)
+                mark = "● " if self._basis[1] == which else ""
+                b.configure(text=mark + text)
             except Exception:
                 pass
 
@@ -1397,49 +1498,124 @@ class LandscapePanel(tk.Frame):
         self._found_i = (idx + 1) % len(found)
         self._refresh_found_button()
 
-    def build_nav(self, parent):
-        """16:9 미리보기 아래 시간 탐색줄 (v1.3.0)
+    # v1.4.2 — 미리보기 아래 조작부 디자인
+    NAV_BG = "#1f2937"          # 짙은 슬레이트 카드
+    NAV_BTN = "#334155"
+    NAV_HOVER = "#475569"
+    NAV_TXT = "#e8eef6"
+    NAV_ACCENT = "#2563eb"
+    NAV_ACCENT_HOVER = "#1d4ed8"
+    NAV_MUTED = "#9aa8b8"
 
-        ◀ -10초 · ◀ -1초 · 현재 시각 · +1초 ▶ · +10초 ▶
-        시작 보기 · 끝 보기 · 시작에 반영 · 끝에 반영 · (찾은 구간 끝 보기)
+    def _nav_button(self, parent, text, command, accent=False):
+        """3열 그리드에 꼭 맞는 단추 — 글자가 잘리지 않게 글꼴·여백을 넉넉히"""
+        btn = tk.Button(parent, text=text, command=command, relief="flat", bd=0,
+                        highlightthickness=0, cursor="hand2",
+                        bg=(self.NAV_ACCENT if accent else self.NAV_BTN),
+                        fg="#ffffff", activebackground=(self.NAV_ACCENT_HOVER if accent
+                                                        else self.NAV_HOVER),
+                        activeforeground="#ffffff",
+                        font=(FONT_NAME, 10, "bold"), padx=6, pady=5,
+                        disabledforeground="#7b8798")
+        btn.configure(takefocus=1)
+        return btn
+
+    def build_nav(self, parent):
+        """16:9 미리보기 아래 시간 탐색 — 3열 그리드로 반듯하게 (v1.4.2)
+
+        1줄  ◀ -10초 · ◀ -1초 · ▶ +1초
+        2줄  ▶ +10초 · 시작 위치 보기 · 끝 위치 보기
+        3줄  현재를 시작으로 · 현재를 끝으로 · 지금 미리보기
+        4줄  크게 보기 · 썸네일 지정 · 1초 넘김
         """
-        nav = tk.Frame(parent, bg=CARD)
-        nav.pack(fill="x", padx=10, pady=(0, 2))
+        nav = tk.Frame(parent, bg=self.NAV_BG)
+        nav.pack(fill="x", padx=10, pady=(7, 4))
         self._nav = {"frame": nav}
-        row = tk.Frame(nav, bg=CARD)
-        row.pack(fill="x")
-        self._nav["m10"] = ttk.Button(row, text="◀ -10초", width=8, command=lambda: self.nudge(-lm.NUDGE_BIG))
-        self._nav["m10"].pack(side="left")
-        self._nav["m1"] = ttk.Button(row, text="◀ -1초", width=8, command=lambda: self.nudge(-lm.NUDGE_SMALL))
-        self._nav["m1"].pack(side="left", padx=(4, 0))
-        tk.Label(row, textvariable=self.pv_clock, bg=CARD, fg=HEAD, font=(FONT_NAME, 15, "bold"),
-                 width=7).pack(side="left", padx=(6, 6))
-        self._nav["p1"] = ttk.Button(row, text="+1초 ▶", width=8, command=lambda: self.nudge(lm.NUDGE_SMALL))
-        self._nav["p1"].pack(side="left")
-        self._nav["p10"] = ttk.Button(row, text="+10초 ▶", width=8, command=lambda: self.nudge(lm.NUDGE_BIG))
-        self._nav["p10"].pack(side="left", padx=(4, 0))
-        # v1.3.2 — ▶ 1초 넘김 / ⏸ 정지 (느린 재생)
-        self._nav["play"] = ttk.Button(row, textvariable=self.playing_text, width=11,
-                                      command=self.toggle_play)
-        self._nav["play"].pack(side="left", padx=(8, 0))
-        row2 = tk.Frame(nav, bg=CARD)
-        row2.pack(fill="x", pady=(5, 0))
-        self._nav["show_start"] = ttk.Button(row2, text="▶ 시작 보기", width=10, command=self.show_start)
-        self._nav["show_start"].pack(side="left", padx=(0, 4))
-        self._nav["show_end"] = ttk.Button(row2, text="끝 보기", width=9, command=self.show_end)
-        self._nav["show_end"].pack(side="left", padx=(0, 4))
-        ttk.Button(row2, text="시작에 반영", width=9,
-                   command=lambda: self.apply_to("시작")).pack(side="left", padx=(0, 4))
-        ttk.Button(row2, text="끝에 반영", width=9,
-                   command=lambda: self.apply_to("끝")).pack(side="left")
-        self.found_btn = ttk.Button(nav, textvariable=self.found_btn_text,
-                                    command=self.jump_found_end, state="disabled")
-        self.found_btn.pack(anchor="w", pady=(5, 0))
-        tk.Label(nav, textvariable=self.pv_basis_text, bg=CARD, fg=ACCENT, font=F_SMALL,
-                 anchor="w", justify="left", wraplength=420).pack(fill="x", pady=(4, 0))
+
+        head = tk.Frame(nav, bg=self.NAV_BG)
+        head.pack(fill="x", padx=8, pady=(6, 4))
+        tk.Label(head, text="지금 보는 시각", bg=self.NAV_BG, fg=self.NAV_MUTED,
+                 font=(FONT_NAME, 10)).pack(side="left")
+        tk.Label(head, textvariable=self.pv_clock, bg=self.NAV_BG, fg="#ffffff",
+                 font=(FONT_NAME, 15, "bold")).pack(side="left", padx=(6, 10))
+        self.found_btn = tk.Button(head, textvariable=self.found_btn_text,
+                                   command=self.jump_found_end, relief="flat", bd=0,
+                                   highlightthickness=0, cursor="hand2",
+                                   bg=self.NAV_BTN, fg=self.NAV_TXT,
+                                   activebackground=self.NAV_HOVER,
+                                   activeforeground="#ffffff",
+                                   font=(FONT_NAME, 10), padx=8, pady=4,
+                                   state="disabled")
+        self.found_btn.pack(side="right")
+
+        grid = tk.Frame(nav, bg=self.NAV_BG)
+        grid.pack(fill="x", padx=8, pady=(0, 2))
+        for c in range(3):
+            grid.grid_columnconfigure(c, weight=1, uniform="pvbtn")
+        rows = [
+            [("◀  -10초", lambda: self.nudge(-lm.NUDGE_BIG), False),
+             ("◀  -1초", lambda: self.nudge(-lm.NUDGE_SMALL), False),
+             ("+1초  ▶", lambda: self.nudge(lm.NUDGE_SMALL), False)],
+            [("+10초  ▶", lambda: self.nudge(lm.NUDGE_BIG), False),
+             ("시작 위치 보기", self.show_start, False),
+             ("끝 위치 보기", self.show_end, False)],
+            [("현재를 시작으로", lambda: self.apply_to("시작"), False),
+             ("현재를 끝으로", lambda: self.apply_to("끝"), False),
+             ("지금 미리보기", lambda: self.app.start_preview(), True)],
+        ]
+        self._nav_buttons = []
+        for r, items in enumerate(rows):
+            for c, (text, cmd, accent) in enumerate(items):
+                btn = self._nav_button(grid, text, cmd, accent=accent)
+                btn.grid(row=r, column=c, sticky="nsew", padx=2, pady=2)
+                self._nav_buttons.append(btn)
+                if r == 0 and c == 0:
+                    self._nav["m10"] = btn
+                elif r == 0 and c == 1:
+                    self._nav["m1"] = btn
+                elif r == 0 and c == 2:
+                    self._nav["p1"] = btn
+                elif r == 1 and c == 0:
+                    self._nav["p10"] = btn
+                elif r == 1 and c == 1:
+                    self._nav["show_start"] = btn
+                elif r == 1 and c == 2:
+                    self._nav["show_end"] = btn
+
+        self._nav["play"] = getattr(self.app, "b_play", None)
+        self.pv_basis_text.set(lm.basis_label(1, "시작", 0.0))
+        tk.Label(nav, textvariable=self.pv_basis_text, bg=self.NAV_BG, fg=self.NAV_MUTED,
+                 font=F_SMALL, anchor="w", justify="left").pack(fill="x", padx=10,
+                                                                pady=(0, 6))
         self._refresh_basis_buttons()
         self._refresh_found_button()
         self.refresh_clock_text()
+        self._sync_play_label()
+
+    def _sync_play_label(self):
+        """[1초 넘김] 단추 글자를 재생 상태에 맞춥니다 (미리보기 머리 줄의 단추)"""
+        btn = getattr(self, "_nav", {}).get("play") if hasattr(self, "_nav") else None
+        if btn is None:
+            btn = getattr(self.app, "b_play", None)
+        if btn is None:
+            return
+        try:
+            on = bool(getattr(self, "_playing", False))
+            btn.configure(text=("⏸ 정지" if on else "1초 넘김"))
+            if getattr(btn, "_navdark", False):
+                btn.configure(bg=(self.NAV_ACCENT if on else self.NAV_BTN),
+                              activebackground=(self.NAV_ACCENT_HOVER if on else self.NAV_HOVER))
+            else:
+                btn.configure(bg=("#cfe0f7" if on else CARD_HEAD))
+        except Exception:
+            pass
+
+    def _goto_thumb(self):
+        """[썸네일 지정] — 지금 영상으로 썸네일 만들기"""
+        try:
+            self.app.goto_thumb()
+        except Exception:
+            pass
 
     def _schedule_scrub(self, delay=140):
         """프레임 추출은 조금 기다렸다가 한 번만 (디바운스 140ms)"""
@@ -1580,6 +1756,7 @@ class LandscapePanel(tk.Frame):
         self.seg_hint.set("영상 음성을 받아써 기사의 첫 문장·마지막 문장과 대조하는 중… "
                           "(영상 길이에 따라 몇 분 걸립니다)")
         self.status.set("기사로 구간을 찾는 중…")
+        self.set_auto_stage("기사 매칭 중", f"{video.name} · 기사 {len(articles)}개")
         self.app.stop_flag.clear()
         self.app.set_busy(True, "기사로 구간 찾는 중…")
         self.app.log(f"━━ 기사로 구간 찾기: {video.name} (기사 {len(articles)}개)")
@@ -1617,6 +1794,8 @@ class LandscapePanel(tk.Frame):
                     self.v[f"s{i}_on"].set(True)
                     self.v[f"s{i}_start"].set(lm.fmt_clock(hit["start"]))
                     self.v[f"s{i}_end"].set(lm.fmt_clock(hit["end"]))
+                    # 길이 칸도 바로 (시작·끝에서 계산) — v1.4.2
+                    self._update_len_from_range(i)
                     title = hit.get("제목") or ""
                     if title and f"yt{i}_title" in self.v and not self.v[f"yt{i}_title"].get().strip():
                         self.v[f"yt{i}_title"].set(title)
@@ -1624,6 +1803,8 @@ class LandscapePanel(tk.Frame):
                     self.v[f"s{i}_on"].set(False)
         finally:
             self._writing_time = False
+        for i in self._seg_ids():          # 세 칸(시작·끝·길이)을 한 번 더 맞춤
+            self._update_len_from_range(i)
         if ok:
             self.pv_row.set(int(ok[0]["no"]))
         self._update_seg_labels()
@@ -1709,6 +1890,7 @@ class LandscapePanel(tk.Frame):
             "유튜브태그": self.v["tags"].get().strip(),
             **{f"기사{i}": (self._articles.get(i) or "") for i in range(1, NSEG + 1)},
             "썸네일": getattr(self.app, "thumb_file", "") or "",
+            "NLE내보내기": bool(getattr(self, "v_nle", None) and self.v_nle.get()),
         })
         S.update(segs)
         # v1.4.0 — 쇼츠 탭의 [편집] 옵션(무음 컷·음량·출력 검증)을 함께 넘깁니다
@@ -1784,6 +1966,7 @@ class LandscapePanel(tk.Frame):
         self.app.set_busy(True, "16:9 제작 중…")
         self.status.set(f"제작 중… (구간 {len(segs)}개)")
         self.app.log(f"━━ 16:9 제작 시작: {video.name} · 구간 {len(segs)}개 → {out_dir}")
+        self.set_auto_stage("구간 자르기 중", f"{video.name} · 구간 {len(segs)}개")
 
         def work():
             try:
@@ -1796,6 +1979,9 @@ class LandscapePanel(tk.Frame):
                     self.app.q.put(("call", lambda: self.done([], [])))
                     return
                 self.ensure_thumbnails(made)
+                if self.v["yt"].get():
+                    self.app.q.put(("call", lambda: self.set_auto_stage("업로드 중",
+                                                                       f"구간 {len(made)}개")))
                 ups = self.upload_made(made, S) if self.v["yt"].get() else []
                 self.app.q.put(("call", lambda: self.done(made, ups)))
             except Exception as e:
@@ -1903,6 +2089,7 @@ class LandscapePanel(tk.Frame):
         return ups
 
     def done(self, made, uploads):
+        self.set_auto_stage("감시 중", "")
         self.app.set_busy(False)
         made = list(made or [])
         if made:
@@ -3068,3 +3255,125 @@ class ModelDialog(tk.Toplevel):
                     pass
             self.app.q.put(("call", fin))
         threading.Thread(target=work, daemon=True).start()
+
+
+# ================================================================ 기사 넣기 창 (v1.4.2)
+class ArticleDialog:
+    """구간 기사 — 붙여넣기(우선) 또는 .txt 파일, 한 창에서 (v1.4.2)
+
+    사용자가 말한 대로 '기사 아이콘만 만들고 누르면 둘 중 선택'하게 했습니다.
+    붙여넣기가 더 빠르므로 위에 크게 두고, 파일은 아래에 보조로 둡니다.
+    """
+
+    def __init__(self, panel, i):
+        self.panel = panel
+        self.i = i
+        parent = top_window(panel)
+        win = tk.Toplevel(parent)
+        self.win = win
+        win.title(f"구간 {i} · 기사 넣기")
+        win.configure(bg=CARD)
+        win.transient(parent)
+        body = tk.Frame(win, bg=CARD)
+        body.pack(fill="both", expand=True, padx=16, pady=14)
+
+        tk.Label(body, text=f"구간 {i} 기사", bg=CARD, fg=HEAD,
+                 font=(FONT_NAME, 15, "bold"), anchor="w").pack(fill="x")
+        tk.Label(body, text=("① 기사를 복사해 아래 칸에 붙여넣기(Ctrl+V)하고 [저장]을 누르세요.\n"
+                             "    첫 줄은 유튜브 제목으로도 쓰입니다.  (권장)\n"
+                             "② 기사가 .txt 파일에 있으면 [.txt 파일]로 불러올 수 있습니다."),
+                 bg=CARD, fg=MUTED, font=F_SMALL, justify="left", anchor="w").pack(
+            fill="x", pady=(6, 8))
+
+        tools = tk.Frame(body, bg=CARD)
+        tools.pack(fill="x", pady=(0, 6))
+        ttk.Button(tools, text="📋 붙여넣기", command=self.paste).pack(side="left")
+        ttk.Button(tools, text="📄 .txt 파일", command=self.load_file).pack(side="left",
+                                                                           padx=(6, 0))
+        self.count = tk.StringVar(value="")
+        tk.Label(tools, textvariable=self.count, bg=CARD, fg=MUTED,
+                 font=F_SMALL).pack(side="left", padx=(10, 0))
+
+        box = tk.Frame(body, bg=CARD)
+        box.pack(fill="both", expand=True)
+        self.txt = tk.Text(box, width=62, height=13, font=F_BODY, wrap="word",
+                           undo=True, relief="solid", bd=1, bg="#ffffff", fg=TEXT,
+                           insertbackground=TEXT, padx=8, pady=6)
+        bar = ttk.Scrollbar(box, orient="vertical", command=self.txt.yview)
+        self.txt.configure(yscrollcommand=bar.set)
+        self.txt.pack(side="left", fill="both", expand=True)
+        bar.pack(side="left", fill="y")
+        self.txt.insert("1.0", (panel._articles.get(i) or ""))
+        self.txt.bind("<<Modified>>", self._on_change)
+        self.txt.bind("<Control-Return>", lambda _e: (self.save(), "break")[1])
+
+        foot = tk.Frame(body, bg=CARD)
+        foot.pack(fill="x", pady=(10, 0))
+        ttk.Button(foot, text="저장", command=self.save).pack(side="right")
+        ttk.Button(foot, text="취소", command=win.destroy).pack(side="right", padx=(0, 6))
+        ttk.Button(foot, text="지우기", command=self.clear).pack(side="left")
+        win.bind("<Escape>", lambda _e: win.destroy())
+        self._on_change()
+        try:
+            from ui_widgets import size_dialog
+            size_dialog(win, parent, 640, 520)
+        except Exception:
+            pass
+        try:
+            win.grab_set()
+        except Exception:
+            pass
+        self.txt.focus_set()
+
+    def _text(self):
+        return self.txt.get("1.0", "end").strip()
+
+    def _on_change(self, _e=None):
+        try:
+            self.txt.edit_modified(False)
+        except Exception:
+            pass
+        n = len(self._text())
+        self.count.set(f"{n:,}자" if n else "비어 있음")
+
+    def paste(self):
+        try:
+            data = self.win.clipboard_get()
+        except Exception:
+            data = ""
+        if not data.strip():
+            messagebox.showinfo("기사 넣기", "클립보드에 글이 없습니다. 기사를 복사한 뒤 다시 눌러 주세요.",
+                                parent=self.win)
+            return
+        self.txt.insert("insert", data)
+        self._on_change()
+
+    def load_file(self):
+        path = filedialog.askopenfilename(
+            parent=self.win, title=f"구간 {self.i} 기사 원고 (.txt)",
+            filetypes=[("텍스트", "*.txt *.md"), ("모든 파일", "*.*")])
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig", errors="replace").strip()
+        except Exception as e:
+            messagebox.showwarning("기사 원고", f"파일을 읽지 못했습니다:\n{e}", parent=self.win)
+            return
+        if not text:
+            messagebox.showwarning("기사 원고", "빈 파일입니다.", parent=self.win)
+            return
+        self.txt.delete("1.0", "end")
+        self.txt.insert("1.0", text)
+        self._on_change()
+
+    def clear(self):
+        self.txt.delete("1.0", "end")
+        self._on_change()
+
+    def save(self):
+        self.panel.set_article(self.i, self._text())
+        try:
+            self.panel.app.save_state()
+        except Exception:
+            pass
+        self.win.destroy()

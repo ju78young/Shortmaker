@@ -65,16 +65,17 @@ def test_cpu_gpu_whisper():
               sm.whisper_settings({"모델": "medium"}) == ("medium", 5))
 
         sm.has_fast_gpu = lambda: False
-        check("CPU PC 기본값 = small · beam 2",
-              sm.whisper_settings({"모델": "자동"}) == ("small", 2),
+        # v1.4.2 — 기본 모델은 GPU 가 없어도 large-v3-turbo (사용자 요청)
+        check("CPU PC 기본값도 large-v3-turbo · beam 2",
+              sm.whisper_settings({"모델": "자동"}) == ("large-v3-turbo", 2),
               str(sm.whisper_settings({"모델": "자동"})))
-        check("CPU PC 에서 옛 기본값(large-v3-turbo)은 small 로 낮춤",
-              sm.whisper_settings({"모델": "large-v3-turbo"}) == ("small", 2),
+        check("CPU PC 에서 직접 고른 large-v3-turbo 도 그대로",
+              sm.whisper_settings({"모델": "large-v3-turbo"}) == ("large-v3-turbo", 5),
               str(sm.whisper_settings({"모델": "large-v3-turbo"})))
         check("CPU PC 라도 직접 고른 모델(medium)은 존중",
               sm.whisper_settings({"모델": "medium"}) == ("medium", 5))
         check("직접 고른 small 은 그대로", sm.whisper_settings({"모델": "small"}) == ("small", 5))
-        check("자동이면 안내 줄에 CPU 라고 적힘", "small" in sm.whisper_note({"모델": "자동"}),
+        check("자동이면 안내 줄에 CPU 라고 적힘", "large-v3-turbo" in sm.whisper_note({"모델": "자동"}),
               sm.whisper_note({"모델": "자동"}))
     finally:
         sm.has_fast_gpu = real
@@ -85,7 +86,8 @@ def test_cpu_gpu_whisper():
         sm.has_fast_gpu = lambda: False
         sm.invalidate_settings_cache()
         S = sm.load_settings()
-        check("설정.ini 모델 = 자동 → CPU PC 에서 small", S["모델"] == "small", S["모델"])
+        check("설정.ini 모델 = 자동 → CPU PC 에서 large-v3-turbo",
+              S["모델"] == "large-v3-turbo", S["모델"])
         check("빔 값도 함께 정해짐", S.get("beam") == 2, str(S.get("beam")))
     finally:
         sm.has_fast_gpu = real_gpu

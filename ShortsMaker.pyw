@@ -161,6 +161,10 @@ ACCEL_BACK = {"gpu": "GPU", "cpu": "CPU", "자동": "자동"}
 ENCODER_AUTO, ENCODER_CPU = "자동 (GPU 우선)", "CPU (libx264)"
 NO_PRESET = "(직접 설정)"
 
+# v1.4.2 — 미리보기 아래 조작부 (미리보기·가로 탭이 같은 색을 씁니다)
+NAV_BG, NAV_BTN, NAV_HOVER = "#1f2937", "#334155", "#475569"
+NAV_TXT, NAV_ACCENT, NAV_ACCENT_HOVER, NAV_MUTED = "#e8eef6", "#2563eb", "#1d4ed8", "#9aa8b8"
+
 HELP = ("한 줄에 쇼츠 1개 ─ 시작-끝 제목   (시간과 제목 사이는 한 칸 띄우기)\n"
         "30:20-30:50 소치동 개올림픽 · 3분10초~3분40초 반도체 · 1:05:00-1:06:00 시:분:초\n"
         "12:00 → 12분부터 60초 · 제목에 | 를 넣으면 두 줄 · # 으로 시작하는 줄은 무시")
@@ -419,12 +423,21 @@ class App:
         self.thumb_panel = None
         self.yt_panel = None
         self._yt_rows = []          # 유튜브 탭을 닫아도 '완성 목록' 상태를 지킨다
-        self._log_ratio = 0.72      # 미리보기 : 진행 기록 높이 비율 (경계선을 끌어 바꿈)
+        # v1.4.2 — 진행 기록이 처음부터 넉넉히 보이게 (미리보기 58 : 기록 42)
+        self._log_ratio = 0.58
+        self._log_sash_v = 2
         try:
-            self._log_ratio = min(0.90, max(0.30, float(st.get("log_ratio", 0.72) or 0.72)))
+            self._log_ratio = min(0.90, max(0.30, float(st.get("log_ratio", 0.58) or 0.58)))
+            self._log_sash_v = int(st.get("log_sash_v", 0) or 0)
         except (TypeError, ValueError):
-            self._log_ratio = 0.72
+            self._log_ratio = 0.58
+        if self._log_sash_v < 2:
+            # 예전 판에서 쓰던 72:28 을 그대로 쓰면 기록이 좁아 보입니다 — 한 번만 새 값으로
+            self._log_ratio = 0.58
+            self._log_sash_v = 2
         self._pv_pane_h = 0
+        self._pv_at = None          # v1.4.2 — 쇼츠 미리보기를 볼 시각(초). None 이면 첫 구간 시작
+        self._model_dl = None       # 모델 내려받기 진행 중 표시
         # 창 크기 — 논리 크기로 계산한 뒤 화면 배율을 곱해 연다 (4K 250% 화면에서도
         #  화면을 거의 채우므로 처음 열 때 글자·칸이 모자라지 않는다)
         if self.layout == "3":
@@ -504,6 +517,7 @@ class App:
         self.v_lg_b2y = tk.StringVar(value=g("bot2_y", S["하단2세로"], 0))
         self.v_out = tk.StringVar(value=st.get("out", str(sm.완성)))
         self.v_dur = tk.StringVar(value="")
+        self.v_pv_clock = tk.StringVar(value="00:00")
         self.v_sub = tk.BooleanVar(value=st.get("sub", S["자막"]))
         self.v_title = tk.BooleanVar(value=st.get("title", S["제목"]))
         self.v_job_title = tk.StringVar(value=str(st.get("job_title", "")))
@@ -618,6 +632,7 @@ class App:
         # 처음엔 실제 칸 크기로 미리보기 자리를 먼저 잡고, 그 크기로 한 번 그린다
         self.root.after(200, lambda: self._layout_preview(force=True, redraw=False))
         self.root.after(320, lambda: self._place_sash(redraw=False))   # 창이 확실히 뜬 뒤 자리 확정
+        self.root.after(1800, self.ensure_default_model)               # v1.4.2 — 기본 모델 확인
         self.root.after(360, lambda: self.schedule_preview(force=True))
         self.root.after(200, self.refresh_gpu)
         self.root.after(260, self.refresh_youtube)
@@ -856,6 +871,13 @@ class App:
         self.land_panel = None
         self.thumb_panel = None
         self.yt_panel = None
+        # v1.4.2 — 탭을 바꾸면 미리보기 칸도 새로 만들어집니다 (예전 것 참조를 지움)
+        self.pv_pane = None
+        self.pv_hold = None
+        self.pv_label = None
+        self.rp = None
+        self.log_pane = None
+        self._shorts_nav = None
         self._bottombar()
         self._build_body()
         if log_text:
@@ -1017,7 +1039,11 @@ class App:
         self.right = tk.Frame(self.pw, bg=BG)
         self.pw.add(self.right, minsize=min_w, stretch="always", sticky="nsew")
         self._wrap_cur = self._wrap_right
-        rp = tk.PanedWindow(self.right, orient=tk.VERTICAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
+        self._split_right(self.right)
+
+    def _split_right(self, container):
+        """미리보기 ↕ 진행 기록 — 가로·쇼츠가 같은 방식 (v1.4.2 에서 가로 탭도)"""
+        rp = tk.PanedWindow(container, orient=tk.VERTICAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
                             sashcursor="sb_v_double_arrow", showhandle=True, handlesize=12,
                             opaqueresize=True, bd=0, relief="flat", bg=LINE, sashpad=0)
         rp.pack(fill="both", expand=True)
@@ -1054,7 +1080,8 @@ class App:
             total = self.rp.winfo_height()
             if isinstance(total, int) and total > 200:
                 want = int(total * self._log_ratio)
-                want = max(self.px(210) + SASH_W,
+                min_top = self._preview_fixed_h() + self.px(150) + SASH_W
+                want = max(self.px(210) + SASH_W, min_top,
                            min(want, total - self.px(LOG_MIN_H) - SASH_W))
                 self.rp.sash_place(0, 0, want)
         except Exception:
@@ -1069,6 +1096,7 @@ class App:
             y = y[1] if isinstance(y, (tuple, list)) else y
             if isinstance(total, int) and total > 200:
                 self._log_ratio = min(0.90, max(0.30, y / total))
+                self._log_sash_v = 2
         except Exception:
             pass
         self._layout_preview(force=True)
@@ -1115,6 +1143,12 @@ class App:
             self._wrap_cur = self._wrap_right
             self._card_upload_results(self.right)
             self._bind_wheel(self.right, self.lcanvas)
+        elif self.mode == "land":
+            # v1.4.2 — 가로 탭도 미리보기 ↕ 진행 기록으로 나눠 기록이 넉넉히 보이게
+            self.right = tk.Frame(self.pw, bg=BG)
+            self.pw.add(self.right, minsize=self.px(RIGHT_MIN), stretch="always", sticky="nsew")
+            self._wrap_cur = self._wrap_right
+            self._split_right(self.right)
         else:
             h2, self.rcanvas, self.right = self._scroll_pane()
             self.pw.add(h2, minsize=self.px(RIGHT_MIN), stretch="always", sticky="nsew")
@@ -1186,33 +1220,65 @@ class App:
         self._layout_preview(force=True)
 
     def _preview_area(self):
-        """미리보기가 차지할 수 있는 폭·높이(px) — 카드 머리·요약·버튼 자리는 빼 둠"""
-        try:
-            if self.mode == "shorts":
-                # 미리보기 칸(위쪽 분할)에서 카드 머리·요약·단추 자리를 뺀 나머지
-                pane = self.pv_pane
-                w = pane.winfo_width()
-                h = pane.winfo_height()
-                if not isinstance(w, int) or w <= 1:
-                    w = max(420, self.pv_w + 60)
-                if not isinstance(h, int) or h <= 1:
-                    h = max(460, self.pv_h + 176)
-                return max(140, w - 54), max(150, h - 178)
-            w, h = self.rcanvas.winfo_width(), self.rcanvas.winfo_height()
-        except Exception:
-            w = h = 0
+        """미리보기가 차지할 수 있는 폭·높이(px)
+
+        v1.4.2 — 머리·조작부·요약·아래 단추가 실제로 차지하는 높이를 재서 뺍니다.
+        (예전에는 숫자를 고정해 두어 조작부가 커지면 마지막 줄이 잘렸습니다)
+        """
+        pane = getattr(self, "pv_pane", None)
+        if pane is not None:
+            w = pane.winfo_width()
+            h = pane.winfo_height()
+            if not isinstance(w, int) or w <= 1:
+                w = max(420, self.pv_w + 60)
+            if not isinstance(h, int) or h <= 1:
+                h = max(460, self.pv_h + 176)
+            fixed = self._preview_fixed_h()
+            return max(140, w - 54), max(90, h - fixed - 40)
+        w, h = self.rcanvas.winfo_width(), self.rcanvas.winfo_height()
         if not isinstance(w, int) or w <= 1:
             w = max(420, self.pv_w + 60)
         if not isinstance(h, int) or h <= 1:
             h = max(560, self.pv_h + 230)
-        return max(140, w - 54), max(150, h - (272 if self.mode == "land" else 170))
+        return max(140, w - 54), max(90, h - self._preview_fixed_h() - 40)
+
+    def _preview_fixed_h(self):
+        """미리보기 그림을 뺀 나머지(카드 머리·조작부·요약·아래 단추) 높이"""
+        fixed = 0
+        try:
+            hold = getattr(self, "pv_hold", None)
+            if hold is not None:
+                outer = hold.master
+                for ch in outer.winfo_children():
+                    if ch is hold:
+                        continue
+                    fixed += max(0, ch.winfo_reqheight())
+                return fixed + 12
+        except Exception:
+            pass
+        return 268
+
+    def _nav_extra(self):
+        """미리보기 아래 조작부가 차지하는 높이 — 그만큼 미리보기를 줄입니다 (v1.4.2)"""
+        try:
+            if self.mode == "land" and self.land_panel is not None:
+                nav = (getattr(self.land_panel, "_nav", {}) or {}).get("frame")
+                if nav is not None:
+                    return max(0, nav.winfo_reqheight() - 92)
+            if self.mode == "shorts":
+                nav = getattr(self, "_shorts_nav", None)
+                if nav is not None:
+                    return max(0, nav.winfo_reqheight() + 4)
+        except Exception:
+            return 0
+        return 0
 
     def _fit_preview_size(self):
         """미리보기 비율 — 쇼츠는 9:16, 가로·썸네일은 16:9 로 그 칸에 가장 크게"""
         avail_w, avail_h = self._preview_area()
         if self.mode in ("land", "thumb"):
             w = min(avail_w, int(round(avail_h * 16 / 9)))
-            w = max(320, min(w, 1600))
+            w = max(160, min(w, 1600))
             return max(1, w), max(1, int(round(w * 9 / 16)))
         h = min(avail_h, int(round(avail_w * 16 / 9)))
         h = max(PV_MIN_H, min(h, 2000))
@@ -1220,7 +1286,7 @@ class App:
 
     def _layout_preview(self, force=False, redraw=True):
         """칸 크기가 바뀌면 미리보기 자리를 새 크기로 (그림은 조금 뒤에 한 번만)"""
-        if not hasattr(self, "pv_hold"):
+        if getattr(self, "pv_hold", None) is None:
             return
         w, h = self._fit_preview_size()
         changed = abs(w - self.pv_w) > 2 or abs(h - self.pv_h) > 2
@@ -1726,7 +1792,8 @@ class App:
             ttk.Entry(row3, textvariable=self.v_sil_min, width=4, font=F_INPUT).pack(
                 side="left", padx=(6, 2))
             tk.Label(row3, text="초", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
-            uw.BigCheck(body, text="XML 내보내기", variable=self.v_nle, bg=CARD, fg=TEXT,
+            uw.BigCheck(body, text="편집용 XML 내보내기 (XML + SRT)", variable=self.v_nle,
+                        bg=CARD, fg=TEXT,
                         font=F_BODY).grid(row=5, column=0, columnspan=2, sticky="w",
                                           pady=(2, 0))
             return
@@ -1750,8 +1817,8 @@ class App:
         ttk.Entry(c, textvariable=self.v_sil_db, width=6, font=F_INPUT).pack(side="left")
         c = self.cell(row2, 0, 1, "무음 최소 (초)")
         ttk.Entry(c, textvariable=self.v_sil_min, width=6, font=F_INPUT).pack(side="left")
-        self.chk_nle = uw.BigCheck(row2, text="편집용 XML 내보내기", variable=self.v_nle,
-                                   bg=CARD, fg=TEXT, font=F_BODY)
+        self.chk_nle = uw.BigCheck(row2, text="편집용 XML 내보내기 (XML + SRT)",
+                                   variable=self.v_nle, bg=CARD, fg=TEXT, font=F_BODY)
         self.chk_nle.grid(row=0, column=2, columnspan=2, sticky="w")
 
     def logo_row(self, body, r, text, var, browse, pct, dx, dy):
@@ -1788,18 +1855,215 @@ class App:
                       self.v_lg_b2p, self.v_lg_b2x, self.v_lg_b2y)
 
     def _card_jobs(self):
-        body = self.card(self.left, "구간", "한 줄 = 쇼츠 1개")
+        """구간 자르기 — 가로영상편집과 같은 모양 (v1.4.2)
+
+        시작 [12:21] [▶] · 끝 [13:05] [▶] · 길이 [00:44] · [＋ 목록에 추가]
+        숫자만 적어도(1221 · 1020.) '12:21' 로 바꿔 주고, 세 칸이 서로 맞춰집니다.
+        [▶] 는 그 시각의 화면을 미리보기에 바로 보여 줍니다.
+        """
+        body = self.card(self.left, "구간", "한 줄 = 쇼츠 1개 · 숫자만 적어도 됩니다")
+        self.v_s_start = tk.StringVar(value="")
+        self.v_s_end = tk.StringVar(value="")
+        self.v_s_len = tk.StringVar(value="")
         add = tk.Frame(body, bg=CARD)
         add.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
         tk.Label(add, text="시작", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
-        self.e_start = ttk.Entry(add, width=10, font=F_BIG)
-        self.e_start.pack(side="left", padx=(5, 12))
+        self.e_start = ttk.Entry(add, width=10, font=F_BIG, textvariable=self.v_s_start)
+        self.e_start.pack(side="left", padx=(5, 0))
+        self.b_s_start = self._nav_button(add, "▶", lambda: self.goto_shorts("시작"))
+        self.b_s_start.pack(side="left", padx=(3, 12), pady=1)
         tk.Label(add, text="끝", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
-        self.e_end = ttk.Entry(add, width=10, font=F_BIG)
-        self.e_end.pack(side="left", padx=(5, 12))
-        ttk.Button(add, text="＋ 추가", command=self.add_item).pack(side="left")
+        self.e_end = ttk.Entry(add, width=10, font=F_BIG, textvariable=self.v_s_end)
+        self.e_end.pack(side="left", padx=(5, 0))
+        self.b_s_end = self._nav_button(add, "▶", lambda: self.goto_shorts("끝"))
+        self.b_s_end.pack(side="left", padx=(3, 12), pady=1)
+        tk.Label(add, text="길이", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        self.e_slen = ttk.Entry(add, width=8, font=F_BIG, textvariable=self.v_s_len)
+        self.e_slen.pack(side="left", padx=(5, 10))
+
+        add2 = tk.Frame(body, bg=CARD)
+        add2.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        ttk.Button(add2, text="＋ 목록에 추가", command=self.add_item).pack(side="left")
+        self.l_s_pv = tk.Label(add2, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w")
+        self.l_s_pv.pack(side="left", padx=(10, 0))
+
         for e in (self.e_start, self.e_end):
             e.bind("<Return>", lambda _e: self.add_item())
+        self.e_start.bind("<FocusOut>", lambda _e: self._fmt_shorts("시작"))
+        self.e_end.bind("<FocusOut>", lambda _e: self._fmt_shorts("끝"))
+        self.e_slen.bind("<FocusOut>", lambda _e: self._fmt_shorts("길이"))
+        self.e_slen.bind("<Return>", lambda _e: self._fmt_shorts("길이"))
+        self._len_guard_s = False
+        self.v_s_start.trace_add("write", lambda *_a: self._len_from_range())
+        self.v_s_end.trace_add("write", lambda *_a: self._len_from_range())
+        self.v_s_len.trace_add("write", lambda *_a: self._len_to_end())
+
+    # --- 쇼츠 구간: 시간 다루기 (v1.4.2)
+    def _fmt_shorts(self, which):
+        """'1221' → '12:21' · '1020.' → '10:20' — 칸을 나갈 때 보기 좋게"""
+        if getattr(self, "_len_guard_s", False):
+            return
+        var = {"시작": self.v_s_start, "끝": self.v_s_end, "길이": self.v_s_len}[which]
+        text = var.get().strip()
+        if not text:
+            return
+        try:
+            import landscape_maker as lm
+            sec = lm.parse_timecode(text)
+        except Exception:
+            return
+        new = lm.fmt_length(sec) if which == "길이" else lm.fmt_clock(sec)
+        if new != text:
+            self._len_guard_s = True
+            try:
+                var.set(new)
+            finally:
+                self._len_guard_s = False
+        self._len_from_range()
+
+    def _len_from_range(self):
+        """시작·끝 → 길이 (영상 길이가 있으면 끝이 비었을 때 영상 끝까지)"""
+        if getattr(self, "_len_guard_s", False):
+            return
+        try:
+            import landscape_maker as lm
+            a_t = self.v_s_start.get().strip()
+            b_t = self.v_s_end.get().strip()
+            a = lm.parse_timecode(a_t) if a_t else 0.0
+            b = lm.parse_timecode(b_t) if b_t else 0.0
+            if not b:
+                total = self._video_total_s()
+                if not total or a >= total:
+                    return
+                b = total
+            if b <= a:
+                return
+            text = lm.fmt_length(b - a)
+            if self.v_s_len.get().strip() == text:
+                return
+            self._len_guard_s = True
+            try:
+                self.v_s_len.set(text)
+            finally:
+                self._len_guard_s = False
+        except Exception:
+            pass
+
+    def _len_to_end(self):
+        """길이 → 시작 + 길이 = 끝"""
+        if getattr(self, "_len_guard_s", False):
+            return
+        text = self.v_s_len.get().strip()
+        if not text:
+            return
+        try:
+            import landscape_maker as lm
+            length = lm.parse_length(text)
+            a_t = self.v_s_start.get().strip()
+            a = lm.parse_timecode(a_t) if a_t else 0.0
+            if length <= 0:
+                return
+            end = lm.end_from_length(a, length, self._video_total_s())
+            if end <= a:
+                return
+            new = lm.fmt_clock(end)
+            if self.v_s_end.get().strip() == new:
+                return
+            self._len_guard_s = True
+            try:
+                self.v_s_end.set(new)
+            finally:
+                self._len_guard_s = False
+        except Exception:
+            pass
+
+    def _video_total_s(self):
+        """원본 영상 길이(초) — 없으면 None"""
+        try:
+            p = Path(self.v_video.get().strip())
+            if p.is_file() and self.ffprobe:
+                return sm.video_duration(self.ffprobe, p)
+        except Exception:
+            pass
+        return None
+
+    def goto_shorts(self, which):
+        """[▶] — 그 시각의 화면을 미리보기에 바로 (v1.4.2)"""
+        var = self.v_s_start if which == "시작" else self.v_s_end
+        text = var.get().strip()
+        if not text:
+            self.l_s_pv.configure(text=f"{which} 시각을 적으면 그 화면을 보여 줍니다")
+            return
+        try:
+            import landscape_maker as lm
+            t = lm.parse_timecode(text)
+        except Exception:
+            return
+        self._pv_at = float(t)
+        self.l_s_pv.configure(text=f"미리보기 {which} {lm.fmt_preview_clock(t)}")
+        if self.v_video.get().strip():
+            self.schedule_preview(force=True)
+
+    # ------------------------------------------------------------ 미리보기 조작부 (v1.4.2)
+    def _nav_button(self, parent, text, command, accent=False):
+        """짙은 슬레이트 단추 — 글자가 잘리지 않게 여백을 넉넉히"""
+        return tk.Button(parent, text=text, command=command, relief="flat", bd=0,
+                         highlightthickness=0, cursor="hand2",
+                         bg=(NAV_ACCENT if accent else NAV_BTN), fg="#ffffff",
+                         activebackground=(NAV_ACCENT_HOVER if accent else NAV_HOVER),
+                         activeforeground="#ffffff", font=(FONT_NAME, 11, "bold"),
+                         padx=8, pady=7)
+
+    def _build_shorts_nav(self, parent):
+        """쇼츠 미리보기 아래 — 3열로 반듯한 시간 탐색 (v1.4.2)
+
+        1줄  ◀ -10초   ◀ -1초   +1초 ▶
+        2줄  +10초 ▶   지금 미리보기   크게 보기
+        """
+        nav = tk.Frame(parent, bg=NAV_BG)
+        nav.pack(fill="x", padx=10, pady=(6, 4))
+        self._shorts_nav = nav
+        head = tk.Frame(nav, bg=NAV_BG)
+        head.pack(fill="x", padx=8, pady=(6, 4))
+        tk.Label(head, text="지금 보는 시각", bg=NAV_BG, fg=NAV_MUTED,
+                 font=(FONT_NAME, 10)).pack(side="left")
+        tk.Label(head, textvariable=self.v_pv_clock, bg=NAV_BG, fg="#ffffff",
+                 font=(FONT_NAME, 15, "bold")).pack(side="left", padx=(6, 10))
+        grid = tk.Frame(nav, bg=NAV_BG)
+        grid.pack(fill="x", padx=8, pady=(0, 8))
+        for c in range(3):
+            grid.grid_columnconfigure(c, weight=1, uniform="pvbtn")
+        rows = [[("◀  -10초", lambda: self._shorts_nudge(-10.0), False),
+                 ("◀  -1초", lambda: self._shorts_nudge(-1.0), False),
+                 ("+1초  ▶", lambda: self._shorts_nudge(1.0), False)],
+                [("+10초  ▶", lambda: self._shorts_nudge(10.0), False),
+                 ("지금 미리보기", lambda: self.schedule_preview(force=True), True),
+                 ("크게 보기", lambda: self.preview_big(), False)]]
+        for r, items in enumerate(rows):
+            for c, (text, cmd, accent) in enumerate(items):
+                btn = self._nav_button(grid, text, cmd, accent=accent)
+                btn.grid(row=r, column=c, sticky="nsew", padx=2, pady=2)
+
+    def _shorts_nudge(self, delta):
+        """쇼츠 미리보기 시각 ± — 그 시각 화면을 다시 그립니다"""
+        t = getattr(self, "_pv_at", None)
+        if t is None:
+            try:
+                t = self.preview_start(self.settings())
+            except Exception:
+                t = 0.0
+        total = self._video_total_s()
+        t = max(0.0, float(t) + float(delta))
+        if total:
+            t = min(t, float(total))
+        self._pv_at = t
+        try:
+            import landscape_maker as lm
+            self.v_pv_clock.set(lm.fmt_preview_clock(t))
+        except Exception:
+            pass
+        self.l_s_pv.configure(text="")
+        self.schedule_preview(force=True)
 
     def _card_background(self):
         body = self.card(self.left, "배경")
@@ -1902,16 +2166,19 @@ class App:
         mrow = tk.Frame(top, bg=CARD)
         mrow.pack(side="top", anchor="w", pady=(4, 2))
         tk.Label(mrow, text="음성 인식 모델", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
-        self.cb_model = ttk.Combobox(mrow, textvariable=self.v_model, width=15, font=F_BODY,
-                                     values=["자동", "tiny", "base", "small", "medium",
-                                             "large-v3-turbo", "large-v3"])
+        self.cb_model = ttk.Combobox(mrow, textvariable=self.v_model, width=16, font=F_BODY,
+                                     values=list(sm.MODEL_CHOICES))
         self.cb_model.pack(side="left", padx=(8, 6))
-        self.cb_model.bind("<<ComboboxSelected>>", lambda _e: self.refresh_model_note())
-        ttk.Button(mrow, text="받기", width=5,
-                   command=lambda: self.check_setup(ask=True)).pack(side="left")
-        self.l_model_note = tk.Label(mrow, text="", bg=CARD, fg=MUTED, font=F_SMALL,
-                                     anchor="w")
-        self.l_model_note.pack(side="left", padx=(10, 0))
+        self.cb_model.bind("<<ComboboxSelected>>",
+                           lambda _e: self.refresh_model_note(save=True))
+        self.b_model_dl = ttk.Button(mrow, text="⬇ 모델 받기",
+                                     command=lambda: self.start_model_download(
+                                         self.v_model.get().strip()))
+        self.b_model_dl.pack(side="left")
+        # 상태 줄은 아래에 따로 — 좁은 카드에서도 글자가 잘리지 않게 (v1.4.2)
+        self.l_model_note = tk.Label(top, text="", bg=CARD, fg=MUTED, font=F_SMALL,
+                                     anchor="w", justify="left", wraplength=520)
+        self.l_model_note.pack(side="top", anchor="w", pady=(2, 0))
         self.refresh_model_note()
 
         row1 = self.orow(body, 1, 2, key="s1")
@@ -1978,16 +2245,112 @@ class App:
                                     bg=CARD, fg=TEXT, font=F_BODY)
         self.chk_open.pack(side="left", padx=(16, 0))
 
-    def refresh_model_note(self):
-        """지금 어떤 음성 인식 모델이 쓰이는지 한 줄로"""
+    def ensure_default_model(self):
+        """기본 음성 인식 모델(large-v3-turbo)이 없으면 받아 둡니다 (v1.4.2)
+
+        검사·화면 캡처에서는 SHORTMAKER_NO_AUTOMODEL=1 로 끕니다.
+        """
+        import os as _os
+        if _os.environ.get("SHORTMAKER_NO_AUTOMODEL"):
+            return
+        if getattr(self, "_model_checked", False):
+            return
+        self._model_checked = True
+        try:
+            name = sm.model_target(self.v_model.get())
+            if sm.model_cached(name):
+                self.refresh_model_note()
+                return
+            self.log(f"  · 기본 음성 인식 모델 '{name}' 이(가) 아직 없어 내려받기를 시작합니다.")
+            self.start_model_download(name)
+        except Exception as e:
+            self.log(f"  ※ 모델 확인 중 오류: {e}")
+
+    def refresh_model_note(self, save=False):
+        """지금 어떤 모델이 쓰이는지 + 받아져 있는지 한 줄로 (v1.4.2)"""
         try:
             raw = self.v_model.get().strip()
             model, beam = sm.whisper_settings({"모델": raw})
             where = "GPU" if sm.has_fast_gpu() else "CPU"
             pick = "자동" if raw.lower() in sm.AUTO_WORDS else "직접 선택"
-            self.l_model_note.configure(text=f"지금: {model} · beam {beam} ({where}, {pick})")
+            status = sm.model_status_text(raw)
+            self.l_model_note.configure(text=f"지금: {model} · {status} ({where}, {pick})")
+            if save:
+                self.save_state()
+                try:                    # 고른 모델을 설정.ini [자막] 에도 남깁니다 (v1.4.2)
+                    sm.save_model_setting(raw or "자동")
+                except Exception as e:
+                    self.log(f"  ※ 설정.ini 에 모델을 저장하지 못했습니다: {e}")
+            try:
+                if self.land_panel is not None:
+                    self.land_panel.refresh_model_note()
+            except Exception:
+                pass
         except Exception:
             pass
+
+    # ------------------------------------------------------------ 모델 내려받기 (v1.4.2)
+    def start_model_download(self, raw=None, panel=None):
+        """[⬇ 모델 받기] — 진행률을 진행기록·상태 줄에 보이며 내려받습니다.
+
+        예전 [받기]는 구성요소 전체를 확인하고 대화상자를 띄우는 방식이라
+        이미 있는 것이 많으면 조용히 끝나 '아무 반응이 없다'고 느껴졌습니다.
+        이제는 고른 모델 하나만, 진행률과 함께 받습니다.
+        """
+        name = sm.model_target(raw if raw is not None else self.v_model.get())
+        if name not in sm.MODEL_NAMES:
+            self.log(f"  ※ 알 수 없는 모델입니다: {name}")
+            return
+        if getattr(self, "_model_dl", None):
+            self.log(f"  · {self._model_dl} 모델을 이미 받는 중입니다 — 끝나면 알려 드립니다.")
+            return
+        if sm.model_cached(name):
+            mb = sm.model_downloaded_mb(name)
+            self.log(f"  · '{name}' 모델은 이미 받아져 있습니다 ({mb}MB) — 바로 쓸 수 있습니다.")
+            self.refresh_model_note()
+            return
+        self._model_dl = name
+        size = sm.MODEL_MB.get(name, 0)
+        self.log(f"━━ 음성 인식 모델 '{name}' 내려받기 시작"
+                 + (f" (약 {size / 1000:.1f}GB · 인터넷 속도에 따라 수 분)" if size else ""))
+        try:
+            self.l_model_note.configure(text=f"{name} 모델 내려받는 중… 0MB")
+        except Exception:
+            pass
+
+        def work():
+            last = [-1]
+
+            def prog(mb):
+                if int(mb) != last[0] and int(mb) % 25 == 0:
+                    last[0] = int(mb)
+                    self.q.put(("model_dl_prog", (name, int(mb))))
+            try:
+                sm.download_model(name, on_progress=prog)
+                self.q.put(("model_dl_done", (name, None)))
+            except Exception as e:
+                self.q.put(("model_dl_done", (name, str(e))))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_model_progress(self, name, mb):
+        try:
+            self.l_model_note.configure(text=f"{name} 모델 내려받는 중… {mb}MB")
+            if self.land_panel is not None:
+                self.land_panel.l_model_note.configure(
+                    text=f"{name} 모델 내려받는 중… {mb}MB")
+        except Exception:
+            pass
+
+    def on_model_done(self, name, error):
+        self._model_dl = None
+        if error:
+            self.log(f"✖ 모델 내려받기 실패: {error}")
+            self.refresh_model_note()
+            return
+        mb = sm.model_downloaded_mb(name)
+        self.log(f"✔ '{name}' 모델 준비 완료 ({mb}MB) — 이제 이 모델로 음성 인식을 합니다.")
+        self.refresh_model_note()
 
     def _card_preview(self, parent):
         outer = tk.Frame(parent, bg=CARD, highlightbackground=CARD_LINE, highlightthickness=1)
@@ -2000,6 +2363,14 @@ class App:
         ttk.Button(head, text="◀ 크기 ▶", command=self.cycle_preview_zoom).pack(
             side="right", padx=(4, 10), pady=4)
         ttk.Button(head, text="크게 보기", command=self.preview_big).pack(side="right", pady=4)
+        if self.mode == "land":
+            # v1.4.2 — 1초 넘김은 머리 줄로 (조작부는 3줄로 깔끔하게)
+            self.b_play = tk.Button(head, text="1초 넘김", command=self.toggle_land_play,
+                                    relief="flat", bd=0, highlightthickness=1,
+                                    highlightbackground=CARD_LINE, bg=CARD_HEAD, fg=TEXT,
+                                    activebackground="#dbe7f7", cursor="hand2",
+                                    font=(FONT_NAME, 11), padx=8, pady=3)
+            self.b_play.pack(side="right", padx=(0, 6), pady=4)
         self.pv_hint = tk.Label(head, text="↕ 끌어서", bg=CARD_HEAD, fg=MUTED,
                                 font=F_SMALL)
         self.pv_hint.pack(side="left", padx=(10, 8), pady=(10, 2))
@@ -2020,6 +2391,11 @@ class App:
                 self.land_panel.build_nav(outer)
             except Exception as e:
                 self.pv_hint.configure(text=f"시간 탐색줄을 만들지 못했습니다: {e}")
+        elif self.mode == "shorts":
+            try:
+                self._build_shorts_nav(outer)
+            except Exception as e:
+                self.pv_hint.configure(text=f"시간 탐색줄을 만들지 못했습니다: {e}")
 
         sum_lb = tk.Label(outer, textvariable=self.v_summary, bg=CARD, fg=TEXT, font=(FONT_NAME, 11),
                           anchor="w", justify="left", wraplength=380)
@@ -2034,6 +2410,14 @@ class App:
         ttk.Button(foot, text="지금 그리기",
                    command=lambda: self.schedule_preview(force=True)).pack(side="right",
                                                                            padx=(0, 6))
+
+    def toggle_land_play(self):
+        """[1초 넘김] — 가로 탭 느린 재생 켜고 끄기"""
+        try:
+            if self.land_panel is not None:
+                self.land_panel.toggle_play()
+        except Exception:
+            pass
 
     def cycle_preview_zoom(self):
         """[◀ 크기 ▶] — 칸을 끌지 않아도 누를 때마다 오른쪽(미리보기) 칸을 넓히고 좁힌다"""
@@ -2740,6 +3124,9 @@ class App:
         return self.job_title_text() or "제목 예시"
 
     def preview_start(self, S):
+        """쇼츠 미리보기 시각 — [▶] 로 고른 시각이 있으면 그곳 (v1.4.2)"""
+        if self.mode == "shorts" and getattr(self, "_pv_at", None) is not None:
+            return float(self._pv_at)
         try:
             return sm.parse_commands(self.cmd.get("1.0", "end"), S["기본길이"])[0][0]
         except Exception:
@@ -3579,8 +3966,14 @@ class App:
         S["유튜브자동"] = bool(self.v_yt.get())
         S["유튜브공개"] = privacy_key(self.v_privacy.get())
         S["유튜브쇼츠태그"] = bool(self.v_hashtag.get())
-        S["유튜브설명"] = (self.txt_desc.get("1.0", "end").strip()
-                            if hasattr(self, "txt_desc") else S.get("유튜브설명", ""))
+        # v1.4.2 — 탭을 바꾸면 유튜브 탭의 설명 칸이 사라집니다. 그때 TclError 로
+        # 미리보기·제작이 멈추지 않도록 저장된 값을 씁니다.
+        S["유튜브설명"] = S.get("유튜브설명", "")
+        try:
+            if hasattr(self, "txt_desc") and self.txt_desc.winfo_exists():
+                S["유튜브설명"] = self.txt_desc.get("1.0", "end").strip()
+        except Exception:
+            pass
         S["유튜브태그"] = self.v_tags.get().strip()
         # v1.4.0 — 영상 손질 옵션
         S["무음컷"] = bool(self.v_silence.get())
@@ -3819,8 +4212,14 @@ class App:
             self.cmd.insert("1.0", text + "\n")
         self.cmd.insert("end", line)
         self.cmd.see("end")
-        for e in (self.e_start, self.e_end):       # 제목은 그대로 둔다(여러 구간에 같은 제목 쓰기 쉽게)
-            e.delete(0, "end")
+        # 제목은 그대로 둔다(여러 구간에 같은 제목 쓰기 쉽게)
+        self._len_guard_s = True
+        try:
+            self.v_s_start.set("")
+            self.v_s_end.set("")
+            self.v_s_len.set("")
+        finally:
+            self._len_guard_s = False
         self.e_start.focus_set()
         self.save_state()
         self.schedule_preview()
@@ -3924,6 +4323,10 @@ class App:
                         self.setup_done(val)
                     elif kind == "setup_check":
                         self.on_setup_check(*val)
+                    elif kind == "model_dl_prog":
+                        self.on_model_progress(*val)
+                    elif kind == "model_dl_done":
+                        self.on_model_done(*val)
                     elif kind == "edit":
                         self.open_editor(val)
                     elif kind == "publish_done":
@@ -4027,6 +4430,8 @@ class App:
             "log_ratio": round(float(getattr(self, "_log_ratio", 0.72)), 4),
             "land_yt": bool(self.v_land_yt.get()),
             "watch": bool(self.v_watch.get()),
+            "log_ratio": round(float(self._log_ratio), 3),
+            "log_sash_v": int(getattr(self, "_log_sash_v", 2)),
             "yt_url": self.v_url.get().strip(),
         }
         try:

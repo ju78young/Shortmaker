@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.4.1"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "1.4.2"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
@@ -762,6 +762,16 @@ def save_youtube_settings(opts, path=None):
     return p
 
 
+def save_model_setting(name, path=None):
+    """[자막] 모델 = name 으로 설정.ini 를 고칩니다 (다른 줄·주석은 그대로). (v1.4.2)"""
+    p = Path(path or 설정파일)
+    text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
+    text = _ini_set_section(text, "자막", {"모델": str(name or "자동")})
+    p.write_text(text, encoding="utf-8")
+    invalidate_settings_cache()
+    return p
+
+
 def upload_callback(S, base=None):
     """설정.ini 값으로 만든 업로드 콜백 (창 없이 도는 폴더감시에서 사용).
     [유튜브] 자동업로드가 꺼져 있으면 None."""
@@ -959,7 +969,10 @@ def _cuda_available_impl():
 # 가벼운 값(small · beam 2 · libx264 veryfast)을 자동으로 씁니다.
 # 기능을 없애지 않고 '느린 PC 에서도 쓸 만한 속도'만 맞춥니다.
 WHISPER_GPU_MODEL = "large-v3-turbo"     # GPU PC 기본값 (정확)
-WHISPER_CPU_MODEL = "small"              # GPU 가 없는 PC 기본값 (약 0.5GB · 빠름)
+# v1.4.2 — 기본 모델은 GPU 가 없어도 large-v3-turbo (사용자 요청: "기본모델은 터보로")
+#   느린 PC 는 beam 만 줄여(2) 속도를 맞춥니다. 작은 모델은 화면에서 직접 고를 수 있습니다.
+WHISPER_CPU_MODEL = "large-v3-turbo"
+WHISPER_CPU_BEAM_LOW = 2
 WHISPER_GPU_BEAM = 5                     # GPU PC 기본값
 WHISPER_CPU_BEAM = 2                     # GPU 가 없는 PC — 탐색 폭을 줄여 2~3배 빠르게
 CPU_X264_PRESET = "veryfast"             # CPU(libx264) 로 인코딩할 때만 쓰는 preset
@@ -999,19 +1012,19 @@ def whisper_settings(S=None):
 
     · 설정.ini [자막] 모델 이 비었거나 '자동'이면 → GPU PC = large-v3-turbo · beam 5,
       GPU 가 없는 PC = small · beam 2
-    · 사용자가 직접 모델을 적었으면 그대로 존중합니다(beam 5).
-      단, 예전 판의 기본값(large-v3-turbo)이 설정.ini 에 남아 있는 GPU 없는 PC 는
-      기본값으로 보고 small 로 낮춥니다 — 1.6GB 모델을 CPU 로 돌리면 몇 배나 느려지기 때문입니다.
+    · 사용자가 화면에서 직접 고른 모델은 **그대로** 씁니다 (v1.4.2)
+      v1.4.1 까지는 예전 기본값(large-v3-turbo)을 GPU 없는 PC 에서 몰래 small 로 바꿨습니다.
+      그래서 큰 모델을 골라도 '지금: small' 로 보여 '선택이 안 된다'는 오해를 샀습니다.
+      이제는 고른 값을 지키고, 느리다는 것만 안내합니다.
     """
     S = S or {}
     gpu = has_fast_gpu()
     raw = str(S.get("모델") or "").strip()
     auto = raw.lower() in AUTO_WORDS
-    legacy_default = (raw == WHISPER_GPU_MODEL)
-    if auto or (legacy_default and not gpu):
+    if auto:
         if gpu:
             return WHISPER_GPU_MODEL, WHISPER_GPU_BEAM
-        return WHISPER_CPU_MODEL, WHISPER_CPU_BEAM
+        return WHISPER_CPU_MODEL, WHISPER_CPU_BEAM_LOW
     return raw, WHISPER_GPU_BEAM
 
 
@@ -2225,11 +2238,195 @@ def get_model(name, S=None):
     raise RuntimeError(f"음성 인식 모델을 불러오지 못했습니다: {last}")
 
 
-def transcribe(ffmpeg, video, start, dur, tmp, S):
+# ---------------------------------------------------------------- 음성 인식 모델 (v1.4.2)
+# 화면에서 모델을 고르면 '받아져 있는지'를 바로 보여 주고, 없으면 [⬇ 모델 받기] 로
+# 진행률을 보며 내려받습니다. 예전에는 [받기]가 조용히 아무 일도 하지 않는 경우가 있었습니다.
+MODEL_CHOICES = ("자동", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
+MODEL_NAMES = ("tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
+MODEL_MB = {"tiny": 75, "base": 145, "small": 480, "medium": 1500,
+            "large-v3-turbo": 1600, "large-v3": 3000}
+_MODEL_REPO = {"tiny": "Systran/faster-whisper-tiny",
+               "base": "Systran/faster-whisper-base",
+               "small": "Systran/faster-whisper-small",
+               "medium": "Systran/faster-whisper-medium",
+               "large-v3": "Systran/faster-whisper-large-v3",
+               "large-v3-turbo": "deepdml/faster-whisper-large-v3-turbo-ct2"}
+
+
+def model_target(raw):
+    """화면에 고른 값('자동' 포함) → 실제 모델 이름"""
+    raw = str(raw or "").strip()
+    if raw.lower() in AUTO_WORDS:
+        return whisper_settings({"모델": raw})[0]
+    return raw
+
+
+def hf_cache_dir():
+    """Hugging Face 모델이 쌓이는 폴더"""
+    try:
+        from huggingface_hub import constants
+        return Path(constants.HF_HUB_CACHE)
+    except Exception:
+        pass
+    home = os.environ.get("HF_HOME")
+    base = Path(home) if home else Path.home() / ".cache" / "huggingface"
+    return base / "hub"
+
+
+def model_dir(name):
+    """받아 둔 모델 폴더 (없으면 None) — faster-whisper 와 같은 곳을 봅니다"""
+    repo = _MODEL_REPO.get(name)
+    if not repo:
+        return None
+    cache = hf_cache_dir()
+    folder = cache / ("models--" + repo.replace("/", "--"))
+    if folder.is_dir():
+        snaps = folder / "snapshots"
+        if snaps.is_dir():
+            for d in sorted(snaps.iterdir(), reverse=True):
+                if d.is_dir():
+                    return d
+        return folder
+    return None
+
+
+def model_cached(name):
+    """이 모델을 지금 바로 쓸 수 있는지 (받아져 있는지)"""
+    try:
+        from faster_whisper.utils import download_model
+        download_model(name, local_files_only=True)
+        return True
+    except Exception:
+        pass
+    d = model_dir(name)
+    return bool(d and (d / "model.bin").is_file())
+
+
+def model_downloaded_mb(name):
+    """지금까지 받은 양(MB) — 진행률 표시용"""
+    d = model_dir(name)
+    if not d:
+        return 0
+    total = 0
+    for p in d.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return int(total / 1048576)
+
+
+def download_model(name, on_progress=None, should_stop=None):
+    """음성 인식 모델 내려받기 — 진행 상황을 on_progress(mb) 로 알립니다.
+
+    돌려주는 값: 받은 모델 폴더(Path). 실패하면 예외.
+    """
+    name = model_target(name)
+    if name not in _MODEL_REPO:
+        raise ValueError(f"알 수 없는 모델입니다: {name}")
+    if model_cached(name):
+        return model_dir(name)
+    import threading
+    import time as _t
+    stop = threading.Event()
+
+    def watch():
+        last = -1
+        while not stop.is_set() and not (should_stop and should_stop()):
+            mb = model_downloaded_mb(name)
+            if mb != last:
+                last = mb
+                if on_progress:
+                    try:
+                        on_progress(mb)
+                    except Exception:
+                        pass
+            stop.wait(0.7)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        try:
+            from faster_whisper.utils import download_model as _dl
+            _dl(name)
+        except ImportError:
+            from huggingface_hub import snapshot_download
+            repo = _MODEL_REPO[name]
+            snapshot_download(repo, allow_patterns=["config.json", "preprocessor_config.json",
+                                                    "model.bin", "tokenizer.json",
+                                                    "vocabulary.*"])
+    finally:
+        stop.set()
+        if on_progress:
+            try:
+                on_progress(model_downloaded_mb(name))
+            except Exception:
+                pass
+    if not model_cached(name):
+        raise RuntimeError("모델을 받았지만 폴더에서 찾지 못했습니다 — 인터넷 연결을 확인해 주세요.")
+    return model_dir(name)
+
+
+def model_status_text(raw):
+    """화면에 보여 줄 한 줄 — '받음 · 480MB' / '아직 없음 · 약 0.5GB (⬇ 모델 받기)'"""
+    name = model_target(raw)
+    if model_cached(name):
+        mb = model_downloaded_mb(name)
+        return f"받음 · {mb}MB" if mb else "받음"
+    size = MODEL_MB.get(name)
+    return f"아직 없음 · 약 {size / 1000:.1f}GB" if size else "아직 없음"
+
+
+# ---------------------------------------------------------------- 오디오 한 번만 뽑기 (v1.4.2)
+def extract_audio(ffmpeg, video, out, start=None, dur=None):
+    """영상 → 16kHz 모노 WAV 한 번. (start·dur 를 주면 그 구간만)"""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    if start:
+        cmd += ["-ss", f"{float(start):.3f}"]
+    if dur:
+        cmd += ["-t", f"{float(dur):.3f}"]
+    cmd += ["-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
+            "-c:a", "pcm_s16le", str(out)]
+    r = subprocess.run(cmd, capture_output=True, creationflags=NOWIN)
+    return r.returncode == 0 and out.exists() and out.stat().st_size > 1000
+
+
+def read_wav_audio(path, start=0.0, dur=None):
+    """WAV 에서 (start초부터 dur초)만 numpy float32 로 — 다시 디코딩하지 않습니다"""
+    import wave
+    import numpy as np
+    with wave.open(str(path), "rb") as w:
+        rate = w.getframerate() or 16000
+        n = w.getnframes()
+        i0 = max(0, min(n, int(round(float(start or 0.0) * rate))))
+        i1 = n if not dur else max(i0, min(n, int(round((float(start or 0.0) + float(dur)) * rate))))
+        w.setpos(i0)
+        raw = w.readframes(max(0, i1 - i0))
+    if not raw:
+        return None
+    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def fast_options(S=None):
+    """자동 구간 찾기용 고속 옵션 (v1.4.2)
+
+    구간 찾기에서는 정확한 문장보다 '어디쯤 말했는지'가 중요합니다.
+    beam 1 · 앞 문장 문맥 잇기 끔 · 무음(VAD) 건너뛰기로 몇 배 빠르게 돕니다.
+    """
+    return {"beam_size": 1, "best_of": 1, "condition_on_previous_text": False,
+            "vad_filter": True, "word_timestamps": True, "temperature": 0.0}
+
+
+def transcribe(ffmpeg, video, start, dur, tmp, S, wav=None, fast=False):
     """잘라낸 구간의 음성 -> [(시작, 끝, 글자), ...] (구간 기준 시간)
 
-    맥(Apple Silicon)에서 mlx-whisper 가 깔려 있으면 Apple GPU(MLX)로 먼저 해 보고,
-    안 되면 지금처럼 faster-whisper CPU(int8)로 합니다."""
+    wav  : 미리 뽑아 둔 16kHz 모노 WAV. 주면 다시 디코딩하지 않고 그 안에서 잘라 씁니다.
+           (긴 영상을 10분씩 나눠 받아쓸 때 같은 오디오를 여러 번 푸는 낭비를 없앱니다)
+    fast : 자동 구간 찾기용 고속 옵션(beam 1 · 앞 문맥 잇기 끔 · VAD). (v1.4.2)
+    """
     try:
         import faster_whisper  # noqa: F401
         have_fw = True
@@ -2239,29 +2436,39 @@ def transcribe(ffmpeg, video, start, dur, tmp, S):
     if not have_fw and not use_mlx:
         log("  ※ 음성 인식 라이브러리가 없어 자막 없이 만듭니다. '실행.bat'을 실행하면 자동으로 설치됩니다.")
         return []
-    wav = tmp / "audio.wav"
-    r = subprocess.run(
-        [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-         "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
-         "-vn", "-ac", "1", "-ar", "16000", str(wav)],
-        capture_output=True, creationflags=NOWIN,
-    )
-    if r.returncode != 0 or not wav.exists():
-        log("  소리가 없는 영상이라 자막을 건너뜁니다.")
+    audio = None
+    wav_path = Path(wav) if wav else None
+    if wav_path is not None and wav_path.is_file():
+        try:
+            audio = read_wav_audio(wav_path, start, dur or None)
+        except Exception as e:
+            log(f"  ※ 미리 뽑아 둔 오디오를 읽지 못해 다시 뽑습니다: {e}")
+            audio = None
+        if use_mlx and audio is None:
+            pass
+    if audio is None and not (use_mlx and not have_fw):
+        wav_out = tmp / f"audio_{int(float(start or 0))}_{int(float(dur or 0))}.wav"
+        r = subprocess.run(
+            [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+             "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+             "-vn", "-ac", "1", "-ar", "16000", str(wav_out)],
+            capture_output=True, creationflags=NOWIN,
+        )
+        if r.returncode != 0 or not wav_out.exists():
+            log("  소리가 없는 영상이라 자막을 건너뜁니다.")
+            return []
+        if use_mlx:
+            words = transcribe_mlx(wav_out, S, whisper_settings(S)[0])
+            if words is not None:
+                return words
+        audio = read_wav_audio(wav_out, 0.0, None)
+    if use_mlx and audio is None:
         return []
-    if use_mlx:
-        words = transcribe_mlx(wav, S, whisper_settings(S)[0])
-        if words is not None:
-            return words
     if not have_fw:
         return []
-    # wav를 직접 읽어 넘김 (faster-whisper 내부의 av 디코더는 버전 호환 문제가 있어 쓰지 않음)
-    import wave
-    import numpy as np
-    with wave.open(str(wav), "rb") as w:
-        audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
-    if audio.size == 0:
+    if audio is None or audio.size == 0:
         return []
+    import numpy as np  # noqa: F401
     try:
         model_name, beam = whisper_settings(S)
         if not _whisper_note["done"]:
@@ -2270,15 +2477,18 @@ def transcribe(ffmpeg, video, start, dur, tmp, S):
         model = get_model(model_name, S)
         dev, ctype = _model_used
         where = f"GPU {ctype}" if dev == "cuda" else f"CPU {ctype}"
-        log(f"  음성 인식 중... ({where} · {model_name} · beam {beam})")
+        log(f"  음성 인식 중... ({where} · {model_name} · beam {beam}"
+            + (" · 고속" if fast else "") + ")")
         t0 = time.time()
         # v1.4.0 — 기사 원고를 초기 프롬프트로 넘기면 고유명사·인명 오타가 줄어듭니다
         prompt = str(S.get("초기프롬프트") or "").strip()[:800]
         extra = {"initial_prompt": prompt} if prompt else {}
-        segments, _ = model.transcribe(
-            audio, language=S["언어"] or None, word_timestamps=True,
-            vad_filter=True, beam_size=beam, **extra,
-        )
+        opts = {"language": S["언어"] or None, "word_timestamps": True,
+                "vad_filter": True, "beam_size": beam}
+        if fast:
+            opts.update(fast_options(S))
+        opts.update(extra)
+        segments, _ = model.transcribe(audio, **opts)
         words = []
         for seg in segments:
             if seg.words:

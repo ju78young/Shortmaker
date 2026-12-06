@@ -17,6 +17,8 @@ from __future__ import annotations
 import difflib
 import re
 
+import article_match as am
+
 # 비교할 때 지우는 글자 — 띄어쓰기·문장부호·따옴표
 _DROP = re.compile(r"[\s\.\,\!\?\;:\(\)\[\]\{\}<>\"'`~…·、。！？‘’“”「」『』<>《》\-–—/\\|]+")
 _SENT_END = re.compile(r"[\.\!\?。！？](?=\s|$)")
@@ -187,58 +189,108 @@ def estimate_duration(text, chars_per_sec=5.2, minimum=20.0, maximum=240.0):
     return max(minimum, min(maximum, n / chars_per_sec + 4.0))
 
 
+def _cue_bag(text, head=True, limit=30):
+    """기사의 앞머리(또는 끝머리) 두 문장 → {낱말: 무게} (v1.4.2)"""
+    ss = sentences(_body(text))
+    if not ss:
+        return am.bag_of(_body(text) or text, limit=limit)
+    part = " ".join(ss[:2]) if head else " ".join(ss[-2:])
+    return am.bag_of(part, limit=limit)
+
+
 def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.4,
-                   pad_end=1.2, max_len=300.0):
+                   pad_end=1.2, max_len=300.0, cuts=(), silences=(), tol=4.0,
+                   sequential=True):
     """기사 목록 → [{'no','start','end','score','제목','찾음'}]
 
-    articles : [(번호, 글)] — 번호는 구간 번호(1~4)
+    articles : [(번호, 글)] — 번호는 구간 번호(1~8)
     words    : Whisper 단어 [(시작, 끝, 글자)] — 영상 전체 기준
     total    : 영상 길이(초)
+    cuts     : 화면 전환 시각 목록(초) — 찾은 시작·끝을 이 지점에 맞춥니다
+    silences : 무음 경계 시각 목록(초)
+    sequential : True 면 구간 번호 순서대로, 앞 구간이 끝난 뒤에서만 다음 구간을 찾습니다
+                 (방송에서 뒤 꼭지에 비슷한 말이 나와도 앞으로 튀지 않게)
+
+    v1.4.2 — 문장 통째 비교 대신 핵심 낱말 가중치 + 순차 제약 + 경계 스냅.
     """
-    found = []
+    rows = []
     for no, text in articles or []:
         if not normalize(text):
             continue
-        first = _best_phrase(_cue_variants(first_sentence(text)), words)
-        last = _best_phrase(_cue_variants(last_sentence(text)), words)
-        if not first and not last:
+        rows.append((int(no), str(text)))
+    rows.sort(key=lambda r: r[0])
+
+    found, floor = [], 0.0
+    for no, text in rows:
+        head = _cue_bag(text, True)
+        tail = _cue_bag(text, False)
+        h = am.best_window(head, words, after=floor, span_words=42)
+        after_tail = floor
+        if h:
+            after_tail = max(floor, h["start"] + 1.0)
+        t = am.best_window(tail, words, after=after_tail, span_words=42)
+        if not t and h:                     # 끝을 못 찾으면 시작 근처에서 한 번 더
+            t = am.best_window(tail, words, after=floor, span_words=42)
+
+        if not h and not t:
             found.append({"no": no, "start": None, "end": None, "score": 0.0,
                           "제목": article_title(text), "찾음": False,
-                          "이유": "영상 음성에서 기사 문장을 찾지 못함"})
+                          "이유": "영상 음성에서 기사 낱말을 찾지 못함"})
             continue
-        score = max(first[2] if first else 0.0, last[2] if last else 0.0)
-        if first:
-            start = first[0] - pad_start
-        else:
-            start = last[0] - estimate_duration(text) * 0.9
-        start = max(0.0, start)
-        if last and last[1] > start:
-            end = last[1] + pad_end
-        else:
-            end = start + estimate_duration(text)
-        if end <= start:
-            end = start + estimate_duration(text)
-        found.append({"no": no, "start": round(start, 2), "end": round(end, 2),
-                      "score": round(score, 3), "제목": article_title(text), "찾음": True,
-                      "첫문장찾음": bool(first), "끝문장찾음": bool(last)})
 
-    # 시작 순서로 정리 + 겹치지 않게 + 너무 짧/긴 구간 다듬기
-    ok = [f for f in found if f.get("찾음")]
+        if h:
+            start = max(0.0, h["start"] - pad_start)
+        else:
+            start = max(0.0, t["start"] - am.estimate_duration(text) * 0.9)
+        if sequential and start < floor:
+            start = floor
+        if t and t["end"] > start + 1.0:
+            end = t["end"] + pad_end
+        elif h and h["end"] > start + 1.0:
+            end = h["end"] + pad_end
+        else:
+            end = start + am.estimate_duration(text)
+        if end <= start:
+            end = start + am.estimate_duration(text)
+        if end - start > max_len:
+            end = start + max_len
+
+        score = max(h["score"] if h else 0.0, t["score"] if t else 0.0)
+        start, end, moved = am.snap_range(start, end, cuts, silences, tol=tol,
+                                          min_gap=min_len)
+        if sequential:
+            floor = max(floor, end - 0.5)
+        found.append({"no": no, "start": round(max(0.0, start), 2),
+                      "end": round(max(0.0, end), 2), "score": round(score, 3),
+                      "제목": article_title(text), "찾음": True,
+                      "첫문장찾음": bool(h), "끝문장찾음": bool(t),
+                      "스냅": int(moved)})
+
+    return tidy_found(found, total=total, min_len=min_len, max_len=max_len)
+
+
+def tidy_found(found, total=None, min_len=8.0, max_len=300.0):
+    """찾은 구간 다듬기 — 겹치지 않게 · 영상 밖으로 안 나가게 · 너무 짧/긴 구간 정리
+
+    경계 스냅 뒤에 한 번 더 부를 수 있게 따로 두었습니다(v1.4.2).
+    """
+    ok = [f for f in found or [] if f.get("찾음")]
     ok.sort(key=lambda f: f["start"])
     for i, f in enumerate(ok):
         nxt = ok[i + 1]["start"] if i + 1 < len(ok) else None
-        f["end"] = max(f["start"] + min_len, f["end"])
+        # 너무 짧게 잡힌 구간만 살짝 늘림 — 멀쩡히 찾은 구간을 늘리지는 않습니다(v1.4.2)
+        f["end"] = max(f["start"] + min(4.0, min_len), f["end"])
         if nxt is not None and f["end"] > nxt - 0.2:
             f["end"] = max(f["start"] + min_len, nxt - 0.2)
         if f["end"] - f["start"] > max_len:
             f["end"] = f["start"] + max_len
         if total:
-            f["start"] = max(0.0, min(f["start"], max(0.0, total - min_len)))
-            f["end"] = max(f["start"] + min_len, min(f["end"], float(total)))
+            f["start"] = max(0.0, min(f["start"], max(0.0, float(total) - min_len)))
+            f["end"] = max(f["start"] + min(4.0, min_len), min(f["end"], float(total)))
         f["start"] = round(f["start"], 2)
         f["end"] = round(f["end"], 2)
     ok.sort(key=lambda f: f["no"])
-    misses = [f for f in found if not f.get("찾음")]
+    misses = [f for f in found or [] if not f.get("찾음")]
     return ok + misses
 
 
