@@ -23,6 +23,7 @@ import tkinter as tk
 import shorts_maker as sm
 import landscape_maker as lm
 import article_segments as art
+import pattern_segments as pseg
 import thumbnail_maker as tm
 import youtube_uploader as yu
 import ui_widgets as uw
@@ -185,8 +186,10 @@ class LandscapePanel(tk.Frame):
         self.v["tags"] = sv("tags", st.get("tags", S["유튜브태그"]))
         self.v["size_out"] = tk.StringVar(value=st.get("size_out", S["출력크기"]))
         # v1.4.5 — 자막 패턴 자동 구간 시작·끝 키워드 (비우면 기본 뉴스 문구 · 설정.ini 저장)
-        self.v["pat_start"] = sv("pat_start", str(S.get("시작키워드") or ""))
-        self.v["pat_end"] = sv("pat_end", str(S.get("끝키워드") or ""))
+        # 처음에는 기본 뉴스 문구가 보이게 — 지우면 찾을 때 기본값을 씁니다
+        self.v["pat_start"] = sv("pat_start", str(S.get("시작키워드")
+                                                 or pseg.DEFAULT_START_KEYWORDS))
+        self.v["pat_end"] = sv("pat_end", str(S.get("끝키워드") or pseg.DEFAULT_END_KEYWORDS))
         # v1.4.0 — 구간 1~4 기사 원고 (첫 줄 = 제목) — 창설정.json 에 남습니다
         self._articles = {}
         for i in range(1, NSEG + 1):
