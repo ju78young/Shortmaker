@@ -190,12 +190,23 @@ def estimate_duration(text, chars_per_sec=5.2, minimum=20.0, maximum=240.0):
 
 
 def _cue_bag(text, head=True, limit=30):
-    """기사의 앞머리(또는 끝머리) 두 문장 → {낱말: 무게} (v1.4.2)"""
+    """기사의 **첫 문장**(또는 **마지막 문장**) → {낱말: 무게} (v1.4.2)
+
+    처음에는 두 문장을 함께 썼는데, 두 문장짜리 짧은 기사에서는 앞머리와 끝머리가
+    같아져 시작 시각이 뒤 문장으로 밀렸습니다. 이제 한 문장만 쓰고, 낱말이 너무 적으면
+    옆 문장을 보탭니다.
+    """
     ss = sentences(_body(text))
     if not ss:
         return am.bag_of(_body(text) or text, limit=limit)
-    part = " ".join(ss[:2]) if head else " ".join(ss[-2:])
-    return am.bag_of(part, limit=limit)
+    if head:
+        parts = [ss[0]] + ([ss[1]] if len(ss) > 1 else [])
+    else:
+        parts = [ss[-1]] + ([ss[-2]] if len(ss) > 1 else [])
+    bag = am.bag_of(parts[0], limit=limit)
+    if len(bag) < 4 and len(parts) > 1:
+        bag = am.bag_of(" ".join(parts), limit=limit)
+    return bag
 
 
 def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.4,

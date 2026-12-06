@@ -132,13 +132,12 @@ def _hit(bag, window):
     return got / total, matched
 
 
-def best_window(bag, words, after=0.0, span_words=None, min_score=0.30):
+def best_window(bag, words, after=0.0, span_words=None, min_score=0.28):
     """기사 낱말 묶음이 영상 어디에서 말해졌는지 — 가장 잘 겹치는 창
 
-    창 길이는 **기사 낱말 수에 맞춰** 잡습니다(기사 낱말 수 × 1.6, 8~48낱말).
-    창을 넓게 잡으면 짧은 영상에서는 영상 전체가 한 창에 들어와 엉뚱한 곳이
-    1.0 점을 받습니다(v1.4.2 에서 고침). 찾은 뒤에는 창의 첫·끝이 아니라
-    **실제로 맞은 낱말의 첫·끝 시각**을 돌려줍니다.
+    창 길이는 **기사 낱말 수에 맞춰** 잡습니다(낱말 수 × 1.6, 8~48낱말). 넓게 잡으면
+    짧은 영상에서 영상 전체가 한 창에 들어와 엉뚱한 곳이 1.0 점을 받습니다.
+    v1.4.2 — 낱말 위치와 단어 위치를 섞지 않도록 고쳤습니다(시작 시각이 뒤로 밀리던 원인).
 
     돌려주는 값: {'start','end','score','matched','index'} 또는 None
     """
@@ -147,34 +146,35 @@ def best_window(bag, words, after=0.0, span_words=None, min_score=0.30):
     toks, owner = transcript_tokens(words)
     if len(toks) < 3:
         return None
-    start_i = 0
-    for i, w in enumerate(words):
-        if float(w[1]) >= float(after or 0.0):
-            start_i = i
+    # after(초) 뒤에서 시작하는 첫 낱말 위치
+    start_tok = 0
+    for j, w_i in enumerate(owner):
+        if float(words[w_i][1]) >= float(after or 0.0):
+            start_tok = j
             break
     else:
         return None
     if span_words is None:
         span_words = max(8, min(48, int(len(bag) * 1.6) + 4))
-    span = max(6, min(int(span_words), max(6, len(toks) - start_i)))
+    span = max(6, min(int(span_words), max(6, len(toks) - start_tok)))
     universe = set(toks)
     bag = _present(bag, universe)
     if not bag:
         return None
+    fuzzy = [t for t in bag if len(t) >= 3]
     best = None
-    for i in range(start_i, len(words)):
-        hi = i + span
+    for i in range(start_tok, len(toks)):
+        hi = min(len(toks), i + span)
         window = set(toks[i:hi])
         if not window:
             break
-        # 창 안에서 맞은 낱말의 위치(단어 번호)를 찾습니다
         ids = []
-        for j in range(i, min(hi, len(toks))):
+        for j in range(i, hi):
             tok = toks[j]
             hit = tok in bag
             if not hit:
-                for t2 in bag:
-                    if len(t2) >= 3 and (t2 in tok or tok in t2):
+                for t2 in fuzzy:
+                    if t2 in tok or tok in t2:
                         hit = True
                         break
             if hit:
@@ -186,13 +186,17 @@ def best_window(bag, words, after=0.0, span_words=None, min_score=0.30):
             continue
         if len(matched) < 2 and not any(len(m) >= 4 for m in matched):
             continue
-        if best is not None and score < best["score"] - 1e-9:
-            continue
         w0, w1 = owner[ids[0]], owner[ids[-1]]
         cand = {"start": float(words[w0][0]), "end": float(words[w1][1]),
                 "score": round(score, 3), "matched": matched, "index": i}
-        if best is None or (cand["score"], -len(matched)) > (best["score"], -len(best["matched"])):
+        # 점수가 비슷하면 **앞에 나온 것**을 고릅니다 (방송은 앞에서부터 이어지므로).
+        key_new = (round(cand["score"] * 20) / 20, -cand["start"], len(matched))
+        if best is None:
             best = cand
+        else:
+            key_old = (round(best["score"] * 20) / 20, -best["start"], len(best["matched"]))
+            if key_new > key_old:
+                best = cand
     return best
 
 
