@@ -522,6 +522,9 @@ NSIS 로 묶습니다. 음성 인식처럼 큰 구성요소는 넣지 않고 첫
 3. 그 zip 하나만 나눠 주면 됩니다. 받은 사람은 파이썬을 설치할 필요가 없습니다.
 
 `ShortsMaker.spec` 이 무엇을 어디에 복사할지 정하고, `build_check.py` 가 빠진 파일이 없는지 점검합니다.
+인증키·토큰 파일(`유튜브_인증키.json` · `유튜브_토큰.json` · `client_secret*.json` · `token*.json` ·
+`credentials*.json` 등)이 배포 폴더에 섞여 있으면 빌드를 실패로 멈춥니다 — 그 zip 에는
+내 구글 계정 인증키가 들어 있어서입니다. (`_internal\` · `python\Lib\` 같은 라이브러리 안은 보지 않습니다)
 
 ## 폴더 구성
 

@@ -533,6 +533,20 @@ def build(stage_only=False, nsis_only=False, with_ffmpeg=None):
             log("· ffmpeg 는 넣지 않습니다 (첫 실행 때 내려받음)")
     if not PAYLOAD.is_dir():
         sys.exit("묶은 폴더가 없습니다 — 먼저 python3 build_installer.py --stage only 로 묶어 주세요")
+
+    # 인증키·토큰 파일이 묶음 폴더에 섞이면 설치 파일을 만들지 않습니다 (build_check.py 와 같은 검사).
+    # 묶음 폴더를 그대로 압축하므로, 하나라도 있으면 설치 파일에 그대로 들어갑니다.
+    try:
+        import build_check as _bc
+        _hits = _bc.find_secrets(PAYLOAD)
+    except Exception as _e:                    # 검사 자체가 안 되면 알리고 그대로 진행
+        log(f"  ! 인증키 검사를 하지 못했습니다: {_e}")
+        _hits = []
+    if _hits:
+        log("  ✘ 인증키·토큰 파일이 묶음 폴더에 있습니다 — 설치 파일을 만들지 않습니다:")
+        for _h in _hits:
+            log(f"     - {_h}")
+        sys.exit(2)
     if stage_only:
         log("· 묶기만 마쳤습니다 (--stage only) — 압축(NSIS)은 하지 않았습니다.")
         return None

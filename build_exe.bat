@@ -79,6 +79,14 @@ if not exist "dist\ShortsMaker\ShortsMaker.exe" (
 echo.
 echo Checking runtime files (fonts, config, sponsor QR, notices)...
 "%PY%" build_check.py "dist\ShortsMaker"
+if errorlevel 2 (
+  echo.
+  echo [ERROR] Key or token files are inside dist\ShortsMaker ^(see the list above^).
+  echo         Those go with the zip, so the zip was NOT made.
+  echo         Delete them from dist\ShortsMaker and run this build again.
+  pause
+  exit /b 2
+)
 if errorlevel 1 (
   echo [WARN] Some files are missing in the dist folder - see the list above.
 )

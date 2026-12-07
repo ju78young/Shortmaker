@@ -13,6 +13,7 @@
     7) 기사 첫 멘트 + 끝 멘트 2줄만으로 2분 구간 잡기 · 15프레임 여유 · 받아쓰기 보정
     8) 진행 기록 — 단계별 소요 · 실제 장치/모델 · 후보 3개(시각·점수·인식된 말)
     9) initial_prompt 150자 · 1번 실패가 2번을 막지 않음(연쇄 실패 방지)
+   10) build_check.py — 배포 폴더에 인증키·토큰 파일이 있으면 실패로 막음
 """
 import json
 import os
@@ -468,6 +469,13 @@ def test_thumb_fit():
           and 'fit="contain"' in src_ui)
 
 
+# ================================================================ 10) 배포 점검
+def test_build_check():
+    """build_check.py — 배포 폴더에 인증키·토큰이 섞이면 막는지"""
+    import tests_build_check as tbc
+    tbc.run(check, section)
+
+
 def main():
     print("쇼츠 메이커 v1.4.9 검사")
     prev.main()
@@ -481,6 +489,7 @@ def main():
     test_report_lines()
     test_prompt_limit()
     test_thumb_fit()
+    test_build_check()
     test_screen()
     print()
     print(f"통과 {len(OK)} · 실패 {len(FAIL)}")
