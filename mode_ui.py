@@ -61,14 +61,21 @@ def card(parent, title, hint=None, action=None, compact=False, toggle=None):
     outer.pack(fill="x", padx=2, pady=(0, 5 if compact else 11))
     head = tk.Frame(outer, bg=CARD_HEAD)
     head.pack(fill="x")
-    tk.Label(head, text="■ " + title, bg=CARD_HEAD, fg=HEAD, font=F_HEAD,
-             anchor="w").pack(side="left", padx=(13 if not compact else 10, 0),
-                              pady=((5, 4) if compact else (8, 7)))
-    if hint:
-        tk.Label(head, text=hint, bg=CARD_HEAD, fg=MUTED, font=F_SMALL,
-                 anchor="w", justify="left", wraplength=320).pack(side="left", padx=(10, 12),
-                                                                  pady=((7, 2) if compact else (10, 2)))
+    # v1.4.7 — 제목·안내 글자보다 오른쪽 단추를 **먼저 자리 잡게** 합니다. 예전에는
+    #   글자를 먼저 붙여 좁은 칸에서 [🔍 기사로 찾기] 단추가 카드 밖으로 잘렸습니다.
+    #   (만드는 순서는 제목 → 단추 그대로 두어 화면 검사·접힘 단추가 제목을 먼저 찾습니다)
+    title_lb = tk.Label(head, text="■ " + title, bg=CARD_HEAD, fg=HEAD, font=F_HEAD,
+                        anchor="w")
     _tbtn = None
+    if action:
+        text, command = action
+        btn = uw.make_button(head, text=text, command=command, relief="flat", bd=0,
+                             highlightthickness=0, cursor="hand2", bg="#1565c0", fg="#ffffff",
+                             activebackground="#0d47a1", activeforeground="#ffffff",
+                             disabledforeground="#dbe7ff",
+                             font=(FONT_NAME, 12, "bold"), padx=(8 if compact else 10),
+                             pady=4, tk_module=tk)
+        btn.pack(side="right", padx=(4, 8), pady=4)
     if toggle:
         text, command = toggle
         _tbtn = tk.Button(head, text=text, command=command, relief="flat", bd=0,
@@ -76,14 +83,12 @@ def card(parent, title, hint=None, action=None, compact=False, toggle=None):
                           fg=TEXT, activebackground="#e3e7ee", cursor="hand2",
                           font=F_SMALL, padx=8, pady=2)
         _tbtn.pack(side="right", padx=(4, 8), pady=4)
-    if action:
-        text, command = action
-        btn = uw.make_button(head, text=text, command=command, relief="flat", bd=0,
-                             highlightthickness=0, cursor="hand2", bg="#1565c0", fg="#ffffff",
-                             activebackground="#0d47a1", activeforeground="#ffffff",
-                             disabledforeground="#dbe7ff",
-                             font=(FONT_NAME, 12, "bold"), padx=10, pady=4, tk_module=tk)
-        btn.pack(side="right", padx=(6, 8), pady=4)
+    title_lb.pack(side="left", padx=(13 if not compact else 10, 0),
+                  pady=((5, 4) if compact else (8, 7)))
+    if hint:
+        tk.Label(head, text=hint, bg=CARD_HEAD, fg=MUTED, font=F_SMALL,
+                 anchor="w", justify="left", wraplength=320).pack(side="left", padx=(10, 12),
+                                                                  pady=((7, 2) if compact else (10, 2)))
     tk.Frame(outer, bg=CARD_LINE, height=1).pack(fill="x")
     body = tk.Frame(outer, bg=CARD)
     body.pack(fill="x", padx=(10 if compact else 14), pady=((4, 5) if compact else (10, 13)))
@@ -666,21 +671,25 @@ class LandscapePanel(tk.Frame):
 
     # ---- 2-1) 자막 패턴 자동 구간 — 시작/끝 키워드 (v1.4.5)
     def _build_pattern_row(self, b):
-        """기사 원고 없이 시작·끝 문구로 구간을 찾는 키워드 칸 (쉼표 · 설정.ini 저장)"""
+        """기사 원고 없이 시작·끝 문구로 구간을 찾는 키워드 칸 (쉼표 · 설정.ini 저장)
+
+        v1.4.7 — 한 줄에 '시작 [..] 끝 [..]' 를 나란히 두어 양쪽이 잘리던 것을
+        세로로 풀었습니다: 1줄째 시작(칸 전체 폭) → 2줄째 끝(칸 전체 폭) →
+        3줄째 [🔎 패턴으로 찾기] [💾 저장] 안내. 키워드가 한눈에 다 보입니다.
+        """
         box = tk.Frame(b, bg=CARD, highlightbackground=LINE, highlightthickness=1)
         box.grid(row=2, column=0, sticky="ew", pady=(5, 0), ipady=1)
         box.grid_columnconfigure(1, weight=1)
-        box.grid_columnconfigure(3, weight=1)
         tk.Label(box, text="시작", bg=CARD, fg=MUTED, font=F_SMALL).grid(
             row=0, column=0, sticky="w", padx=(6, 2), pady=(3, 0))
         self.e_pat_start = ttk.Entry(box, textvariable=self.v["pat_start"], font=F_INPUT)
-        self.e_pat_start.grid(row=0, column=1, sticky="ew", pady=(3, 0))
+        self.e_pat_start.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=(3, 0))
         tk.Label(box, text="끝", bg=CARD, fg=MUTED, font=F_SMALL).grid(
-            row=0, column=2, sticky="w", padx=(8, 2), pady=(3, 0))
+            row=1, column=0, sticky="w", padx=(6, 2), pady=(2, 0))
         self.e_pat_end = ttk.Entry(box, textvariable=self.v["pat_end"], font=F_INPUT)
-        self.e_pat_end.grid(row=0, column=3, sticky="ew", padx=(0, 6), pady=(3, 0))
+        self.e_pat_end.grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=(2, 0))
         btns = _flow(box, gap=6)     # v1.4.6 — 안내 글자도 아래 줄로 내려감
-        btns.grid(row=1, column=0, columnspan=4, sticky="ew", padx=6, pady=(1, 3))
+        btns.grid(row=2, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 3))
         self.b_find_pattern = ttk.Button(btns, text="🔎 패턴으로 찾기",
                                          command=self.find_by_patterns)
         btns.add(self.b_find_pattern)
@@ -691,11 +700,43 @@ class LandscapePanel(tk.Frame):
         for e in (self.e_pat_start, self.e_pat_end):
             e.bind("<Return>", lambda _e: self.find_by_patterns())
 
+    def _auto_width_entry(self, ent, var, base=None):
+        """시간 칸 폭 — 글자가 길어지면 칸도 늘어 숫자가 잘리지 않게 (v1.4.7)
+
+        '13:48'·'01:47' 다섯 자리는 기본 폭에서 넉넉히 보이고, '1:23:45' 일곱 자리가
+        들어오면 그만큼 넓힙니다. 지우면 기본 폭으로 돌아갑니다.
+        """
+        if base is None:
+            try:
+                base = int(ent.cget("width"))
+            except Exception:
+                base = 6
+
+        def sync(*_a):
+            try:
+                need = len((var.get() or "").strip()) + 1
+                w = max(int(base), need)
+                if int(ent.cget("width")) != w:
+                    ent.configure(width=w)
+            except Exception:
+                pass
+        try:
+            var.trace_add("write", sync)
+        except Exception:
+            return ent
+        sync()
+        return ent
+
     def _add_seg_row(self, i):
         """구간 한 줄 — 시작 [ ] ▶ · 끝 [ ] ▶ · 길이 [ ] · 📝 · ✕
 
         v1.4.5 — 3단(가운데 칸)에서도 한 줄에 들어가게 폭을 줄였습니다.
         v1.4.6 — 그래도 폭이 모자라면 오른쪽 단추가 아래 줄로 내려갑니다(FlowRow).
+        v1.4.7 — 시간 칸이 좁아 '13:48'·'01:47' 끝자리가 잘리던 문제.
+          3단 좁은 칸은 **두 줄**로 나눠 숫자가 절대 잘리지 않게 했습니다.
+            1줄  ☑ 1 ○ 시작 [3:24] 끝 [5:11]
+            2줄        길이 [01:47]  📝  ✕
+          2단(넓은 칸)은 한 줄 그대로, 시간 칸 폭을 7자로 넓혔습니다.
         """
         v = self.v
         row = tk.Frame(self.seg_host, bg=CARD)
@@ -710,29 +751,49 @@ class LandscapePanel(tk.Frame):
         radio = uw.BigRadio(line1, text="", variable=self.pv_row, value=i, bg=CARD, size=18,
                             pady=1, command=self.on_pv_row)
         line1.add(radio)
-        narrow_w = (4, 4, 4) if self._compact else (6, 6, 5)
-        for text, key, width in (("시작", "start", narrow_w[0]), ("끝", "end", narrow_w[1]),
-                                 ("길이", "len", narrow_w[2])):
-            grp = tk.Frame(line1, bg=CARD)
-            tk.Label(grp, text=text, bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
-            ent = ttk.Entry(grp, textvariable=v[f"s{i}_{key}"], width=width,
-                            font=(F_SMALL if self._compact else F_INPUT))
-            ent.pack(side="left", padx=(2, 0))
-            self.seg_entries[(i, text)] = ent
-            if key != "len" and not self._compact:
-                self._nav_button(grp, "▶",
-                                 lambda i=i, w=text: self.goto_seg(i, w)).pack(
-                    side="left", padx=(2, 0), pady=1)
-            line1.add(grp)
-        art = self._article_button(line1, i)
-        line1.add(art)
-        clr = self._clear_button(line1, i)
-        line1.add(clr)
-        lb = tk.Label(line1, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w", width=7)
-        if not self._compact:            # 3단은 길이 칸이 있어 상태 글자를 뺀다(폭)
+        narrow_w = (5, 5, 5) if self._compact else (7, 7, 6)
+        if self._compact:                  # 3단 — 시작·끝은 첫 줄
+            groups = (("시작", "start", narrow_w[0]), ("끝", "end", narrow_w[1]))
+        else:
+            groups = (("시작", "start", narrow_w[0]), ("끝", "end", narrow_w[1]),
+                      ("길이", "len", narrow_w[2]))
+        for text, key, width in groups:
+            line1.add(self._seg_entry_group(line1, i, text, key, width))
+        if self._compact:                  # 3단 — 길이·기사·지우기는 둘째 줄
+            line2 = _flow(row, gap=6)
+            line2.pack(fill="x", pady=(1, 2))
+            spacer = tk.Frame(line2, bg=CARD, width=26, height=1)
+            line2.add(spacer)
+            line2.add(self._seg_entry_group(line2, i, "길이", "len", narrow_w[2]))
+            line2.add(self._article_button(line2, i))
+            line2.add(self._clear_button(line2, i))
+            lb = tk.Label(line2, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w")
+            line2.add(lb)
+            self.seg_labels[i] = lb
+        else:
+            line1.add(self._article_button(line1, i))
+            line1.add(self._clear_button(line1, i))
+            lb = tk.Label(line1, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w",
+                          width=7)
             line1.add(lb)
-        self.seg_labels[i] = lb
+            self.seg_labels[i] = lb
         self._bind_seg(i)
+
+    def _seg_entry_group(self, parent, i, text, key, width):
+        """'시작 [3:24] ▶' 한 묶음 — 폭은 글자 수에 맞춰 늘어난다 (v1.4.7)"""
+        v = self.v
+        grp = tk.Frame(parent, bg=CARD)
+        tk.Label(grp, text=text, bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
+        ent = ttk.Entry(grp, textvariable=v[f"s{i}_{key}"], width=width,
+                        font=(F_SMALL if self._compact else F_INPUT))
+        ent.pack(side="left", padx=(2, 0))
+        self.seg_entries[(i, text)] = ent
+        self._auto_width_entry(ent, v[f"s{i}_{key}"], width)
+        if key != "len" and not self._compact:
+            self._nav_button(grp, "▶",
+                             lambda i=i, w=text: self.goto_seg(i, w)).pack(
+                side="left", padx=(2, 0), pady=1)
+        return grp
 
     def _article_button(self, parent, i):
         """📝 기사 — 누르면 붙여넣기 창(우선) 또는 .txt 파일 중에서 고릅니다"""
@@ -2358,15 +2419,33 @@ class LandscapePanel(tk.Frame):
         if ok:
             self.pv_row.set(int(ok[0]["no"]))
         self._update_seg_labels()
-        for f in found:
+        for f in found:      # v1.4.7 — 어디서 찾았고 왜 못 찾았는지 자세히 남깁니다
             if f.get("찾음"):
+                bits = [f"{f['end'] - f['start']:.0f}초", f"일치 {float(f.get('score') or 0):.2f}"]
+                if f.get("전체문장"):
+                    bits.append(f"문장 {f.get('문장', 0)}/{f.get('전체문장', 0)}")
                 mark = ""
                 if any(f.get(k) is False for k in ("첫문장찾음", "끝문장찾음")):
                     mark = " (일부 문장만 찾음 — 미리보기로 확인하세요)"
+                if f.get("시작문구") or f.get("끝문구"):
+                    mark += (f" — 시작 '{f.get('시작문구') or ''}'"
+                             f" → 끝 '{f.get('끝문구') or ''}'")
                 self.app.log(f"  · 구간 {f['no']}: {lm.fmt_clock(f['start'])} ~ {lm.fmt_clock(f['end'])}"
-                             f" ({f['end'] - f['start']:.0f}초 · 일치 {f.get('score', 0):.2f}){mark}")
+                             f" ({' · '.join(bits)}){mark}")
+                alts = [c for c in (f.get("후보") or [])
+                        if abs(float(c.get("start") or 0) - float(f["start"])) > 3.0][:2]
+                if alts:
+                    self.app.log("      다른 후보: " + " · ".join(
+                        f"{lm.fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
+                        for c in alts))
             else:
-                self.app.log(f"  · 구간 {f['no']}: {f.get('이유') or '찾지 못함'}")
+                cands = f.get("후보") or []
+                tail = ""
+                if cands:
+                    tail = " · 가장 비슷한 곳 " + " · ".join(
+                        f"{lm.fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
+                        for c in cands[:3])
+                self.app.log(f"  · 구간 {f['no']}: {f.get('이유') or '찾지 못함'}{tail}")
         if ok:
             text = " · ".join(f"{f['no']}: {lm.fmt_clock(f['start'])}~{lm.fmt_clock(f['end'])}" for f in ok)
             self.found_text.set(f"{src}로 찾은 구간 {len(ok)}개 — {text}. 미리보기로 확인하고 "

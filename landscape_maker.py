@@ -796,11 +796,44 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
     times["경계 맞춤"] = time.time() - t0
     if progress:
         ok = [f for f in found if f.get("찾음")]
-        took = " · ".join(f"{k} {v:.0f}초" for k, v in times.items() if v > 0.05)
+        for line in found_report_lines(found, source="기사"):
+            progress(line)            # v1.4.7 — 어느 자리에서 찾았고 왜 못 찾았는지
         progress(f"기사 {len(articles)}개 중 {len(ok)}개 구간을 찾았습니다"
                  + (f" — {engine['label']}" if engine["engine"] != "cpu" else ""))
+        took = " · ".join(f"{k} {v:.0f}초" for k, v in times.items() if v > 0.05)
         progress(f"단계별 소요: {took or '—'} · 합계 {time.time() - t_all:.0f}초")
     return found
+
+
+def found_report_lines(found, source="기사"):
+    """구간별 결과를 한 줄씩 — 어디서 찾았고, 못 찾았으면 왜·가장 비슷한 곳 (v1.4.7)"""
+    out = []
+    for f in found or []:
+        no = f.get("no")
+        if f.get("찾음"):
+            extra = ""
+            if f.get("전체문장"):
+                extra = f" · 문장 {f.get('문장', 0)}/{f.get('전체문장', 0)}"
+            if source == "자막 패턴":
+                extra = (f" — 시작 '{f.get('시작문구') or ''}'"
+                         f" → 끝 '{f.get('끝문구') or ''}'")
+            out.append(f"구간 {no}: {source} {no} → {fmt_clock(f['start'])} ~ {fmt_clock(f['end'])}"
+                       f" (일치 {float(f.get('score') or 0):.2f}{extra})")
+            alts = [c for c in (f.get("후보") or [])
+                    if abs(float(c.get("start", 0)) - float(f["start"])) > 3.0][:2]
+            if alts:
+                out.append("    · 다른 후보: " + " · ".join(
+                    f"{fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
+                    for c in alts) + " — 더 맞는 자리를 골랐습니다")
+        else:
+            cands = f.get("후보") or []
+            tail = ""
+            if cands:
+                tail = " · 가장 비슷한 곳 " + " · ".join(
+                    f"{fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
+                    for c in cands[:3])
+            out.append(f"구간 {no}: 못 찾음 — {f.get('이유') or '일치율이 낮습니다'}{tail}")
+    return out
 
 
 def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None):
@@ -863,10 +896,27 @@ def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None)
     times["경계 맞춤"] = time.time() - t0
     if progress:
         took = " · ".join(f"{k} {v:.0f}초" for k, v in times.items() if v > 0.05)
+        # v1.4.7 — 짝을 못 찾은 끝 문구를 알려 줍니다 (첫 구간을 놓친 이유가 보이게)
+        try:
+            loose = [e for e in ps.find_matches(words, ps.end_keywords(S))
+                     if not any(float(f["start"]) - 2.0 <= float(e["t1"]) <= float(f["end"]) + 2.0
+                                for f in found)]
+            for e in loose[:3]:
+                progress(f"끝 문구 '{e['keyword']}'가 {fmt_clock(e['t1'])}에 나왔지만 "
+                         f"시작 문구 짝을 못 찾았습니다 — [시작]에 그 꼭지 첫 문구를 넣어 보세요")
+        except Exception:
+            pass
+        # v1.4.7 — 어느 문구로 어디를 잡았는지 구간마다 남깁니다
+        by_no = {int(f["no"]): f for f in found}
+        for no in range(1, int(limit) + 1):
+            f = by_no.get(no)
+            if f:
+                progress(f"구간 {no}: {fmt_clock(f['start'])} ~ {fmt_clock(f['end'])}"
+                         f" — 시작 '{f.get('시작문구') or ''}' → 끝 '{f.get('끝문구') or ''}'")
+            else:
+                progress(f"구간 {no}: 시작·끝 문구 짝을 못 찾음 — 키워드를 바꿔 보세요")
         if found:
-            pairs = " · ".join(f"{f['no']}: {fmt_clock(f['start'])}~{fmt_clock(f['end'])}"
-                               for f in found[:6])
-            progress(f"자막 패턴으로 {len(found)}개 구간을 찾았습니다 — {pairs}")
+            progress(f"자막 패턴으로 {len(found)}개 구간을 찾았습니다")
         else:
             progress("자막 패턴과 맞는 시작·끝 문구 짝을 찾지 못했습니다 — 키워드를 바꿔 보세요.")
         progress(f"단계별 소요: {took or '—'} · 합계 {time.time() - t_all:.0f}초")
