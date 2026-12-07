@@ -168,6 +168,43 @@ NO_PRESET = "(직접 설정)"
 NAV_BG, NAV_BTN, NAV_HOVER = "#1f2937", "#334155", "#475569"
 NAV_TXT, NAV_ACCENT, NAV_ACCENT_HOVER, NAV_MUTED = "#e8eef6", "#2563eb", "#1d4ed8", "#9aa8b8"
 
+# ------------------------------------------------------------ 성능 계측 (v1.4.8)
+# 탭을 바꿀 때 어디서 시간이 가는지 숫자로 보려고 둡니다.
+# 평소에는 아무 일도 하지 않고, 환경변수 SHORTMAKER_PROFILE=1 일 때만 한 줄씩 찍습니다.
+PROFILE_ON = str(os.environ.get("SHORTMAKER_PROFILE", "")).strip() not in ("", "0")
+
+
+class Profile:
+    """한 동작(탭 전환 등)의 단계별 소요시간(ms) — SHORTMAKER_PROFILE=1 일 때만"""
+
+    def __init__(self, name):
+        self.name = name
+        self.t0 = time.perf_counter()
+        self._last = self.t0
+        self.parts = []
+
+    def mark(self, label):
+        now = time.perf_counter()
+        self.parts.append((label, (now - self._last) * 1000.0))
+        self._last = now
+        return now
+
+    def done(self):
+        total = (time.perf_counter() - self.t0) * 1000.0
+        body = " · ".join(f"{k} {v:.1f}" for k, v in self.parts)
+        try:
+            print(f"[PROFILE] {self.name}: 합계 {total:.1f}ms" + (f" | {body}" if body else ""),
+                  flush=True)
+        except Exception:
+            pass
+        return total
+
+
+def prof(name):
+    """계측을 켰을 때만 Profile 을 돌려줍니다 (아니면 None — 호출부는 if p: p.mark(...))"""
+    return Profile(name) if PROFILE_ON else None
+
+
 HELP = ("한 줄에 쇼츠 1개 ─ 시작-끝 제목   (시간과 제목 사이는 한 칸 띄우기)\n"
         "30:20-30:50 소치동 개올림픽 · 3분10초~3분40초 반도체 · 1:05:00-1:06:00 시:분:초\n"
         "12:00 → 12분부터 60초 · 제목에 | 를 넣으면 두 줄 · # 으로 시작하는 줄은 무시")
@@ -395,6 +432,10 @@ class App:
         self.pv_pending = False
         self._pv_job = None
         self._sum_job = None
+        self._save_job = None      # v1.4.8 — 창설정 저장 미루기(디바운스)
+        self._fin_job = None       # v1.4.8 — '완성된 쇼츠' 목록 갱신 미루기
+        self._layout_job = None    # v1.4.8 — <Configure> 몰아서 한 번
+        self._pv_last = None       # v1.4.8 — 마지막으로 그린 미리보기(그림·서명)
         self.overlay = {}          # 프리셋에서 온, 화면에 칸이 없는 설정값
         sm.LOG_HOOK = lambda line: self.q.put(line)
         self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
@@ -879,10 +920,19 @@ class App:
         mode = mode if mode in ("shorts", "land", "thumb", "yt") else "shorts"
         if mode == self.mode and getattr(self, "body", None) is not None:
             return
+        p = prof(f"set_mode({mode})")          # v1.4.8 — 단계별 시간(SHORTMAKER_PROFILE=1)
         self._capture_mode()
+        if p:
+            p.mark("stash")
         self.mode = mode
         self._rebuild_mode_ui()
-        self.save_state()
+        if p:
+            p.mark("rebuild")
+        # v1.4.8 — 창설정 쓰기는 조금 뒤에 한 번만 (탭을 연달아 바꿔도 그대로)
+        self._schedule_save_state()
+        if p:
+            p.mark("save_state(미룸)")
+            p.done()
 
     def _capture_mode(self):
         try:
@@ -900,14 +950,86 @@ class App:
         except Exception:
             pass
 
+    # ------------------------------------------------ v1.4.8 탭 전환을 가볍게
+    def _schedule_save_state(self, delay=800):
+        """창설정 저장을 조금 뒤로 — 탭을 연달아 바꿔도 마지막 한 번만 씁니다
+
+        (프로그램을 닫을 때는 on_close 가 곧바로 저장합니다 — 빠지는 값이 없습니다)
+        """
+        try:
+            if getattr(self, "_save_job", None):
+                self.root.after_cancel(self._save_job)
+        except Exception:
+            pass
+        try:
+            self._save_job = self.root.after(delay, self._flush_save_state)
+        except Exception:
+            self._save_job = None
+            self.save_state()
+
+    def _flush_save_state(self):
+        self._save_job = None
+        self.save_state()
+
+    def _queue_refresh_finished(self, delay=300):
+        """'완성된 쇼츠' 목록 맞추기를 조금 뒤로 (연달아 전환해도 한 번만)"""
+        try:
+            if getattr(self, "_fin_job", None):
+                self.root.after_cancel(self._fin_job)
+        except Exception:
+            pass
+        try:
+            self._fin_job = self.root.after(delay, self._run_refresh_finished)
+        except Exception:
+            self._fin_job = None
+            self._run_refresh_finished()
+
+    def _run_refresh_finished(self):
+        self._fin_job = None
+        try:
+            self.refresh_finished(keep_states=True)
+        except Exception:
+            pass
+
+    def _queue_layout_preview(self, force=False, redraw=True, delay=None):
+        """<Configure> 가 연달아 올 때 미리보기 자리 맞추기를 한 번만 (v1.4.8)
+
+        delay 가 없으면 화면 배치가 끝난 뒤(after_idle) 한 번 실행합니다.
+        """
+        try:
+            if getattr(self, "_layout_job", None):
+                self.root.after_cancel(self._layout_job)
+        except Exception:
+            pass
+        job = None
+        try:
+            if delay is None:
+                job = self.root.after_idle(
+                    lambda: self._run_layout_preview(force, redraw))
+            else:
+                job = self.root.after(
+                    delay, lambda: self._run_layout_preview(force, redraw))
+        except Exception:
+            job = None
+        self._layout_job = job
+        if job is None:
+            self._layout_preview(force=force, redraw=redraw)
+
+    def _run_layout_preview(self, force=False, redraw=True):
+        self._layout_job = None
+        self._layout_preview(force=force, redraw=redraw)
+
     def _rebuild_mode_ui(self):
         """탭에 맞춰 아래쪽 버튼줄·본문을 새로 만든다 (진행 기록은 살린다)"""
+        p = prof(f"rebuild({self.mode})")      # v1.4.8 — 단계별 시간(SHORTMAKER_PROFILE=1)
         log_text = ""
         try:
             log_text = self.logbox.get("1.0", "end-1c")
         except Exception:
             pass
         texts = self._stash_texts()
+        if p:
+            p.mark("stash")
         for attr in ("body", "ub_outer", "bottombar"):
             w = getattr(self, attr, None)
             if w is not None:
@@ -933,8 +1055,14 @@ class App:
         self.log_pane = None
         self._shorts_nav = None
         self.mp = None
+        if p:
+            p.mark("destroy")
         self._bottombar()
+        if p:
+            p.mark("bottombar")
         self._build_body()
+        if p:
+            p.mark("build_body")
         if log_text:
             try:
                 self.logbox.configure(state="normal")
@@ -959,11 +1087,22 @@ class App:
         self._sync_modebar()
         self._layout_preview(force=True, redraw=False)
         self.root.after(120, lambda: self._place_sash(redraw=False))
+        if p:
+            p.mark("layout_preview")
+        # v1.4.8 — 설정이 그대로면 그렸던 그림을 바로 다시 붙이고, 달라졌을 때만 다시 그린다
+        self._pv_show_cached()
         self.schedule_preview(force=True)
+        if p:
+            p.mark("schedule_preview")
+        # v1.4.8 — '완성된 쇼츠' 목록은 그 목록이 실제로 보이는 유튜브 탭에서만, 조금 뒤에
         try:
-            self.refresh_finished(keep_states=True)
+            if self.mode == "yt" and getattr(self, "tree_yt", None) is not None:
+                self._queue_refresh_finished()
         except Exception:
             pass
+        if p:
+            p.mark("refresh_finished(미룸)")
+            p.done()
 
     # ------------------------------------------------------------ 본문 (2단 · 3단)
     def _scroll_pane(self, parent=None):
@@ -1007,7 +1146,7 @@ class App:
             except Exception:
                 pass
         if canvas is getattr(self, "rcanvas", None):
-            self._layout_preview()      # 오른쪽(미리보기) 칸이면 9:16 크기도 다시
+            self._queue_layout_preview()   # 오른쪽(미리보기) 칸이면 9:16 크기도 다시 (v1.4.8 몰아서)
 
     def _on_col3_configure(self, e):
         """3단 오른쪽 칸(미리보기 고정 + 진행 기록) 폭·높이가 바뀌면"""
@@ -1018,11 +1157,22 @@ class App:
                 lb.configure(wraplength=wrap)
             except Exception:
                 pass
-        self._layout_preview()
+        self._queue_layout_preview()
 
     def _build_body(self):
         if self.mode in ("land", "thumb", "yt"):
-            return self._build_mode_body()
+            self._build_mode_body()
+        else:
+            self._build_shorts_body()
+        # v1.4.8 — 다 만든 뒤에 붙입니다 (만드는 동안 위젯이 하나씩 그려지는 깜빡임을 줄임)
+        body = getattr(self, "body", None)
+        if body is not None:
+            try:
+                body.pack(fill="both", expand=True, padx=8, pady=(7, 4))
+            except Exception:
+                pass
+
+    def _build_shorts_body(self):
         if getattr(self, "body", None) is not None:
             try:
                 self.body.destroy()
@@ -1030,7 +1180,6 @@ class App:
                 pass
         # ---------------- 본문 — 경계선을 마우스로 끌어 크기를 바꾸는 분할 창
         body = tk.Frame(self.root, bg=BG)
-        body.pack(fill="both", expand=True, padx=8, pady=(7, 4))
         self.body = body
         self.pw = tk.PanedWindow(
             body, orient=tk.HORIZONTAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
@@ -1153,7 +1302,9 @@ class App:
             try:
                 if hidden:
                     info["outer"].pack_forget()
-                elif not info["outer"].winfo_ismapped():
+                elif str(info["outer"].winfo_manager()) != "pack":
+                    # v1.4.8 — ismapped 대신 manager: body 를 다 만든 뒤에 붙이므로
+                    #   (아직 화면에 안 올라간 상태)에도 카드를 다시 늘어놓지 않습니다
                     info["outer"].pack(**info.get("pack") or {"fill": "x"})
             except Exception:
                 pass
@@ -1542,7 +1693,7 @@ class App:
 
     def _on_pv_pane_configure(self, e):
         self._pv_pane_h = e.height
-        self._layout_preview()
+        self._queue_layout_preview()
         # 경계선을 옮긴 직후에는 칸 크기가 한 박자 늦게 정해집니다 — 한 번 더 맞춤 (v1.4.6)
         if getattr(self, "_pv_fit_job", None):
             try:
@@ -1597,7 +1748,6 @@ class App:
             except Exception:
                 pass
         body = tk.Frame(self.root, bg=BG)
-        body.pack(fill="both", expand=True, padx=8, pady=(7, 4))
         self.body = body
         self.pw = tk.PanedWindow(
             body, orient=tk.HORIZONTAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
@@ -1607,7 +1757,8 @@ class App:
         self.pw.bind("<Configure>", self._on_pw_configure)
         self.pw.bind("<ButtonRelease-1>", self._on_sash_release)
         if self.mode == "land":          # v1.4.6 — 가로 탭도 카드 배치를 따릅니다
-            return self._build_columns("land")
+            self._build_columns("land")
+            return
         three = (self.layout == "3" and self.mode == "land")   # v1.4.5 — 16:9 도 3단
         h1, self.lcanvas, self.left = self._scroll_pane()
         self.pw.add(h1, minsize=self.px(LEFT_MIN3 if three else LEFT_MIN),
@@ -1851,6 +2002,65 @@ class App:
                 hold.configure(width=w + 2, height=h + 2)
             except Exception:
                 pass
+
+    def _pv_settings_sig(self):
+        """미리보기에 영향을 주는 설정값의 지문 (v1.4.8)
+
+        이 지문이 그대로면 그렸던 그림을 다시 쓰고, 달라졌으면 다시 그립니다.
+        """
+        try:
+            vals = [self.mode]
+            for v in getattr(self, "preview_vars", ()) or ():
+                try:
+                    vals.append(v.get())
+                except Exception:
+                    vals.append("")
+            if self.mode in ("land", "thumb"):
+                panel = self.land_panel if self.mode == "land" else self.thumb_panel
+                if panel is None:
+                    return None
+                snap = panel.snapshot()
+                vals.append(repr(sorted((str(k), str(v)) for k, v in snap.items())))
+            elif self.mode == "shorts":
+                # 제목·시작 시각은 '제작 목록' 글자에서 나오고, 그림은 원본 영상에서 나온다
+                try:
+                    vals.append(self.cmd.get("1.0", "end"))
+                except Exception:
+                    pass
+                vals.append(getattr(self, "_pv_at", None))
+                path = self.v_video.get().strip()
+                vals.append(path)
+                if path:
+                    try:
+                        vals.append(Path(path).stat().st_mtime)
+                    except Exception:
+                        pass
+            return hash(tuple(str(x) for x in vals))
+        except Exception:
+            return None
+
+    def _pv_show_cached(self):
+        """방금 만든 미리보기 칸에 마지막 그림을 바로 다시 붙임 (v1.4.8)
+
+        탭을 오갈 때 설정이 그대로면 빈 칸이 잠깐 보이지 않고, 그림을 다시 그리지도 않습니다.
+        """
+        last = getattr(self, "_pv_last", None)
+        label = getattr(self, "pv_label", None)
+        if not last or label is None or last.get("mode") != self.mode:
+            return False
+        sig = self._pv_settings_sig()
+        if sig is None or sig != last.get("ssig"):
+            return False
+        try:
+            img = last.get("img")
+            if img is None:
+                return False
+            label.configure(image=img, text="")
+            label.image = img
+            self.preview_img = img
+            return True
+        except Exception:
+            return False
 
     def _layout_preview(self, force=False, redraw=True):
         """칸 크기가 바뀌면 미리보기 자리를 새 크기로 (그림은 조금 뒤에 한 번만)"""
@@ -4008,6 +4218,33 @@ class App:
         self._sum_job = None
         self.update_summary()
 
+    def _pv_render_sig(self):
+        """이번에 그릴 미리보기의 지문 — (설정 지문, 칸 너비, 칸 높이)"""
+        ssig = self._pv_settings_sig()
+        if ssig is None:
+            return None
+        try:
+            return (ssig, int(self.pv_w), int(self.pv_h))
+        except Exception:
+            return None
+
+    def _pv_can_skip(self, sig):
+        """방금 그린 그림이 그대로 걸려 있고 설정도 같으면 다시 그리지 않습니다 (v1.4.8)"""
+        last = getattr(self, "_pv_last", None)
+        if not last or sig is None or last.get("sig") != sig:
+            return False
+        try:
+            ok = (self.pv_label is not None
+                  and getattr(self.pv_label, "image", None) is last.get("img"))
+        except Exception:
+            ok = False
+        if ok and PROFILE_ON:
+            try:
+                print("[PROFILE] 미리보기 그대로 — 다시 그리지 않음", flush=True)
+            except Exception:
+                pass
+        return ok
+
     def start_preview(self, big=False):
         self._pv_job = None
         if self.pv_running:
@@ -4025,6 +4262,10 @@ class App:
                 self._layout_preview(force=True, redraw=False)
                 self._fit_preview_in_card()
                 size = (self.pv_w, self.pv_h)
+            sig = None if big else self._pv_render_sig()
+            if not big and self._pv_can_skip(sig):
+                return                   # v1.4.8 — 같은 설정·같은 크기 — 그렸던 그림 그대로
+            self._pv_req_sig = sig
             out = sm.BASE / ("미리보기_크게.png" if big else "미리보기.png")
             try:
                 snap = panel.snapshot()          # Tk 변수는 화면 스레드에서만 읽는다
@@ -4057,6 +4298,10 @@ class App:
         start = self.preview_start(S)
         if not big:
             self._fit_preview_in_card()
+        sig = None if big else self._pv_render_sig()
+        if not big and self._pv_can_skip(sig):
+            return                       # v1.4.8 — 같은 설정·같은 크기 — 그렸던 그림 그대로
+        self._pv_req_sig = sig
         size = (540, 960) if big else (self.pv_w, self.pv_h)
         out = sm.BASE / ("미리보기_크게.png" if big else "미리보기.png")
         self.pv_running = True
@@ -4116,6 +4361,10 @@ class App:
             except Exception:
                 pass
             self.pv_label.configure(image=img, text="")
+            # v1.4.8 — 다음에 같은 설정으로 돌아오면 이 그림을 그대로 씁니다
+            sig = getattr(self, "_pv_req_sig", None)
+            self._pv_last = {"mode": mode if mode is not None else self.mode,
+                             "sig": sig, "ssig": (sig[0] if sig else None), "img": img}
 
     def preview_big(self):
         if self.busy:
@@ -5300,6 +5549,13 @@ class App:
     def on_close(self):
         if self.busy and not messagebox.askyesno("쇼츠 메이커", "제작 중입니다. 그래도 닫을까요?"):
             return
+        # v1.4.8 — 미뤄 둔 창설정 저장을 닫기 전에 반드시 한 번 씀니다
+        if getattr(self, "_save_job", None):
+            try:
+                self.root.after_cancel(self._save_job)
+            except Exception:
+                pass
+            self._save_job = None
         self.save_state()
         self.watch_flag.set()
         self.root.destroy()
