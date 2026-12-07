@@ -773,8 +773,17 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
     if progress:
         progress(f"기사 {len(articles)}개와 음성을 대조하는 중… (낱말 {len(words)}개)")
     t0 = time.time()
-    found = match_articles(articles, words, total=total)
+    fps = _video_fps(ffmpeg, video)          # v1.4.9 — 앞뒤 15프레임 여유
+    found = match_articles(articles, words, total=total, fps=fps)
     times["기사 대조"] = time.time() - t0
+    # v1.4.9 — 못 찾은 구간은 후보 자리에서 실제로 인식된 말을 함께 보여 줍니다
+    from article_segments import snippet_at
+    for f in found:
+        if f.get("찾음"):
+            continue
+        for c in (f.get("후보") or [])[:3]:
+            if not c.get("text"):
+                c["text"] = snippet_at(words, c.get("start"), span=5.0)
     ok = [f for f in found if f.get("찾음")]
     # 3) 화면 전환·무음 경계에 시작·끝 맞추기
     t0 = time.time()
@@ -800,9 +809,27 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
             progress(line)            # v1.4.7 — 어느 자리에서 찾았고 왜 못 찾았는지
         progress(f"기사 {len(articles)}개 중 {len(ok)}개 구간을 찾았습니다"
                  + (f" — {engine['label']}" if engine["engine"] != "cpu" else ""))
-        took = " · ".join(f"{k} {v:.0f}초" for k, v in times.items() if v > 0.05)
-        progress(f"단계별 소요: {took or '—'} · 합계 {time.time() - t_all:.0f}초")
+        progress("단계별 소요: [1. 음성추출 {a:.1f}초] [2. 음성인식({who}) {b:.1f}초] "
+                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] · 합계 {tot:.1f}초".format(
+                     a=float(times.get("소리 추출") or 0.0),
+                     who=engine_detail(engine),
+                     b=float(times.get("받아쓰기") or 0.0),
+                     c=float(times.get("기사 대조") or 0.0),
+                     d=float(times.get("경계 맞춤") or 0.0),
+                     tot=time.time() - t_all))
     return found
+
+
+def engine_detail(engine):
+    """음성 인식 엔진을 한눈에 — 'GPU CUDA · large-v3-turbo' 처럼 (v1.4.9)"""
+    engine = engine or {}
+    label = str(engine.get("label") or "CPU")
+    name = str(engine.get("gpu") or "").strip()
+    model = str(engine.get("model") or "")
+    who = label.replace(" (", " ").replace(")", "")
+    if "GPU" in label and name:
+        who = f"{who} {name}"
+    return f"{who} · {model}" if model else who
 
 
 def found_report_lines(found, source="기사"):
@@ -833,11 +860,21 @@ def found_report_lines(found, source="기사"):
                     f"{fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
                     for c in cands[:3])
             out.append(f"구간 {no}: 못 찾음 — {f.get('이유') or '일치율이 낮습니다'}{tail}")
+            # v1.4.9 — 후보 상위 3개: 시각 · 점수 · 그 자리에서 인식된 말
+            for k, c in enumerate(cands[:3], 1):
+                text = (c.get("text") or "").strip()
+                out.append(f"    · 후보 {k}) {fmt_clock(c.get('start'))} "
+                           f"({int(round(float(c.get('score') or 0) * 100))}%)"
+                           + (f" \"{text}\"" if text else ""))
     return out
 
 
 def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None):
-    """기사 원고 없이 **자막 패턴**으로 구간을 찾습니다 (v1.4.5)
+    """(옛 기능) 기사 원고 없이 자막 패턴으로 구간 찾기 — v1.4.5
+
+    v1.4.9 — 화면의 '패턴으로 찾기'(칸·단추·키워드 저장)는 사용자 요청으로 없앴습니다.
+    이 함수는 옛 검사(tests_v145)·호환을 위해 남겨 두었고, 앱에서 부르는 곳은 없습니다.
+    새 코드는 기사 첫 멘트·끝 멘트(article_segments) 를 쓰세요.
 
     이미 받아쓴 음성(같은 영상이면 분석 캐시)에서 시작 문구·끝 문구를 찾아
     구간 1~limit 의 시작·끝을 채웁니다. 글자 대조만 하므로 0.1초 안에 끝납니다.
@@ -1084,6 +1121,39 @@ def _video_seconds(ffmpeg, video):
     except Exception:
         pass
     return 0.0
+
+
+_fps_cache = {}
+
+
+def _video_fps(ffmpeg, video, default=30.0):
+    """영상의 실제 fps — 기사 구간 앞뒤 15프레임 여유를 초로 바꿀 때 (v1.4.9)
+
+    ffprobe 없이 ffmpeg -i 출력의 '29.97 fps' 를 읽습니다.
+    """
+    key = str(video)
+    if key in _fps_cache:
+        return _fps_cache[key]
+    fps = 0.0
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(video)],
+                           capture_output=True, text=True, creationflags=sm.NOWIN, timeout=60)
+        text = (r.stdout or "") + (r.stderr or "")
+        m = re.search(r"(\d+(?:\.\d+)?)\s*fps", text)
+        if m:
+            fps = float(m.group(1))
+        else:
+            m = re.search(r"(\d+)/(\d+)\s*(?:fps)?", text)
+            if m and float(m.group(2)) > 0:
+                fps = float(m.group(1)) / float(m.group(2))
+    except Exception:
+        fps = 0.0
+    if not (1.0 <= float(fps or 0.0) <= 240.0):
+        fps = float(default)
+    if len(_fps_cache) > 64:
+        _fps_cache.clear()
+    _fps_cache[key] = fps
+    return fps
 
 
 def detection_slots(segments, limit=SEGMENTS):

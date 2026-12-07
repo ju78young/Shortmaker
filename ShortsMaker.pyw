@@ -3075,8 +3075,10 @@ class App:
                                                            pady=(0, 3))
         c = self.cell(row0, 0, 1, "배경색", pad=(0, 0))
         self.btn_bg = self.color_button(c, self.v_bgcolor, "배경색", "000000")
-        tk.Label(c, text="(검정 배경에서)", bg=CARD, fg=MUTED, font=(FONT_NAME, 10)).pack(
-            side="left", padx=(8, 0))
+        # v1.4.9 — 좁은 칸·큰 글꼴에서도 잘리지 않게 여백을 줄이고 폭에 맞춰 줄바꿈
+        _note = tk.Label(c, text="(검정 배경에서)", bg=CARD, fg=MUTED, font=(FONT_NAME, 10),
+                         justify="left")
+        _note.pack(side="left", padx=(4, 0))
 
         row1 = self.orow(body, 1, 3, key="bg1")
         c = self.cell(row1, 0, 0, "원본 확대 (%)")
@@ -3519,10 +3521,10 @@ class App:
                 self.b_play.pack(side=_side, padx=(0, 6), pady=4)
         self.pv_hint = tk.Label(head,
                                 text=("" if _narrow else
-                                      ("↔ 끌어서 폭 조절" if self.layout == "3" else "↕ 끌어서")),
-                                bg=CARD_HEAD, fg=MUTED, font=F_SMALL)
+                                      ("↔ 끌기" if self.layout == "3" else "↕ 끌기")),
+                                bg=CARD_HEAD, fg=MUTED, font=(FONT_NAME, 10))
         if not _narrow:
-            self.pv_hint.pack(side="left", padx=(10, 8), pady=(10, 2))
+            self.pv_hint.pack(side="left", padx=(6, 4), pady=(10, 2))
         self._wrap_right.append(self.pv_hint)
         tk.Frame(outer, bg=CARD_LINE, height=1).pack(fill="x")
 
@@ -3897,6 +3899,43 @@ class App:
         self.yt_state = st
         if st.get("detail") and state != before:
             self.log("유튜브: " + str(st["detail"]))
+
+    def install_youtube_key(self, src_path):
+        """고른 인증키 파일 → 프로그램 폴더의 '유튜브_인증키.json' (v1.4.9)
+
+        확인·복사는 youtube_uploader.install_client 가 합니다(검사에서 그대로 부를 수 있게).
+        돌려주는 값: (성공, 안내문, 저장한 경로)
+        """
+        try:
+            import youtube_uploader as yu
+        except Exception as e:
+            return False, f"유튜브 모듈을 불러오지 못했습니다:\n{e}", None
+        ok, msg, dest = yu.install_client(src_path, sm.BASE)
+        if ok:
+            try:
+                self.log(f"  · 유튜브 인증키를 넣었습니다: {dest}")
+                self.refresh_youtube()
+            except Exception:
+                pass
+        return ok, msg, dest
+
+    def pick_youtube_key(self):
+        """[📁 인증키 찾기] — 받아 둔 인증키 파일을 골라 바로 적용 (v1.4.9)"""
+        home = Path.home()
+        start = home / "Downloads"
+        if not start.is_dir():
+            start = home
+        path = filedialog.askopenfilename(
+            title="유튜브 인증키 파일 고르기 (client_secrets.json)",
+            initialdir=str(start),
+            filetypes=[("인증키 JSON", "*.json"), ("모든 파일", "*.*")])
+        if not path:
+            return
+        ok, msg, dest = self.install_youtube_key(path)
+        if ok:
+            messagebox.showinfo("유튜브 인증키", msg)
+        else:
+            messagebox.showwarning("유튜브 인증키", msg)
 
     def youtube_help(self):
         steps = (

@@ -40,6 +40,96 @@ _UNIT = ("명", "건", "개", "억", "만", "천", "원", "달러", "톤", "대"
          "퍼센트", "개월", "년", "월", "일", "시간", "분", "초", "킬로", "미터")
 _TOKEN_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?[가-힣%]*|[A-Za-z]{2,}[0-9]*|[가-힣]{2,}")
 
+# ---------------------------------------------------------------- 받아쓰기 보정 (v1.4.9)
+# Whisper 는 방송사 이름과 숫자를 다르게 적습니다. 기사에는 '120억' 이라 적혀 있는데
+# 음성에는 '백이십억' 이라고 말해지거나, 'UBC' 를 '유비씨·유비시' 로 적습니다.
+# 그대로 두면 가장 센 단서(숫자·고유명사)를 통째로 놓치므로, **양쪽 글을 같은 표기로**
+# 바꾼 뒤 비교합니다. (기사·음성 모두 이 함수를 거치므로 방향은 상관없습니다)
+_ALIASES = (
+    (re.compile(r"유비씨|유비시|유비 씨|유비\s*씨", re.I), "ubc"),
+    (re.compile(r"케이\s*비\s*에스", re.I), "kbs"),
+    (re.compile(r"엠\s*비\s*씨", re.I), "mbc"),
+    (re.compile(r"에스\s*비\s*에스", re.I), "sbs"),
+    (re.compile(r"와이\s*티\s*엔", re.I), "ytn"),
+    (re.compile(r"오\s*비\s*에스", re.I), "obs"),
+    (re.compile(r"케이\s*엔\s*엔", re.I), "knn"),
+)
+_NUMERAL = "영일이삼사오육칠팔구십백천만억조"
+_NUMERAL_RUN = re.compile("[영일이삼사오육칠팔구십백천만억조]{2,}")
+# 숫자 뒤에 올 수 있는 말 — 단위·조사·문장부호. 이 밖의 한글이 붙으면 낱말로 봅니다
+# ('천천히'·'이만큼' 같은 말을 숫자로 바꾸지 않도록)
+_NUM_FOLLOW = set(" 	\n.,!?%~·…-–—()[]{}<>\"'`/\\|원명건개배위분초시월년일대곳차례톤달러"
+                  "퍼센트킬로미터리그루채권층개월주년도까지부터에서은는이가을를의와과로")
+_DIGIT = {"영": 0, "일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7,
+          "팔": 8, "구": 9}
+_SMALL_UNIT = {"십": 10, "백": 100, "천": 1000}
+_BIG_UNIT = {"만": 10 ** 4, "억": 10 ** 8, "조": 10 ** 12}
+_STRONG_UNIT = ("십", "백", "천", "억", "조")
+
+
+def korean_number(run):
+    """'백이십억' → 12000000000 · 숫자가 아니면 None (v1.4.9)
+
+    '이만'·'삼삼' 처럼 숫자로 보기 어려운 짧은 낱말은 부르는 쪽에서 거릅니다.
+    """
+    total, section, cur, used = 0, 0, 0, False
+    for ch in str(run or ""):
+        if ch in _DIGIT:
+            cur = _DIGIT[ch]
+        elif ch in _SMALL_UNIT:
+            section += (cur or 1) * _SMALL_UNIT[ch]
+            cur, used = 0, True
+        elif ch in _BIG_UNIT:
+            section += cur
+            total += (section or 1) * _BIG_UNIT[ch]
+            section, cur, used = 0, 0, True
+        else:
+            return None
+    total += section + cur
+    return total if used else None
+
+
+def _replace_numerals(text):
+    """한글 숫자 → 아라비아 숫자 ('백이십억 원' → '120억 원') — 애매한 낱말은 그대로"""
+    src = str(text or "")
+    out, pos = [], 0
+    for m in _NUMERAL_RUN.finditer(src):
+        run = m.group(0)
+        # 앞에 한글이 붙어 있으면 낱말의 일부 ('천천히' 등)
+        if m.start() > 0 and re.fullmatch(r"[가-힣]", src[m.start() - 1]):
+            continue
+        nxt = src[m.end():m.end() + 1]
+        if nxt and nxt not in _NUM_FOLLOW and not nxt.isdigit():
+            continue
+        # '이만'·'삼삼' 처럼 자리 단위(십·백·천·억·조)가 없으면 낱말일 수 있어 그대로
+        if not any(u in run for u in _STRONG_UNIT):
+            continue
+        n = korean_number(run)
+        if n is None:
+            continue
+        # '백이십억' → '120억' (기사에 적힌 '120억' 과 같은 표기로) — 큰 단위는 남깁니다
+        text_out = str(n)
+        if run[-1] in _BIG_UNIT and run.count(run[-1]) == 1 and not any(
+                ch in _BIG_UNIT for ch in run[:-1]):
+            head = korean_number(run[:-1])
+            if head is None and len(run[:-1]) == 1 and run[0] in _DIGIT:
+                head = _DIGIT[run[0]]
+            if head is not None and head < 10000:
+                text_out = f"{head}{run[-1]}"
+        out.append(src[pos:m.start()])
+        out.append(text_out)
+        pos = m.end()
+    out.append(src[pos:])
+    return "".join(out)
+
+
+def normalize_text(text):
+    """비교 전 글 다듬기 — 방송사 이름·한글 숫자를 같은 표기로 (v1.4.9)"""
+    out = str(text or "")
+    for pat, repl in _ALIASES:
+        out = pat.sub(repl, out)
+    return _replace_numerals(out)
+
 
 def _strip_particle(tok):
     """'부산시에서는' → '부산시' 처럼 조사를 떼어 냅니다 (2글자 아래로는 안 됨)"""
@@ -52,9 +142,9 @@ def _strip_particle(tok):
 
 
 def content_tokens(text):
-    """글 → 비교할 낱말 목록 (조사 제거 · 흔한 말 제외 · 소문자)"""
+    """글 → 비교할 낱말 목록 (조사 제거 · 흔한 말 제외 · 소문자 · 받아쓰기 보정)"""
     out = []
-    for raw in _TOKEN_RE.findall(str(text or "")):
+    for raw in _TOKEN_RE.findall(normalize_text(text)):
         tok = _strip_particle(raw).lower()
         if not tok or tok in STOPWORDS or len(tok) < 2:
             continue

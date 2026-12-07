@@ -72,6 +72,38 @@ def find_client(base=None):
     return None
 
 
+def install_client(src, base=None):
+    """고른 인증키 JSON → 프로그램 폴더의 '유튜브_인증키.json' (v1.4.9)
+
+    사용자가 '어느 폴더에 넣으라는데 못 찾겠다'고 해서, 파일만 고르면 되게 했습니다.
+    돌려주는 값: (성공, 사람에게 보여 줄 안내, 저장한 경로 또는 None)
+    """
+    import shutil
+    b = _base(base)
+    src = Path(str(src or "")).expanduser()
+    if not src.is_file():
+        return False, f"파일을 찾지 못했습니다:\n{src}", None
+    try:
+        data = json.loads(src.read_text(encoding="utf-8-sig", errors="replace"))
+    except Exception as e:
+        return False, ("JSON 파일이 아닙니다 — 구글 클라우드에서 받은 OAuth 인증키(JSON)를 "
+                       f"골라 주세요.\n({e})"), None
+    block = data.get("installed") or data.get("web") or data
+    if not isinstance(block, dict) or not (block.get("client_id")
+                                          and block.get("client_secret")):
+        return False, ("인증키 내용이 아닙니다 — [사용자 인증 정보]에서 만든 'OAuth 클라이언트 ID"
+                       " (데스크톱 앱)' 의 JSON 파일을 골라 주세요."), None
+    dest = b / CLIENT_NAMES[0]
+    try:
+        b.mkdir(parents=True, exist_ok=True)
+        if src.resolve() != dest.resolve():
+            shutil.copyfile(str(src), str(dest))
+    except Exception as e:
+        return False, f"프로그램 폴더에 복사하지 못했습니다:\n{e}\n\n{dest}", None
+    return True, (f"인증키를 넣었습니다.\n\n{dest}\n\n"
+                  "이제 [유튜브 연결]을 눌러 한 번만 로그인하세요."), dest
+
+
 def find_token(base=None):
     """로그인 기록 파일 (유튜브_토큰.json / youtube_token.json)"""
     b = _base(base)

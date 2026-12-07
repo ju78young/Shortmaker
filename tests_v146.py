@@ -37,9 +37,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.4.6 · 문서 · 설치 목록")
-    check("APP_VERSION = 1.4.6 이상", sm.APP_VERSION in ("1.4.6", "1.4.7", "1.4.8"), sm.APP_VERSION)
+    check("APP_VERSION = 1.4.6 이상", sm.APP_VERSION in ("1.4.6", "1.4.7", "1.4.8", "1.4.9"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.4.6 이상", bi.VERSION in ("1.4.6", "1.4.7", "1.4.8"), bi.VERSION)
+    check("빌드 버전 1.4.6 이상", bi.VERSION in ("1.4.6", "1.4.7", "1.4.8", "1.4.9"), bi.VERSION)
     check("README 에 v1.4.6", "v1.4.6" in text_of("README.md"))
     for name in ("layout_prefs.py", "layout_editor.py"):
         check(f"설치 목록에 {name}", name in bi.APP_FILES)
@@ -120,7 +120,7 @@ def test_flowrow_source():
         check(why, need in src)
     mui = text_of("mode_ui.py")
     for need, why in (('_flow(b, gap=10)', "영상 손질 카드"),
-                      ('_flow(box, gap=6)', "패턴 찾기 단추 줄"),
+                      ('_flow(b, gap=10)', "버튼 줄 흐름"),
                       ('_flow(row, gap=', "구간 줄"),
                       ("btnrow", "말자막 모델 단추 줄")):
         check(why, need in mui)

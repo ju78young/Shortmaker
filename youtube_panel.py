@@ -15,7 +15,7 @@ import youtube_uploader as yu
 import ui_widgets as uw
 from mode_ui import (CARD, CARD_LINE, CARD_HEAD, BG, LINE, TEXT, MUTED, HEAD, ACCENT,
                      FONT_NAME, F_BODY, F_BOLD, F_HEAD, F_SMALL, F_INPUT, PRIVACY_LABELS,
-                     card, label, hint)
+                     card, label, hint, _flow)
 
 
 class YouTubePanel(tk.Frame):
@@ -38,18 +38,22 @@ class YouTubePanel(tk.Frame):
                                    font=(FONT_NAME, 11, "bold"), padx=10, pady=4)
         self.l_yt_badge.pack(side="left", padx=(10, 0))
         app.l_yt_badge = self.l_yt_badge
-        row2 = tk.Frame(b, bg=CARD)
+        # v1.4.9 — 단추가 다섯 개라 좁은 창에서는 마지막 단추가 잘렸습니다.
+        #   FlowRow 로 놓아 폭이 모자라면 아래 줄로 내려가게 합니다(단추는 늘 다 보임).
+        row2 = _flow(b, gap=8)
         row2.grid(row=1, column=0, columnspan=4, sticky="ew")
-        ttk.Button(row2, text="유튜브 연결", command=app.youtube_connect).pack(side="left")
-        ttk.Button(row2, text="인증키 발급 방법",
-                   command=app.youtube_help).pack(side="left", padx=(8, 0))
-        ttk.Button(row2, text="라이브러리 설치",
-                   command=app.install_youtube_libs).pack(side="left", padx=(8, 0))
-        ttk.Button(row2, text="연결 상태 새로고침",
-                   command=app.refresh_youtube).pack(side="left", padx=(8, 0))
+        row2.add(ttk.Button(row2, text="유튜브 연결", command=app.youtube_connect))
+        row2.add(ttk.Button(row2, text="📁 인증키 찾기", command=app.pick_youtube_key))
+        row2.add(ttk.Button(row2, text="인증키 발급 방법", command=app.youtube_help))
+        row2.add(ttk.Button(row2, text="라이브러리 설치", command=app.install_youtube_libs))
+        row2.add(ttk.Button(row2, text="연결 상태 새로고침", command=app.refresh_youtube))
+        # v1.4.9 — 지금 쓰는 인증키 파일이 어디에 있는지 한 줄로 보여 줍니다
+        self.l_key_path = tk.Label(b, text=self._key_line(), bg=CARD, fg=MUTED,
+                                   font=F_SMALL, anchor="w", justify="left", wraplength=620)
+        self.l_key_path.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         self.l_yt_note = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                                   justify="left", wraplength=520)
-        self.l_yt_note.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        self.l_yt_note.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(4, 0))
         self.refresh_note()
 
         # ---------------- 업로드 기본 설정
@@ -118,6 +122,22 @@ class YouTubePanel(tk.Frame):
         self.l_land_note.grid(row=1, column=0, columnspan=4, sticky="ew")
         self.refresh_note()
 
+    def _key_line(self):
+        """인증키 파일 위치 한 줄 (없으면 넣는 방법 안내)"""
+        try:
+            found = yu.find_client(sm.BASE)
+        except Exception:
+            found = None
+        if found:
+            return f"인증키: {found}"
+        return "인증키: 아직 없습니다 — [📁 인증키 찾기]로 받아 둔 JSON 파일을 고르세요."
+
+    def refresh_key_line(self):
+        try:
+            self.l_key_path.configure(text=self._key_line())
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ 값
     def desc_text(self):
         try:
@@ -146,6 +166,7 @@ class YouTubePanel(tk.Frame):
         self.refresh_note()
 
     def refresh_note(self):
+        self.refresh_key_line()
         try:
             on = bool(self.app.v_yt.get())
             self.l_ub_state.configure(bg=("#c62828" if on else "#65717f"))

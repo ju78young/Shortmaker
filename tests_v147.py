@@ -43,9 +43,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.4.7 · 문서")
-    check("APP_VERSION = 1.4.7 이상", sm.APP_VERSION in ("1.4.7", "1.4.8"), sm.APP_VERSION)
+    check("APP_VERSION = 1.4.7 이상", sm.APP_VERSION in ("1.4.7", "1.4.8", "1.4.9"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.4.7 이상", bi.VERSION in ("1.4.7", "1.4.8"), bi.VERSION)
+    check("빌드 버전 1.4.7 이상", bi.VERSION in ("1.4.7", "1.4.8", "1.4.9"), bi.VERSION)
     check("README 에 v1.4.7", "v1.4.7" in text_of("README.md"))
     check("사용법에 v1.4.7", "v1.4.7" in text_of("사용법.txt"))
     check("버전 이력에 v1.4.7", "v1.4.7" in text_of("docs/version-history.md"))
@@ -286,19 +286,20 @@ def test_screen():
                   p.seg_entries[(1, "끝")].get())
             check(f"{layout}단 2번 길이 자동 계산", p.seg_entries[(2, "길이")].get() == "01:47",
                   p.seg_entries[(2, "길이")].get())
-            # 패턴 — 시작·끝이 서로 다른 줄, 각 줄 칸 전체 폭
-            si = p.e_pat_start.grid_info()
-            ei = p.e_pat_end.grid_info()
-            check(f"{layout}단 패턴 시작·끝 줄이 다름", int(si["row"]) != int(ei["row"]),
-                  f"{si} / {ei}")
-            check(f"{layout}단 패턴 칸이 옆으로 꽉 참", str(si.get("sticky")) == "ew"
-                  and str(ei.get("sticky")) == "ew", f"{si} / {ei}")
-            card_w = p.e_pat_start.master.winfo_width()
-            check(f"{layout}단 패턴 칸이 카드 폭의 80% 이상",
-                  p.e_pat_start.winfo_width() >= card_w * 0.8,
-                  f"{p.e_pat_start.winfo_width()} / {card_w}")
-            check(f"{layout}단 패턴 단추가 그 아래 줄",
-                  int(p.b_find_pattern.master.grid_info()["row"]) > int(ei["row"]))
+            # v1.4.9 — 패턴 줄은 없어졌습니다 (화면이 그만큼 짧아짐)
+            check(f"{layout}단 패턴 칸 없음", not hasattr(p, "e_pat_start")
+                  and not hasattr(p, "b_find_pattern"),
+                  str([n for n in ("e_pat_start", "b_find_pattern") if hasattr(p, n)]))
+            # v1.4.9 — 시작·끝 옆 [▶] 바로가기 단추가 두 단 모두 있어야 합니다
+            for which in ("시작", "끝"):
+                grp = p.seg_entries[(1, which)].master
+                texts = []
+                for ch in grp.winfo_children():
+                    try:
+                        texts.append(str(ch.cget("text")))
+                    except Exception:
+                        pass
+                check(f"{layout}단 1번 {which} 옆 [▶]", "▶" in texts, texts)
             # [🔍 기사로 찾기] 가 카드 안에
             btn = None
             for info in app._cards_ui.get("segment", []):
@@ -342,7 +343,7 @@ def test_source_markers():
     ui = text_of("mode_ui.py")
     for need, why in (("_auto_width_entry", "시간 칸 폭 자동"),
                       ("v1.4.7 — 시간 칸이 좁아", "시간 칸 넓힌 기록"),
-                      ("1줄째 시작", "패턴 2줄 설계"),
+                      ("v1.4.9", "v1.4.9 표시"), ("_thumb_box_size", "썸네일 칸 비율"),
                       ("두 줄**로 나눠", "3단 두 줄 구간"),
                       ("먼저 자리 잡게", "기사로 찾기 단추 자리")):
         check(f"mode_ui: {why}", need in ui)

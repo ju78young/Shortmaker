@@ -26,8 +26,20 @@ _SENT_END = re.compile(r"[\.\!\?。！？](?=\s|$)")
 _ENDING = re.compile(r"(습니다|입니다|했습니다|했습니다|됩니다|있습니다|없습니다|밝혔습니다|"
                      r"전했습니다|말했습니다|보도했습니다|기자입니다|기잡니다)[\.\!\?。]?\s*$")
 
-MAX_PROMPT_CHARS = 700          # Whisper initial_prompt 길이 (토큰 한도가 있어 짧게)
+MAX_PROMPT_CHARS = 150          # Whisper initial_prompt 길이 (v1.4.9 — 길면 잘리거나 환각이 생김)
+FRAME_PAD = 15                  # 기사 구간 앞뒤 여유 프레임 수 (v1.4.9)
 MIN_RATIO = 0.5                # 문장이 이만큼은 맞아야 '찾았다'로 봄
+
+
+def frame_pad_seconds(fps=None, frames=FRAME_PAD):
+    """15프레임 = 몇 초인가 — 실제 fps 를 쓰고, 모르면 30fps 로 봅니다 (v1.4.9)"""
+    try:
+        f = float(fps or 0.0)
+    except (TypeError, ValueError):
+        f = 0.0
+    if f <= 0.0:
+        f = 30.0
+    return float(frames) / max(1.0, f)
 
 
 def split_articles(text):
@@ -126,8 +138,8 @@ def cue_phrases(text, size=28):
 
 
 def normalize(text):
-    """비교용 — 공백·문장부호를 지우고 소문자로"""
-    return _DROP.sub("", str(text or "")).lower()
+    """비교용 — 공백·문장부호를 지우고 소문자로 (v1.4.9: 방송사·숫자 표기도 맞춤)"""
+    return _DROP.sub("", am.normalize_text(text)).lower()
 
 
 def _transcript(words):
@@ -214,9 +226,9 @@ def _cue_bag(text, head=True, limit=30):
     return bag
 
 
-def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.4,
-                   pad_end=1.2, max_len=300.0, cuts=(), silences=(), tol=4.0,
-                   sequential=True):
+def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.0,
+                   pad_end=0.0, max_len=300.0, cuts=(), silences=(), tol=4.0,
+                   sequential=True, fps=None, pad_frames=FRAME_PAD):
     """기사 목록 → [{'no','start','end','score','제목','찾음'}]
 
     v1.4.7 — 첫 구간을 놓치던 문제를 고쳤습니다. 예전에는 첫 문장의 낱말이 한 창에
@@ -228,7 +240,7 @@ def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.4,
     return _match_articles_v147(articles, words, total=total, min_len=min_len,
                                 pad_start=pad_start, pad_end=pad_end, max_len=max_len,
                                 cuts=cuts, silences=silences, tol=tol,
-                                sequential=sequential)
+                                sequential=sequential, fps=fps, pad_frames=pad_frames)
 
 
 # ================================================================ 문장 단위 맞춤 (v1.4.7)
@@ -308,8 +320,90 @@ def phrase_hits(phrase, words, min_ratio=0.34, limit=12, size_floor=5, gap_ok=5)
     return out[:limit]
 
 
-def plan_article(text, words, floor=0.0, min_len=8.0, max_len=300.0,
-                 max_sents=6, candidates=4):
+def anchor_candidates(text):
+    """기사 → (시작 앵커, 끝 앵커) 후보들 (v1.4.9)
+
+    사용자는 기사 전문 대신 **'첫 멘트 + 끝 멘트' 두 줄**만 넣기도 합니다.
+    예)   여러분 안녕하십니까
+         ubc뉴스 홍길동입니다
+    그래서 글을 두 가지로 읽어 봅니다.
+      · 첫 줄 = 시작, 끝 줄 = 종료   (2줄 요약)
+      · 첫 문장 = 시작, 마지막 문장 = 종료  (한 덩어리 원고)
+      · 첫 줄이 제목인 원고는 제목을 빼고 본문의 첫·끝 문장
+    어느 쪽이 영상과 잘 맞는지는 실제로 대조해 보고 고릅니다(plan_article).
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return []
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    out = []
+
+    def _add(why, head, tail):
+        head, tail = (head or "").strip(), (tail or "").strip()
+        if not normalize(head) or not normalize(tail):
+            return
+        item = {"설명": why, "head": head, "tail": tail,
+                "single": normalize(head) == normalize(tail)}
+        if all(o["head"] != item["head"] or o["tail"] != item["tail"] for o in out):
+            out.append(item)
+
+    if len(lines) >= 2:
+        _add("첫 줄·끝 줄", lines[0], lines[-1])
+    ss = sentences(raw)
+    if len(ss) >= 2:
+        head = " ".join(ss[:2]) if len(ss) >= 3 else ss[0]
+        tail = " ".join(ss[-2:]) if len(ss) >= 3 else ss[-1]
+        _add("첫 문장·끝 문장", head, tail)
+    if len(lines) >= 3:                       # 첫 줄을 제목으로 보고 본문만 쓰는 원고
+        body = sentences(" ".join(lines[1:]))
+        if len(body) >= 2:
+            _add("제목+본문", " ".join(body[:2]), " ".join(body[-2:]))
+        elif body:
+            _add("제목+본문", body[0], body[-1])
+    return out
+
+
+def _anchor_plan(head, tail, words, floor=0.0, max_len=300.0):
+    """시작 앵커 → 끝 앵커 순서로 찾아 한 구간을 만든다 (v1.4.9)
+
+    · 시작 앵커가 말해진 자리를 모두 찾고, 각 자리마다 **그 뒤에서** 끝 앵커를 찾습니다.
+    · 끝 앵커를 못 찾으면 시작 앵커 자리 + 남은 글자 길이로 끝을 어림합니다.
+    """
+    same = normalize(head) == normalize(tail)
+    h_hits = [h for h in phrase_hits(head, words) if h[0] >= float(floor) - 1.0]
+    if not h_hits and not same:
+        return None
+    best = None
+    for hs, he, hr in h_hits[:4]:
+        end, tr, tail_found = None, 0.0, False
+        if not same:
+            t_hits = [h for h in phrase_hits(tail, words)
+                      if h[0] >= hs + 0.8 and h[1] > he - 2.0]
+            if t_hits:
+                near = [h for h in t_hits if h[1] - hs <= max_len] or t_hits
+                t = max(near, key=lambda h: (round(h[2] * 50) / 50, -h[0]))
+                end, tr, tail_found = float(t[1]), float(t[2]), True
+        if end is None:
+            rest = tail if not same else head
+            end = he + am.estimate_duration(rest, minimum=8.0, maximum=max_len)
+        span = end - hs
+        if span < 4.0:
+            continue
+        if span > max_len:
+            end = hs + max_len
+        score = 0.55 * hr + 0.35 * tr + (0.10 if tail_found else 0.0)
+        cand = {"start": round(hs, 2), "end": round(end, 2),
+                "score": round(score, 3), "첫": float(hr), "끝": float(tr),
+                "끝문장": tail_found, "단일": same}
+        if best is None or cand["score"] > best["score"] + 1e-9:
+            best = cand
+        elif abs(cand["score"] - best["score"]) < 0.02 and cand["start"] < best["start"]:
+            best = cand
+    return best
+
+
+def _plan_chain(text, words, floor=0.0, min_len=8.0, max_len=300.0,
+                max_sents=6, candidates=4):
     """기사 하나 → 가장 그럴듯한 (시작, 끝)과 후보 목록 (v1.4.7)
 
     문장마다 말해진 자리를 모두 찾아 두고(hits), **어느 문장이든** 닻으로 삼아
@@ -421,6 +515,59 @@ def plan_article(text, words, floor=0.0, min_len=8.0, max_len=300.0,
     return out
 
 
+
+def plan_article(text, words, floor=0.0, min_len=8.0, max_len=300.0,
+                 max_sents=6, candidates=4):
+    """기사 하나 → 가장 그럴듯한 (시작, 끝) — v1.4.9 부터 두 방식 중 잘 맞는 쪽
+
+    1) **앵커 방식** — 첫 멘트(시작 앵커)와 끝 멘트(끝 앵커)를 각각 찾아
+       [시작 앵커 start ~ 끝 앵커 end] 로 자릅니다. 2줄만 넣어도 됩니다.
+    2) **문장 차례차례 방식**(v1.4.7) — 문장이 이어지는 자리를 따라갑니다.
+       첫 문장을 통째로 놓친 영상처럼 앵커만으로는 약할 때를 받쳐 줍니다.
+
+    돌려주는 값은 v1.4.7 과 같습니다 — 찾음/start/end/score/첫문장찾음/끝문장찾음/후보/이유
+    """
+    anchor = _plan_anchors(text, words, floor=floor, max_len=max_len)
+    chain = _plan_chain(text, words, floor=floor, min_len=min_len, max_len=max_len,
+                        max_sents=max_sents, candidates=candidates)
+    if anchor and (not chain.get("찾음") or
+                   anchor["score"] >= float(chain.get("score") or 0.0) - 0.06):
+        return anchor
+    return chain
+
+
+def _plan_anchors(text, words, floor=0.0, max_len=300.0):
+    """첫 멘트·끝 멘트 앵커로 구간 잡기 (v1.4.9) — 가장 잘 맞는 후보 하나"""
+    best = None
+    for cand in anchor_candidates(text):
+        got = _anchor_plan(cand["head"], cand["tail"], words, floor=floor, max_len=max_len)
+        if not got:
+            continue
+        hr, tr = float(got["첫"]), float(got["끝"])
+        # 시작 앵커가 약하면(0.34 미만) 그 후보는 쓰지 않습니다
+        if hr < 0.34:
+            continue
+        got["설명"] = cand["설명"]
+        got["head"], got["tail"] = cand["head"], cand["tail"]
+        got["찾음"] = bool(hr >= 0.40 and (got["끝문장"] or hr >= 0.55 or got["단일"]))
+        if best is None or got["score"] > best["score"]:
+            best = got
+    if not best:
+        return None
+    out = {"찾음": bool(best["찾음"]), "start": round(max(0.0, best["start"] - 0.0), 2),
+           "end": round(best["end"], 2), "score": round(float(best["score"]), 3),
+           "첫문장찾음": float(best["첫"]) >= 0.40,
+           "끝문장찾음": bool(best["끝문장"]), "문장": [], "후보": [],
+           "문장수": 0, "전체문장": 0, "앵커": best.get("설명") or "",
+           "시작앵커": best.get("head") or "", "끝앵커": best.get("tail") or ""}
+    out["후보"] = [{"start": out["start"], "end": out["end"], "score": out["score"],
+                    "왜": (f"시작 앵커 {int(round(float(best['첫']) * 100))}% · "
+                          f"끝 앵커 {int(round(float(best['끝']) * 100))}%")}]
+    if not out["찾음"]:
+        out["이유"] = (f"첫 멘트와 영상 음성의 일치율이 낮습니다 — "
+                       f"시작 앵커 {int(round(float(best['첫']) * 100))}%")
+    return out
+
 def _next_hit_of(hits, cursor, max_gap=150.0):
     """이미 구해 둔 문장 후보들에서 cursor 뒤의 알맞은 자리"""
     got = [h for h in hits or [] if h[0] >= float(cursor) - 1.5]
@@ -455,9 +602,9 @@ def _prev_hit_of(hits, cursor, max_gap=150.0):
     return best[1] if best else None
 
 
-def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.4,
-                         pad_end=1.2, max_len=300.0, cuts=(), silences=(), tol=4.0,
-                         sequential=True):
+def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0,
+                         pad_end=0.0, max_len=300.0, cuts=(), silences=(), tol=4.0,
+                         sequential=True, fps=None, pad_frames=FRAME_PAD):
     """문장 단위(차례차례) 맞춤 — v1.4.7 본체"""
     rows = []
     for no, text in articles or []:
@@ -466,9 +613,13 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.4
         rows.append((int(no), str(text)))
     rows.sort(key=lambda r: r[0])
 
-    found, floor = [], 0.0
+    # v1.4.9 — search_from 은 '직전에 찾은 구간의 끝'만 따라갑니다.
+    #   어떤 기사를 못 찾아도 search_from 을 그대로 두어, 다음 기사가
+    #   after 제한 때문에 줄줄이 실패하지 않게 합니다.
+    found, floor, search_from, last_ok_end = [], 0.0, 0.0, 0.0
     for no, text in rows:
-        plan = plan_article(text, words, floor=floor, min_len=min_len, max_len=max_len)
+        plan = plan_article(text, words, floor=search_from, min_len=min_len,
+                            max_len=max_len)
         if not plan.get("찾음"):
             cands = plan.get("후보") or []
             found.append({"no": no, "start": None, "end": None, "score": 0.0,
@@ -480,16 +631,24 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.4
             continue
         start = max(0.0, float(plan["start"]) - pad_start)
         end = float(plan["end"]) + pad_end
-        if sequential and start < floor:
-            start = floor
+        if sequential and start < search_from:
+            start = search_from
         if end <= start + 1.0:
             end = start + am.estimate_duration(text)
         if end - start > max_len:
             end = start + max_len
         start, end, moved = am.snap_range(start, end, cuts, silences, tol=tol,
                                           min_gap=min_len)
+        # v1.4.9 — 앞뒤 15프레임 여유: 시작은 앞당기고 끝은 늘립니다
+        pad = frame_pad_seconds(fps, pad_frames)
+        start = max(0.0, start - pad)
+        end = end + pad
+        if total:
+            end = min(float(total), end)
+        last_ok_end = float(end)
         if sequential:
             floor = max(floor, end - 0.5)
+            search_from = max(search_from, floor)
         found.append({"no": no, "start": round(max(0.0, start), 2),
                       "end": round(max(0.0, end), 2), "score": round(plan["score"], 3),
                       "제목": article_title(text), "찾음": True,
@@ -497,6 +656,9 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.4
                       "끝문장찾음": bool(plan.get("끝문장찾음")),
                       "스냅": int(moved), "문장": plan.get("문장수", 0),
                       "전체문장": plan.get("전체문장", 0),
+                      "앵커": plan.get("앵커") or "",
+                      "시작앵커": plan.get("시작앵커") or "",
+                      "끝앵커": plan.get("끝앵커") or "",
                       "후보": plan.get("후보", [])})
     return tidy_found(found, total=total, min_len=min_len, max_len=max_len)
 
@@ -555,3 +717,26 @@ def slots_from_articles(articles, limit=4):
         text = by_no.get(i, "")
         out.append({"on": bool(normalize(text)), "글": text, "제목": article_title(text)})
     return out
+
+
+def snippet_at(words, t, span=5.0, limit=60):
+    """그 시각부터 몇 초 동안 인식된 말 — 후보를 눈으로 고를 때 보여 줍니다 (v1.4.9)"""
+    try:
+        t0 = float(t)
+    except (TypeError, ValueError):
+        return ""
+    out = []
+    for w in words or []:
+        try:
+            a, b, txt = float(w[0]), float(w[1]), str(w[2])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if b < t0:
+            continue
+        if a > t0 + float(span):
+            break
+        out.append(txt.strip())
+        if sum(len(x) for x in out) >= limit:
+            break
+    text = " ".join(out).strip()
+    return (text[:limit] + "…") if len(text) > limit else text

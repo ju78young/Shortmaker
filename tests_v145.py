@@ -55,9 +55,9 @@ def words_of(*pairs):
 def test_version_docs():
     section("1) 버전 v1.4.5 · 문서 · 설치 목록 · 회사명 없음")
     # v1.4.6 에서는 앱·빌드 버전이 1.4.6 입니다 (이 검사는 계속 현재 판을 봅니다)
-    check("APP_VERSION = 현재 판", sm.APP_VERSION in ("1.4.5", "1.4.6", "1.4.7", "1.4.8"), sm.APP_VERSION)
+    check("APP_VERSION = 현재 판", sm.APP_VERSION in ("1.4.5", "1.4.6", "1.4.7", "1.4.8", "1.4.9"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 = 현재 판", bi.VERSION in ("1.4.5", "1.4.6", "1.4.7", "1.4.8"), bi.VERSION)
+    check("빌드 버전 = 현재 판", bi.VERSION in ("1.4.5", "1.4.6", "1.4.7", "1.4.8", "1.4.9"), bi.VERSION)
     check("README 에 v1.4.5", "v1.4.5" in text_of("README.md"))
     check("사용법에 v1.4.5", "v1.4.5" in text_of("사용법.txt"))
     check("맥_사용법에 v1.4.5", "v1.4.5" in text_of("맥_사용법.txt"))
@@ -320,15 +320,15 @@ def test_ui_source():
     section("8) 화면 — 키워드 칸 · 패턴 찾기 단추 · 말자막 안내 · 3단 배치")
     mui = text_of("mode_ui.py")
     app = text_of("ShortsMaker.pyw")
-    for need, why in (("def find_by_patterns", "패턴 찾기 함수"),
-                      ("def save_pattern_keywords", "키워드 저장 함수"),
-                      ('self.v["pat_start"]', "시작 키워드 칸"),
+    # v1.4.9 — 화면의 '패턴으로 찾기'(칸·단추)는 사용자 요청으로 없앴습니다.
+    #   엔진(pattern_segments)은 옛 검사·호환을 위해 그대로 둡니다.
+    for gone, why in (('self.v["pat_start"]', "시작 키워드 칸"),
                       ('self.v["pat_end"]', "끝 키워드 칸"),
                       ("🔎 패턴으로 찾기", "패턴 찾기 단추"),
-                      ("💾", "키워드 저장 단추"),
-                      ("쉼표", "쉼표 안내"),
-                      ("구간 찾기용 인식은 그대로", "말자막 OFF 안내")):
-        check(f"화면에 {why}", need in mui, why)
+                      ("def save_pattern_keywords", "키워드 저장 함수"),
+                      ("_build_pattern_row", "패턴 입력 줄")):
+        check(f"화면에서 {why} 사라짐", gone not in mui, why)
+    check("말자막 OFF 인식 안내는 그대로", "구간 찾기용 인식은 그대로" in mui)
     check("말자막 끄면 영상엔 자막 없이", "끄면 영상엔 자막 없이" in mui
           or "끄면 자막 없이" in mui)
     check("3단 가로 2단 칸", "_build_land_mid_pane" in app)
@@ -390,24 +390,10 @@ def test_ui_runtime():
         check("1단에 로고 카드", any("로고" in t for t in left_titles), left_titles)
         check("2단에 구간 카드", any("구간 자르기" in t for t in mid_titles), mid_titles)
         check("2단에 구간별 제목·썸네일", any("구간별" in t for t in mid_titles), mid_titles)
-        check("키워드 칸이 있음", lp.e_pat_start.winfo_exists() and lp.e_pat_end.winfo_exists())
-        check("패턴 찾기 단추가 보임", bool(lp.b_find_pattern.winfo_ismapped()))
-        # 키워드 저장 → 설정.ini
-        ini = HERE / "설정.ini"
-        before = ini.read_text(encoding="utf-8")
-        try:
-            lp.v["pat_start"].set("테스트 시작 문구")
-            lp.v["pat_end"].set("테스트 끝 문구")
-            ok = lp.save_pattern_keywords(quiet=True)
-            check("화면에서 키워드 저장", ok, ok)
-            body = ini.read_text(encoding="utf-8")
-            check("저장한 값이 설정.ini 에", "테스트 시작 문구" in body and "테스트 끝 문구" in body)
-            lm._LAND_CACHE.clear()
-            check("다시 읽으면 그 값", lm.load_land_settings().get("시작키워드") == "테스트 시작 문구")
-        finally:
-            ini.write_text(before, encoding="utf-8")
-            lm._LAND_CACHE.clear()
-            sm.invalidate_settings_cache()
+        # v1.4.9 — '패턴으로 찾기' 화면은 없앴습니다(사용자 요청). 칸·단추·저장 함수 모두 없음.
+        check("패턴 칸이 없음", not hasattr(lp, "e_pat_start") and not hasattr(lp, "e_pat_end"))
+        check("패턴 찾기 단추가 없음", not hasattr(lp, "b_find_pattern"))
+        check("키워드 저장 함수도 없음", not hasattr(lp, "save_pattern_keywords"))
         # 토글 — 로고 세부 / 자막 모양
         lp._toggle_logo_detail(1)
         root.update()

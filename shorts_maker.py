@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.4.8"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "1.4.9"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
@@ -947,6 +947,46 @@ def reset_gpu_cache():
     _enc_test_cache.clear()
 
 
+def cuda_libs_missing():
+    """CUDA 가 보이는데도 필요한 DLL(cuBLAS·cuDNN)을 찾지 못했을 때 그 이름들 (v1.4.9)
+
+    윈도우에서 CUDA 장치는 잡히는데 cuBLAS/cuDNN 이 빠져 있으면 음성 인식이
+    CPU 로 떨어지면서 이유 없이 느려집니다. 그 이유를 화면에 적어 주려고 확인합니다.
+    """
+    if os.name != "nt":
+        return []
+    import glob
+    import site
+    dirs = []
+    try:
+        dirs += prepare_cuda_path() or []
+    except Exception:
+        pass
+    for root in (site.getsitepackages() if hasattr(site, "getsitepackages") else []):
+        for sub in ("nvidia/cublas/bin", "nvidia/cudnn/bin", "nvidia/cuda_runtime/bin",
+                    "nvidia/cuda_nvrtc/bin"):
+            d = os.path.join(root, *sub.split("/"))
+            if os.path.isdir(d) and d not in dirs:
+                dirs.append(d)
+    for d in (os.environ.get("PATH") or "").split(os.pathsep):
+        if d and d not in dirs:
+            dirs.append(d)
+    missing = []
+    for name, pats in (("cuBLAS", ("cublas64_*.dll", "cublasLt64_*.dll")),
+                       ("cuDNN", ("cudnn_ops*.dll", "cudnn64_*.dll", "cudnn_*.dll"))):
+        found = False
+        for d in dirs:
+            for pat in pats:
+                if glob.glob(os.path.join(d, pat)):
+                    found = True
+                    break
+            if found:
+                break
+        if not found:
+            missing.append(name)
+    return missing
+
+
 def cuda_available():
     """CUDA(NVIDIA)로 음성 인식을 돌릴 수 있는지 — 맥은 항상 CPU"""
     if sys.platform == "darwin":
@@ -1058,10 +1098,22 @@ def whisper_engine(S=None):
                 "beam_text": f"beam {beam}", "reason": why,
                 "hint": "맥용 최신 설치 파일에는 mlx-whisper 가 함께 들어 있습니다"}
     if cuda_available():
+        miss = cuda_libs_missing()
+        if miss:
+            return {"engine": "cpu", "label": "CPU", "model": model, "beam": beam,
+                    "beam_text": f"beam {beam}",
+                    "reason": (f"CUDA 그래픽카드는 보이지만 {', '.join(miss)} 파일을 찾지 못해 "
+                               f"CPU 로 돕니다 — [구성요소 설치]로 GPU 라이브러리를 받으세요"),
+                    "gpu": (gpu_names() or [""])[0]}
         return {"engine": "gpu", "label": "GPU (CUDA)", "model": model, "beam": beam,
-                "beam_text": f"beam {beam}", "reason": ""}
+                "beam_text": f"beam {beam}", "reason": "",
+                "gpu": (gpu_names() or [""])[0]}
+    has_gpu = bool(gpu_names())
     return {"engine": "cpu", "label": "CPU", "model": model, "beam": beam,
-            "beam_text": f"beam {beam}", "reason": "CUDA GPU 가 없습니다"}
+            "beam_text": f"beam {beam}",
+            "reason": ("NVIDIA 그래픽카드는 있지만 CUDA 로 쓸 수 없습니다" if has_gpu
+                       else "CUDA GPU 가 없습니다"),
+            "gpu": (gpu_names() or [""])[0]}
 
 
 def whisper_note(S=None):
@@ -1928,6 +1980,7 @@ def parse_commands(text, default_len):
 
 
 _dur_cache = {}
+_fps_cache = {}
 
 
 def video_duration(ffprobe, video):
@@ -1952,6 +2005,45 @@ def video_duration(ffprobe, video):
             _dur_cache.clear()
         _dur_cache[key] = dur
     return dur
+
+
+def video_fps(ffprobe, video, default=30.0):
+    """영상의 실제 프레임 수(fps) — 기사 구간 앞뒤 15프레임 여유를 초로 바꿀 때 씁니다 (v1.4.9)
+
+    '30000/1001' 같은 표기도 숫자로 풀어 줍니다. 읽지 못하면 30fps 로 봅니다.
+    """
+    if not video:
+        return float(default)
+    key = _file_key(video)
+    if key is not None and key in _fps_cache:
+        return _fps_cache[key]
+    fps = 0.0
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=r_frame_rate,avg_frame_rate",
+             "-of", "default=nw=1:nk=1", str(video)],
+            capture_output=True, text=True, check=True, creationflags=NOWIN,
+        ).stdout.split()
+        vals = []
+        for raw in out:
+            try:
+                a, _, b = str(raw).partition("/")
+                v = float(a) / float(b) if b else float(a)
+            except (TypeError, ValueError, ZeroDivisionError):
+                continue
+            if 1.0 <= v <= 240.0:
+                vals.append(v)
+        fps = vals[0] if vals else 0.0
+    except Exception:
+        fps = 0.0
+    if fps <= 0.0:
+        fps = float(default)
+    if key is not None:
+        if len(_fps_cache) > 64:
+            _fps_cache.clear()
+        _fps_cache[key] = fps
+    return fps
 
 
 # ---------------------------------------------------------------- 배경
@@ -2601,7 +2693,8 @@ def model_state(raw=None, S=None):
     return {"engine": eng["engine"], "engine_label": eng["label"], "model": name,
             "repo": repo, "installed": bool(cached), "mb": int(mb), "size_mb": size_mb,
             "size_text": size_text, "label": label, "beam_text": eng["beam_text"],
-            "reason": eng.get("reason", ""), "hint": eng.get("hint", "")}
+            "reason": eng.get("reason", ""), "hint": eng.get("hint", ""),
+            "gpu": eng.get("gpu", "")}
 
 
 def model_status_text(raw):

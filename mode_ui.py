@@ -23,7 +23,6 @@ import tkinter as tk
 import shorts_maker as sm
 import landscape_maker as lm
 import article_segments as art
-import pattern_segments as pseg
 import thumbnail_maker as tm
 import youtube_uploader as yu
 import ui_widgets as uw
@@ -212,11 +211,8 @@ class LandscapePanel(tk.Frame):
         self.v["desc"] = sv("desc", st.get("desc", S["유튜브설명"]))
         self.v["tags"] = sv("tags", st.get("tags", S["유튜브태그"]))
         self.v["size_out"] = tk.StringVar(value=st.get("size_out", S["출력크기"]))
-        # v1.4.5 — 자막 패턴 자동 구간 시작·끝 키워드 (비우면 기본 뉴스 문구 · 설정.ini 저장)
-        # 처음에는 기본 뉴스 문구가 보이게 — 지우면 찾을 때 기본값을 씁니다
-        self.v["pat_start"] = sv("pat_start", str(S.get("시작키워드")
-                                                 or pseg.DEFAULT_START_KEYWORDS))
-        self.v["pat_end"] = sv("pat_end", str(S.get("끝키워드") or pseg.DEFAULT_END_KEYWORDS))
+        # v1.4.9 — '패턴으로 찾기' 화면은 없앴습니다 (작동이 불안정해 사용자 요청으로 삭제).
+        #   저장돼 있던 예전 키워드 값은 설정.ini 읽기에서만 남겨 두고 화면에는 쓰지 않습니다.
         # v1.4.0 — 구간 1~4 기사 원고 (첫 줄 = 제목) — 창설정.json 에 남습니다
         self._articles = {}
         for i in range(1, NSEG + 1):
@@ -640,7 +636,6 @@ class LandscapePanel(tk.Frame):
                                  command=self.find_by_articles))
             tools.add(ttk.Button(tools, text="📄 기사 여러 개",
                                  command=self.load_articles_bundle))
-        self._build_pattern_row(b)      # v1.4.5 — 기사 없이 자막 패턴으로 찾기
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left").grid(row=3, column=0, sticky="ew", pady=(3, 0))
         self.l_art_note = tk.Label(b, textvariable=self.article_note, bg=CARD, fg=ACCENT,
@@ -668,37 +663,6 @@ class LandscapePanel(tk.Frame):
                 label.grid_remove()
         except Exception:
             pass
-
-    # ---- 2-1) 자막 패턴 자동 구간 — 시작/끝 키워드 (v1.4.5)
-    def _build_pattern_row(self, b):
-        """기사 원고 없이 시작·끝 문구로 구간을 찾는 키워드 칸 (쉼표 · 설정.ini 저장)
-
-        v1.4.7 — 한 줄에 '시작 [..] 끝 [..]' 를 나란히 두어 양쪽이 잘리던 것을
-        세로로 풀었습니다: 1줄째 시작(칸 전체 폭) → 2줄째 끝(칸 전체 폭) →
-        3줄째 [🔎 패턴으로 찾기] [💾 저장] 안내. 키워드가 한눈에 다 보입니다.
-        """
-        box = tk.Frame(b, bg=CARD, highlightbackground=LINE, highlightthickness=1)
-        box.grid(row=2, column=0, sticky="ew", pady=(5, 0), ipady=1)
-        box.grid_columnconfigure(1, weight=1)
-        tk.Label(box, text="시작", bg=CARD, fg=MUTED, font=F_SMALL).grid(
-            row=0, column=0, sticky="w", padx=(6, 2), pady=(3, 0))
-        self.e_pat_start = ttk.Entry(box, textvariable=self.v["pat_start"], font=F_INPUT)
-        self.e_pat_start.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=(3, 0))
-        tk.Label(box, text="끝", bg=CARD, fg=MUTED, font=F_SMALL).grid(
-            row=1, column=0, sticky="w", padx=(6, 2), pady=(2, 0))
-        self.e_pat_end = ttk.Entry(box, textvariable=self.v["pat_end"], font=F_INPUT)
-        self.e_pat_end.grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=(2, 0))
-        btns = _flow(box, gap=6)     # v1.4.6 — 안내 글자도 아래 줄로 내려감
-        btns.grid(row=2, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 3))
-        self.b_find_pattern = ttk.Button(btns, text="🔎 패턴으로 찾기",
-                                         command=self.find_by_patterns)
-        btns.add(self.b_find_pattern)
-        btns.add(ttk.Button(btns, text="💾 저장", command=self.save_pattern_keywords))
-        btns.add(tk.Label(btns, text=("쉼표 구분" if self._compact
-                                      else "쉼표로 여러 개 · ○·* = 아무 글자 · 비우면 기본 뉴스 문구"),
-                          bg=CARD, fg=MUTED, font=F_SMALL, anchor="w"))
-        for e in (self.e_pat_start, self.e_pat_end):
-            e.bind("<Return>", lambda _e: self.find_by_patterns())
 
     def _auto_width_entry(self, ent, var, base=None):
         """시간 칸 폭 — 글자가 길어지면 칸도 늘어 숫자가 잘리지 않게 (v1.4.7)
@@ -789,7 +753,9 @@ class LandscapePanel(tk.Frame):
         ent.pack(side="left", padx=(2, 0))
         self.seg_entries[(i, text)] = ent
         self._auto_width_entry(ent, v[f"s{i}_{key}"], width)
-        if key != "len" and not self._compact:
+        if key != "len":
+            # v1.4.9 — 좁은 3단에서도 [▶] 를 빼지 않습니다. 폭이 모자라면
+            #   FlowRow 가 줄을 바꿔 아래로 내려갈 뿐, 단추는 늘 있습니다.
             self._nav_button(grp, "▶",
                              lambda i=i, w=text: self.goto_seg(i, w)).pack(
                 side="left", padx=(2, 0), pady=1)
@@ -1120,15 +1086,18 @@ class LandscapePanel(tk.Frame):
             st = sm.model_state(raw, {"모델": raw, "가속": accel})
             pick = "자동" if raw.lower() in sm.AUTO_WORDS else "직접 선택"
             if self._compact:
-                # 좁은 칸 — 한 줄로 (엔진은 기록·2단 보기에서 자세히)
-                line = st["label"]
+                # 좁은 칸(v1.4.9) — 모델과 실제 장치를 짧게 두 줄로 (이유가 있으면 한 줄 더)
+                line = f"{st['model']} · {st['engine_label']}\n{st['label']}"
             else:
+                # v1.4.9 — 실제 실행 장치(CUDA/MLX/CPU)와 모델을 그대로 보여 줍니다
+                device = st["engine_label"]
+                if st.get("gpu") and "GPU" in device:
+                    device = f"{device} · {st['gpu']}"
                 line = (f"지금: {st['model']} · {pick}\n"
-                        f"{st['engine_label']} · {st['beam_text']}\n"
+                        f"{device} · {st['beam_text']}\n"
                         f"{st['label']}")
             if st.get("reason"):
-                line += ("" if self._compact else f"\n   ↳ ") + (
-                    "" if self._compact else "") + st["reason"]
+                line += (f"\n   ↳ {st['reason']}" if not self._compact else f"\n{st['reason']}")
             self.l_model_note.configure(text=line, fg=(GO if st["installed"] else HEAD))
             self.refresh_model_buttons()
             if save:
@@ -1282,14 +1251,30 @@ class LandscapePanel(tk.Frame):
     THUMB_W, THUMB_H = 150, 84
 
     def _thumb_photo(self, path):
-        """썸네일 그림 — Pillow 가 없으면 글자로 대신"""
+        """썸네일 그림 — 칸 비율에 맞춰 **찌그러지지 않게** 줄입니다 (v1.4.9)
+
+        세로 그림(9:16)은 칸 높이에 맞춰 세로로 길게, 가로 그림(16:9)은 가로로 넓게
+        보여 주고, 칸 크기도 그림에 맞춰 바꿉니다(검은 여백이 남지 않게).
+        """
         try:
             from PIL import Image, ImageTk
             im = Image.open(path).convert("RGB")
-            im.thumbnail((self.THUMB_W, self.THUMB_H))
-            return ImageTk.PhotoImage(im)
+            size = tm.fit_size(im.width, im.height, self.THUMB_W, self.THUMB_H)
+            self._thumb_fit = size
+            return ImageTk.PhotoImage(im.resize(size, Image.LANCZOS))
         except Exception:
             return None
+
+    def _thumb_box_size(self, lb, size):
+        """썸네일 칸 크기를 그림 비율에 맞춤 — 남는 검은 여백 없이 (v1.4.9)"""
+        try:
+            box = lb.master
+            if not size:
+                return
+            w, h = int(size[0]) + 2, int(size[1]) + 2
+            box.configure(width=w, height=h)
+        except Exception:
+            pass
 
     def auto_seg_thumb(self, i):
         """구간 i 의 첫 화면으로 썸네일을 지금 만들어 바로 보여 줍니다"""
@@ -1311,8 +1296,18 @@ class LandscapePanel(tk.Frame):
                 out_dir.mkdir(parents=True, exist_ok=True)
                 out = out_dir / f"{Path(video).stem}_구간{i}_썸네일.jpg"
                 frame = out_dir / f".구간{i}_frame.png"
-                lm.extract_frame(self.app.ffmpeg, video, start, frame, size=(1280, 720))
-                tm.news_thumb_from_frame(frame, title, out)
+                # v1.4.9 — 프레임은 **원본 비율 그대로** 뽑고(찌그러짐 없이),
+                #   썸네일(16:9)에는 잘라 내지 않고 전체를 넣습니다.
+                size = None
+                try:
+                    vsize = sm.probe_size(getattr(self.app, "ffprobe", None), str(video))
+                except Exception:
+                    vsize = None
+                if vsize and vsize[0] > 0 and vsize[1] > 0:
+                    k = min(1280 / vsize[0], 720 / vsize[1])
+                    size = (max(2, int(round(vsize[0] * k))), max(2, int(round(vsize[1] * k))))
+                lm.extract_frame(self.app.ffmpeg, video, start, frame, size=size)
+                tm.news_thumb_from_frame(frame, title, out, fit="contain")
                 try:
                     frame.unlink()
                 except OSError:
@@ -1401,10 +1396,12 @@ class LandscapePanel(tk.Frame):
             p = (var.get() if var is not None else "").strip()
             ok = bool(p) and Path(p).is_file()
             if ok:
+                self._thumb_fit = None
                 ph = self._thumb_photo(p)
                 if ph is not None:
                     photos[i] = ph
                     lb.configure(image=ph, text="", fg=ACCENT)
+                    self._thumb_box_size(lb, self._thumb_fit)
                 else:
                     lb.configure(image="", text=f"썸네일\n{Path(p).name}", fg=ACCENT)
             else:
@@ -1416,9 +1413,8 @@ class LandscapePanel(tk.Frame):
 
     def _watch(self):
         for key, var in self.v.items():
-            if key in ("url", "desc", "tags", "privacy", "out", "model",
-                       "pat_start", "pat_end"):
-                continue                # 미리보기와 무관한 칸 (v1.2.2 · v1.3.0 · v1.4.5)
+            if key in ("url", "desc", "tags", "privacy", "out", "model"):
+                continue                # 미리보기와 무관한 칸 (v1.2.2 · v1.3.0)
             if key.startswith("yt") or key.startswith("art"):   # 올리기·기사 값 — 미리보기와 무관
                 continue
             var.trace_add("write", lambda *_a: self.app.schedule_preview())
@@ -1754,7 +1750,7 @@ class LandscapePanel(tk.Frame):
             if n:
                 self.article_note.set(f"기사 {n}개 — [🔍 기사로 찾기]로 시작·끝을 채웁니다.")
             else:
-                self.article_note.set("기사 없이 [🔎 패턴으로 찾기] · [📝] 로도 찾습니다.")
+                self.article_note.set("구간 줄의 [📝] 로 기사를 넣으면 시작·끝을 찾습니다.")
             return
         if n:
             self.article_note.set(f"기사 {n}개 넣음 — 위 [🔍 기사로 찾기]를 누르면 "
@@ -2291,75 +2287,6 @@ class LandscapePanel(tk.Frame):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def find_by_patterns(self, auto_start=False):
-        """[🔎 패턴으로 찾기] — 기사 원고 없이 자막 시작·끝 문구로 구간 찾기 (v1.4.5)
-
-        말자막 ON/OFF 와 상관없이 음성을 읽어 구간만 찾습니다. 말자막을 끈 채로
-        제작하면 영상에는 자막을 넣지 않습니다.
-        """
-        video = self.video_path()
-        if video is None:
-            messagebox.showwarning("가로 영상", "먼저 원본 영상을 고르세요.")
-            return
-        if not self.app.ffmpeg:
-            messagebox.showwarning("가로 영상", "ffmpeg 가 없어 구간을 찾지 못합니다.")
-            return
-        if getattr(self.app, "busy", False):
-            messagebox.showinfo("가로 영상", "지금 다른 작업이 돌고 있습니다 — 끝난 뒤에 눌러 주세요.")
-            return
-        if not sm.whisper_available():
-            messagebox.showwarning("자막 패턴으로 찾기",
-                                   "음성 인식(faster-whisper)이 없습니다.\n"
-                                   "'실행.bat' 또는 [구성요소 설치]로 먼저 받아 주세요.")
-            return
-        self.save_pattern_keywords(quiet=True)
-        S = self.settings()
-        limit = max(1, min(5, int(getattr(self, "nseg", 4) or 4)))
-        self._auto_start = bool(auto_start)
-        self._found_source = "자막 패턴"
-        self._found = []
-        self._found_i = 0
-        self.found_text.set("")
-        self._refresh_found_button()
-        self.seg_hint.set("영상 음성을 받아써 시작·끝 문구를 찾는 중… (영상 길이에 따라 몇 분 걸립니다)")
-        self.status.set("자막 패턴으로 구간을 찾는 중…")
-        self.set_auto_stage("기사 매칭 중", f"{video.name} · 자막 패턴")
-        self.app.stop_flag.clear()
-        self.app.set_busy(True, "자막 패턴으로 구간 찾는 중…")
-        self.app.log(f"━━ 자막 패턴으로 구간 찾기: {video.name}")
-
-        def work():
-            try:
-                segs = lm.find_by_patterns(
-                    self.app.ffmpeg, video, S, limit=limit,
-                    progress=lambda m: self.app.q.put(f"  {m}"),
-                    should_stop=self.app.stop_flag.is_set)
-                self.app.q.put(("call", lambda: self.apply_articles(segs)))
-            except Exception as e:
-                self.app.q.put(f"✖ 자막 패턴 구간 찾기 실패: {e}")
-                self.app.q.put(("call", lambda err=e: self._detect_failed(err)))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def save_pattern_keywords(self, quiet=False):
-        """시작·끝 키워드를 설정.ini [가로영상] 에 저장 (v1.4.5)"""
-        S = lm.load_land_settings()
-        S["시작키워드"] = self.v["pat_start"].get().strip()
-        S["끝키워드"] = self.v["pat_end"].get().strip()
-        try:
-            lm.save_land_settings(S)
-        except Exception as e:
-            if not quiet:
-                try:
-                    messagebox.showwarning("키워드 저장", f"설정.ini 에 저장하지 못했습니다:\n{e}")
-                except Exception:
-                    pass
-            return False
-        if not quiet:
-            self.app.log("  · 자막 패턴 키워드를 설정.ini 에 저장했습니다.")
-            self.found_text.set("자막 패턴 키워드를 저장했습니다 — 다음에 켜도 그대로 씁니다.")
-        return True
-
     def _detect_failed(self, e):
         """받아쓰기·분석이 아예 안 됐을 때 — 이유를 화면·기록에 남기고 직접 입력을 안내 (v1.4.4)"""
         self.app.set_busy(False)
@@ -2542,8 +2469,6 @@ class LandscapePanel(tk.Frame):
             "자막여백": num(self.v["gap"].get(), 0, 300, 56),
             "최대글자": int(num(self.v["maxchars"].get(), 8, 60, 24)),
             "모델": self.v["model"].get().strip() or "자동",
-            "시작키워드": self.v["pat_start"].get().strip(),
-            "끝키워드": self.v["pat_end"].get().strip(),
             "유튜브공개": next((k for k, v in PRIVACY_LABELS.items() if v == self.v["privacy"].get()),
                              "private"),
             "유튜브설명": self.v["desc"].get().strip(),
@@ -3941,19 +3866,28 @@ class ArticleDialog:
         win.title(f"구간 {i} · 기사 넣기")
         win.configure(bg=CARD)
         win.transient(parent)
+        # v1.4.9 — 창이 화면보다 커지거나 아래가 잘려 [저장]·[취소] 가 숨던 문제.
+        #   grid 로 놓아 **단추 줄(마지막 줄)은 늘 창 안에** 있고, 글이 길면 글 칸만
+        #   줄어듭니다. 창 높이도 작업 영역 안으로 맞춰 열자마자 다 보입니다.
         body = tk.Frame(win, bg=CARD)
-        body.pack(fill="both", expand=True, padx=16, pady=14)
+        body.grid(row=0, column=0, sticky="nsew", padx=16, pady=14)
+        win.grid_rowconfigure(0, weight=1)
+        win.grid_columnconfigure(0, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+        body.grid_rowconfigure(3, weight=1)
 
         tk.Label(body, text=f"구간 {i} 기사", bg=CARD, fg=HEAD,
-                 font=(FONT_NAME, 15, "bold"), anchor="w").pack(fill="x")
+                 font=(FONT_NAME, 15, "bold"), anchor="w").grid(
+            row=0, column=0, sticky="ew")
         tk.Label(body, text=("① 기사를 복사해 아래 칸에 붙여넣기(Ctrl+V)하고 [저장]을 누르세요.\n"
                              "    첫 줄은 유튜브 제목으로도 쓰입니다.  (권장)\n"
-                             "② 기사가 .txt 파일에 있으면 [.txt 파일]로 불러올 수 있습니다."),
-                 bg=CARD, fg=MUTED, font=F_SMALL, justify="left", anchor="w").pack(
-            fill="x", pady=(6, 8))
+                             "② 기사가 .txt 파일에 있으면 [.txt 파일]로 불러올 수 있습니다.\n"
+                             "③ 기사 전문 또는 '첫 멘트 + 끝 멘트' 2줄만 넣어도 시작·끝 구간을 찾습니다."),
+                 bg=CARD, fg=MUTED, font=F_SMALL, justify="left", anchor="w").grid(
+            row=1, column=0, sticky="ew", pady=(6, 8))
 
         tools = tk.Frame(body, bg=CARD)
-        tools.pack(fill="x", pady=(0, 6))
+        tools.grid(row=2, column=0, sticky="ew", pady=(0, 6))
         ttk.Button(tools, text="📋 붙여넣기", command=self.paste).pack(side="left")
         ttk.Button(tools, text="📄 .txt 파일", command=self.load_file).pack(side="left",
                                                                            padx=(6, 0))
@@ -3962,35 +3896,82 @@ class ArticleDialog:
                  font=F_SMALL).pack(side="left", padx=(10, 0))
 
         box = tk.Frame(body, bg=CARD)
-        box.pack(fill="both", expand=True)
-        self.txt = tk.Text(box, width=62, height=13, font=F_BODY, wrap="word",
+        box.grid(row=3, column=0, sticky="nsew")
+        box.grid_rowconfigure(0, weight=1)
+        box.grid_columnconfigure(0, weight=1)
+        self.txt = tk.Text(box, width=62, height=10, font=F_BODY, wrap="word",
                            undo=True, relief="solid", bd=1, bg="#ffffff", fg=TEXT,
                            insertbackground=TEXT, padx=8, pady=6)
         bar = ttk.Scrollbar(box, orient="vertical", command=self.txt.yview)
         self.txt.configure(yscrollcommand=bar.set)
-        self.txt.pack(side="left", fill="both", expand=True)
-        bar.pack(side="left", fill="y")
+        self.txt.grid(row=0, column=0, sticky="nsew")
+        bar.grid(row=0, column=1, sticky="ns")
         self.txt.insert("1.0", (panel._articles.get(i) or ""))
         self.txt.bind("<<Modified>>", self._on_change)
         self.txt.bind("<Control-Return>", lambda _e: (self.save(), "break")[1])
 
         foot = tk.Frame(body, bg=CARD)
-        foot.pack(fill="x", pady=(10, 0))
+        foot.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         ttk.Button(foot, text="저장", command=self.save).pack(side="right")
         ttk.Button(foot, text="취소", command=win.destroy).pack(side="right", padx=(0, 6))
         ttk.Button(foot, text="지우기", command=self.clear).pack(side="left")
+        self.foot = foot
         win.bind("<Escape>", lambda _e: win.destroy())
         self._on_change()
-        try:
-            from ui_widgets import size_dialog
-            size_dialog(win, parent, 640, 520)
-        except Exception:
-            pass
+        self._fit_on_screen(parent)
         try:
             win.grab_set()
         except Exception:
             pass
         self.txt.focus_set()
+
+    def _fit_on_screen(self, parent=None):
+        """창을 화면 작업 영역 안에 맞춰 연다 — 아래 단추가 잘리지 않게 (v1.4.9)
+
+        글이 길어도 창은 화면의 86% 높이를 넘지 않고, 넘는 만큼은 글 칸(스크롤)이
+        줄어듭니다. [저장]·[취소] 줄은 늘 보입니다.
+        """
+        from ui_widgets import ui_scale, screen_workarea
+        win = self.win
+        try:
+            win.update_idletasks()
+        except Exception:
+            pass
+        u = ui_scale(win)
+        wa_w, wa_h = screen_workarea(win)
+        w = int(min(max(520 * u, win.winfo_reqwidth()), wa_w * 0.94))
+        h = int(min(max(360 * u, win.winfo_reqheight()), wa_h * 0.86))
+        x = y = None
+        try:
+            if parent is not None:
+                pw, ph = int(parent.winfo_width()), int(parent.winfo_height())
+                px, py = int(parent.winfo_rootx()), int(parent.winfo_rooty())
+                if pw > 1 and ph > 1:
+                    x = px + max(0, (pw - w) // 2)
+                    y = py + max(0, (ph - h) // 2)
+        except Exception:
+            x = y = None
+        if x is None or y is None:
+            x = max(0, (wa_w - w) // 2)
+            y = max(0, (wa_h - h) // 3)
+        x = max(0, min(int(x), wa_w - w))
+        y = max(0, min(int(y), wa_h - h))
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        try:
+            win.minsize(min(w, int(420 * u)), min(h, int(280 * u)))
+        except Exception:
+            pass
+        return w, h
+
+    def footer_visible(self):
+        """[저장]·[취소] 줄이 창 안에 들어와 있는지 — 검사(tests_v149)가 씁니다"""
+        try:
+            self.win.update_idletasks()
+            wh = int(self.win.winfo_height())
+            bottom = int(self.foot.winfo_y()) + int(self.foot.winfo_height())
+            return 0 <= int(self.foot.winfo_y()) and bottom <= wh + 1
+        except Exception:
+            return False
 
     def _text(self):
         return self.txt.get("1.0", "end").strip()

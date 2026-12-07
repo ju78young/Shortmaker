@@ -528,6 +528,56 @@ def _measure(draw, text, path, max_w, size, max_lines=2):
     return font, lines, size, int(size * 1.12) * len(lines)
 
 
+def fit_size(w, h, max_w, max_h):
+    """그림 크기 (w,h) → (max_w,max_h) 안에 비율 그대로 들어가는 크기 (v1.4.9)
+
+    미리보기 칸에 썸네일을 넣을 때, 세로 그림을 가로 칸에 밀어 넣어 찌그러뜨리지
+    않도록 크기를 계산합니다. 아주 작은 값도 1px 아래로 내려가지 않습니다.
+    """
+    try:
+        w, h = float(w), float(h)
+        max_w, max_h = float(max_w), float(max_h)
+    except (TypeError, ValueError):
+        return (max(1, int(max_w)), max(1, int(max_h)))
+    if w <= 0 or h <= 0 or max_w <= 0 or max_h <= 0:
+        return (max(1, int(max_w)), max(1, int(max_h)))
+    k = min(max_w / w, max_h / h)
+    return (max(1, int(round(w * k))), max(1, int(round(h * k))))
+
+
+def _contain_with_blur(im, W, H, blur=28):
+    """그림 전체를 비율 그대로 W×H 안에 넣고, 남는 자리는 **같은 그림을 흐리게** 채움 (v1.4.9)
+
+    세로 영상(9:16)을 16:9 썸네일로 만들 때 예전에는 가운데만 잘라 내(cover)
+    화면이 잘렸습니다. 이제는 잘라 내지 않고, 남는 자리를 흐린 배경으로 채웁니다.
+    """
+    from PIL import Image, ImageFilter
+    W, H = max(1, int(W)), max(1, int(H))
+    src = im.convert("RGB")
+    base = cover_resize_safe(src, W, H)
+    try:
+        base = base.filter(ImageFilter.GaussianBlur(max(2, int(blur))))
+        base = Image.eval(base, lambda v: int(v * 0.82))
+    except Exception:
+        pass
+    k = min(W / max(1, src.width), H / max(1, src.height))
+    tw, th = max(1, int(round(src.width * k))), max(1, int(round(src.height * k)))
+    fg = src.resize((tw, th), Image.LANCZOS)
+    base.paste(fg, ((W - tw) // 2, (H - th) // 2))
+    return base
+
+
+def cover_resize_safe(im, W, H):
+    try:
+        return sm.cover_resize(im, W, H)
+    except Exception:
+        from PIL import Image
+        try:
+            return im.convert("RGB").resize((max(1, W), max(1, H)), Image.LANCZOS)
+        except Exception:
+            return Image.new("RGB", (max(1, W), max(1, H)), (22, 26, 34))
+
+
 def _cover(im, W, H):
     """비율을 지키며 WxH 를 꽉 채워 자름 (깨진 그림·너무 작은 그림도 안전하게)"""
     from PIL import Image
@@ -1246,7 +1296,8 @@ NEWS_MAX_BYTES = 2 * 1024 * 1024     # 유튜브 썸네일 제한 (2MB)
 
 
 def news_thumb_from_frame(frame, title, out=None, size=SIZE, logo=None, font_path=None,
-                          line1=(255, 255, 255), line2=NEWS_MINT, max_bytes=NEWS_MAX_BYTES):
+                          line1=(255, 255, 255), line2=NEWS_MINT, max_bytes=NEWS_MAX_BYTES,
+                          fit="contain"):
     """구간 첫 화면 → '뉴스 2줄 민트형' 썸네일 (v1.4.0)
 
     · 사진(프레임)을 1280x720 에 꽉 채우고, 아래쪽에 어두운 그라데이션
@@ -1267,7 +1318,13 @@ def news_thumb_from_frame(frame, title, out=None, size=SIZE, logo=None, font_pat
     else:
         photo = None
     W, H = max(16, int(size[0])), max(16, int(size[1]))
-    canvas = _cover(photo, W, H) if photo is not None else _gradient((W, H), (18, 32, 60), (4, 6, 14))
+    if photo is None:
+        canvas = _gradient((W, H), (18, 32, 60), (4, 6, 14))
+    elif str(fit).lower() == "cover":
+        canvas = _cover(photo, W, H)
+    else:
+        # v1.4.9 — 비율이 다르면 잘라 내지 않고 흐린 배경 위에 전체를 넣습니다
+        canvas = _contain_with_blur(photo, W, H)
 
     # 아래쪽만 어두워지는 그라데이션 (위는 그대로)
     mask = Image.new("L", (1, H))
