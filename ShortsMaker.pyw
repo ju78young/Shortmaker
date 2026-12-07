@@ -1338,10 +1338,12 @@ class App:
                     continue
                 mins = self.px(LOG_MIN_H) + SASH_W
                 if "preview" in panes and "log" in panes and "stack" not in panes:
-                    # 2단 오른쪽 — 미리보기 ↕ 진행 기록 (예전처럼 기억한 비율)
+                    # 2단 오른쪽 — 미리보기 ↕ 진행 기록 (기억한 비율, 단 카드가 다 들어갈 만큼은)
                     want = int(total * float(getattr(self, "_log_ratio", 0.58)))
-                    want = max(self.px(210) + SASH_W,
-                               min(want, total - self.px(LOG_MIN_H) - SASH_W))
+                    need = (self._preview_fixed_h() +
+                            (self.px(220) if self.mode == "shorts" else self.px(120)) + 44)
+                    cap = total - self.px(LOG_MIN_H) - SASH_W
+                    want = max(self.px(210) + SASH_W, min(max(want, min(need, cap)), cap))
                     vp.sash_place(0, 0, want)
                 elif "preview" in panes and "stack" in panes:
                     want = self._preview_wanted_h(info.get("frame"))
@@ -1810,6 +1812,45 @@ class App:
         h = max(PV_MIN_H, min(h, 2000))
         h = max(PV_MIN_H, min(avail_h, int(round(h * scale))))
         return max(1, int(round(h * 9 / 16))), h
+
+    def _fit_preview_in_card(self):
+        """미리보기 카드가 칸 밖으로 넘치지 않게 그림 크기를 마지막으로 맞춤 (v1.4.6)
+
+        위·아래 줄(머리·탐색줄·요약·단추)의 실제 높이를 재서, 남는 만큼만 그림을 그립니다.
+        """
+        hold = getattr(self, "pv_hold", None)
+        pane = getattr(self, "pv_pane", None)
+        if hold is None or pane is None:
+            return
+        try:
+            avail_h = int(pane.winfo_height()) - self._preview_fixed_h() - 40
+            avail_w = int(pane.winfo_width()) - 54
+        except Exception:
+            return
+        if avail_h <= 0 or avail_w <= 0:
+            return
+        w, h = self.pv_w, self.pv_h
+        if self.mode in ("land", "thumb"):
+            if h > avail_h:
+                h = avail_h
+                w = int(round(h * 16 / 9))
+            if w > avail_w:
+                w = avail_w
+                h = int(round(w * 9 / 16))
+            w = max(160, w)
+        else:
+            if h > avail_h:
+                h = max(PV_MIN_H, avail_h)
+                w = int(round(h * 9 / 16))
+            if w > avail_w:
+                w = avail_w
+                h = int(round(w * 16 / 9))
+        if abs(w - self.pv_w) > 2 or abs(h - self.pv_h) > 2:
+            self.pv_w, self.pv_h = w, h
+            try:
+                hold.configure(width=w + 2, height=h + 2)
+            except Exception:
+                pass
 
     def _layout_preview(self, force=False, redraw=True):
         """칸 크기가 바뀌면 미리보기 자리를 새 크기로 (그림은 조금 뒤에 한 번만)"""
@@ -3981,8 +4022,9 @@ class App:
             if big:
                 size = (1280, 720) if mode == "thumb" else (1920, 1080)
             else:
-                size = self._fit_preview_size()
-                self.pv_w, self.pv_h = size
+                self._layout_preview(force=True, redraw=False)
+                self._fit_preview_in_card()
+                size = (self.pv_w, self.pv_h)
             out = sm.BASE / ("미리보기_크게.png" if big else "미리보기.png")
             try:
                 snap = panel.snapshot()          # Tk 변수는 화면 스레드에서만 읽는다
@@ -4013,6 +4055,8 @@ class App:
             return
         images = self.current_images(quiet=True)
         start = self.preview_start(S)
+        if not big:
+            self._fit_preview_in_card()
         size = (540, 960) if big else (self.pv_w, self.pv_h)
         out = sm.BASE / ("미리보기_크게.png" if big else "미리보기.png")
         self.pv_running = True
@@ -4035,6 +4079,15 @@ class App:
             return                      # 탭을 바꾼 뒤 늦게 도착한 예전 미리보기 — 버림
         try:
             img = tk.PhotoImage(file=path)
+            # v1.4.6 — 그리는 사이 칸이 좁아졌으면 그 크기로 한 번 더 그립니다
+            if (not big and abs(int(img.width()) - int(self.pv_w)) > 3
+                    and not getattr(self, "_pv_retry", False)):
+                self._pv_retry = True
+                self.pv_label.configure(image=img)
+                self.pv_label.image = img
+                self._queue_preview_redraw(260)
+                self.root.after(1200, lambda: setattr(self, "_pv_retry", False))
+                return
         except Exception as e:
             self.log(f"미리보기를 표시하지 못했습니다: {e}")
             return
