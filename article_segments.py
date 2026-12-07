@@ -231,82 +231,6 @@ def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.4,
                                 sequential=sequential)
 
 
-def _match_articles_legacy(articles, words, total=None, min_len=8.0, pad_start=0.4,
-                           pad_end=1.2, max_len=300.0, cuts=(), silences=(), tol=4.0,
-                           sequential=True):
-    """기사 목록 → [{'no','start','end','score','제목','찾음'}]
-
-    articles : [(번호, 글)] — 번호는 구간 번호(1~8)
-    words    : Whisper 단어 [(시작, 끝, 글자)] — 영상 전체 기준
-    total    : 영상 길이(초)
-    cuts     : 화면 전환 시각 목록(초) — 찾은 시작·끝을 이 지점에 맞춥니다
-    silences : 무음 경계 시각 목록(초)
-    sequential : True 면 구간 번호 순서대로, 앞 구간이 끝난 뒤에서만 다음 구간을 찾습니다
-                 (방송에서 뒤 꼭지에 비슷한 말이 나와도 앞으로 튀지 않게)
-
-    v1.4.2 — 문장 통째 비교 대신 핵심 낱말 가중치 + 순차 제약 + 경계 스냅.
-    """
-    rows = []
-    for no, text in articles or []:
-        if not normalize(text):
-            continue
-        rows.append((int(no), str(text)))
-    rows.sort(key=lambda r: r[0])
-
-    found, floor = [], 0.0
-    for no, text in rows:
-        head = _cue_bag(text, True)
-        tail = _cue_bag(text, False)
-        h = am.best_window(head, words, after=floor, span_words=42)
-        after_tail = floor
-        if h:
-            after_tail = max(floor, h["start"] + 1.0)
-        t = am.best_window(tail, words, after=after_tail, span_words=42)
-        if not t and h:                     # 끝을 못 찾으면 시작 근처에서 한 번 더
-            t = am.best_window(tail, words, after=floor, span_words=42)
-
-        if not h and not t:
-            cands = _merge_candidates(am.top_candidates(head, words, after=floor, limit=3),
-                                      am.top_candidates(tail, words, after=floor, limit=3))
-            found.append({"no": no, "start": None, "end": None, "score": 0.0,
-                          "제목": article_title(text), "찾음": False,
-                          "이유": ("영상 음성에서 기사 낱말을 찾지 못함 — 일치율이 낮습니다"
-                                 if not cands else
-                                 "기사 낱말 일치율이 기준(0.5)보다 낮습니다 — 후보를 골라 보세요"),
-                          "후보": cands})
-            continue
-
-        if h:
-            start = max(0.0, h["start"] - pad_start)
-        else:
-            start = max(0.0, t["start"] - am.estimate_duration(text) * 0.9)
-        if sequential and start < floor:
-            start = floor
-        if t and t["end"] > start + 1.0:
-            end = t["end"] + pad_end
-        elif h and h["end"] > start + 1.0:
-            end = h["end"] + pad_end
-        else:
-            end = start + am.estimate_duration(text)
-        if end <= start:
-            end = start + am.estimate_duration(text)
-        if end - start > max_len:
-            end = start + max_len
-
-        score = max(h["score"] if h else 0.0, t["score"] if t else 0.0)
-        start, end, moved = am.snap_range(start, end, cuts, silences, tol=tol,
-                                          min_gap=min_len)
-        if sequential:
-            floor = max(floor, end - 0.5)
-        found.append({"no": no, "start": round(max(0.0, start), 2),
-                      "end": round(max(0.0, end), 2), "score": round(score, 3),
-                      "제목": article_title(text), "찾음": True,
-                      "첫문장찾음": bool(h), "끝문장찾음": bool(t),
-                      "스냅": int(moved)})
-
-    return tidy_found(found, total=total, min_len=min_len, max_len=max_len)
-
-
 # ================================================================ 문장 단위 맞춤 (v1.4.7)
 # 왜 바꿨나
 #   v1.4.2 의 '낱말 창(window)' 방식은 첫 문장의 낱말이 한 창 안에 들어오기만 하면
@@ -382,25 +306,6 @@ def phrase_hits(phrase, words, min_ratio=0.34, limit=12, size_floor=5, gap_ok=5)
         pos = last_end + 1
     out.sort(key=lambda r: (-r[2], r[0]))
     return out[:limit]
-
-
-def _next_hit(sentence, words, cursor, max_gap=150.0):
-    """cursor 뒤에서 이 문장이 말해진 가장 알맞은 자리 — 너무 멀면 다음 후보
-
-    비율이 충분(0.55)하면 가장 앞의 것을, 아니면 가까운 자리 쪽에 점수를 더 준다.
-    """
-    hits = [h for h in phrase_hits(sentence, words) if h[0] >= float(cursor) - 1.5]
-    if not hits:
-        return None
-    best = None
-    for h in hits:
-        gap = max(0.0, h[0] - float(cursor))
-        rank = h[2] - min(0.25, gap / 600.0)
-        if best is None or rank > best[0]:
-            best = (rank, h)
-        if h[2] >= 0.62 and gap <= 40.0:
-            return h                        # 바로 앞에서 충분히 맞으면 그 자리
-    return best[1] if best else None
 
 
 def plan_article(text, words, floor=0.0, min_len=8.0, max_len=300.0,
