@@ -205,6 +205,35 @@ def prof(name):
     return Profile(name) if PROFILE_ON else None
 
 
+# ------------------------------------------------------------ 탭별 화면 참조 (v1.4.8)
+# 탭마다 따로 만드는 위젯들 — 처음 만들 때 이 이름들을 그 탭의 dict 에 담아 두고,
+# 탭을 바꿀 때 그 탭의 참조로 갈아 끼웁니다. (앱 어트리뷰트 하나를 덮어쓰던 구조를 정리)
+VIEW_ATTRS = (
+    "body", "bottombar", "pw", "ub_outer", "ub_card", "ub_paint",
+    "left", "right", "mid", "lcanvas", "rcanvas", "mcanvas", "cols",
+    "_col_panes", "_cards_ui", "_wrap_left", "_wrap_mid", "_wrap_right",
+    "_wrap_by_col", "_wrap_cur", "_col3_h", "_sash_placed", "_sash_ok", "_pw_w",
+    "_mp_h", "_rp_h", "_pv_pane_h", "_pv_scale", "_nav_holder", "_nav_built",
+    "_layout_ready_at", "_shorts_model_btnrow", "_len_guard_s", "_shorts_nav",
+    "logbox", "log_pane", "cmd", "txt_desc", "tree_yt",
+    "pv_pane", "pv_hold", "pv_label", "pv_hint", "rp", "mp",
+    "pv_w", "pv_h", "preview_img",
+    "land_panel", "thumb_panel", "yt_panel",
+    "b_go", "b_stop", "pb", "b_publish", "b_publish2", "b_play",
+    "b_s_start", "b_s_end", "b_model_dl", "b_model_cancel", "b_ytdl",
+    "e_start", "e_end", "e_slen", "e_url", "e_title", "e_tags",
+    "v_s_start", "v_s_end", "v_s_len",
+    "chk_silence", "chk_loud", "chk_safezone", "chk_nle", "chk_open", "chk_upload",
+    "cb_model", "cb_privacy", "cb_subfx", "cb_sfont", "cb_tfont",
+    "l_model_note", "l_dl", "l_s_pv", "l_ub_state", "l_ub_privacy", "l_ub_tags",
+    "l_ub_hint", "l_ub_desc", "l_yt_badge",
+    "btn_scolor", "btn_sbar", "btn_tcolor", "btn_shi", "btn_bg",
+    "sb_pad", "sb_barh", "_model_cancel_btn",
+)
+# 새로 만들 때 None 으로 지우지 않는 것 (크기·그림은 그대로 두고 다시 계산됨)
+VIEW_KEEP = ("pv_w", "pv_h", "preview_img")
+
+
 HELP = ("한 줄에 쇼츠 1개 ─ 시작-끝 제목   (시간과 제목 사이는 한 칸 띄우기)\n"
         "30:20-30:50 소치동 개올림픽 · 3분10초~3분40초 반도체 · 1:05:00-1:06:00 시:분:초\n"
         "12:00 → 12분부터 60초 · 제목에 | 를 넣으면 두 줄 · # 으로 시작하는 줄은 무시")
@@ -435,7 +464,12 @@ class App:
         self._save_job = None      # v1.4.8 — 창설정 저장 미루기(디바운스)
         self._fin_job = None       # v1.4.8 — '완성된 쇼츠' 목록 갱신 미루기
         self._layout_job = None    # v1.4.8 — <Configure> 몰아서 한 번
-        self._pv_last = None       # v1.4.8 — 마지막으로 그린 미리보기(그림·서명)
+        self._pv_last = {}         # v1.4.8 — 탭별 마지막으로 그린 미리보기(그림·서명)
+        self._tab_views = {}       # v1.4.8 — 탭별 화면(위젯 참조) 캐시
+        self._tab_hosts = {}       # v1.4.8 — 탭별 담는 틀 (root 아래)
+        self._view_host = None
+        self._log_lines = []       # v1.4.8 — 진행 기록은 탭과 상관없이 하나의 버퍼
+        self._log_seq = 0
         self.overlay = {}          # 프리셋에서 온, 화면에 칸이 없는 설정값
         sm.LOG_HOOK = lambda line: self.q.put(line)
         self.lic_cfg = lic.load_config()   # 정품 인증 설정(배지·인증 정보 창)
@@ -842,8 +876,9 @@ class App:
         self._wrap_cur = self._wrap_left
         self._topbar()
         self._modebar()
-        self._bottombar()
-        self._build_body()
+        # v1.4.8 — 탭 화면은 처음 한 번만 만들고, 담을 틀(host)만 보였다 숨겼다 합니다
+        self._build_view(self.mode)
+        self._show_host(self.mode)
         self._sync_modebar()
 
     # ------------------------------------------------------------ 탭 (v1.2.0)
@@ -916,23 +951,165 @@ class App:
             pass
 
     def set_mode(self, mode):
-        """탭을 바꾼다 — 지금 탭 값을 기억하고 화면을 새로 만든다"""
+        """탭을 바꾼다 — 지금 탭 값을 기억하고 그 탭 화면으로 바꿔 ㄲ운다"""
         mode = mode if mode in ("shorts", "land", "thumb", "yt") else "shorts"
         if mode == self.mode and getattr(self, "body", None) is not None:
             return
         p = prof(f"set_mode({mode})")          # v1.4.8 — 단계별 시간(SHORTMAKER_PROFILE=1)
         self._capture_mode()
+        self._stash_view(self.mode)
         if p:
             p.mark("stash")
         self.mode = mode
-        self._rebuild_mode_ui()
+        self._show_view(mode)
         if p:
-            p.mark("rebuild")
+            p.mark("show_view")
         # v1.4.8 — 창설정 쓰기는 조금 뒤에 한 번만 (탭을 연달아 바꿔도 그대로)
         self._schedule_save_state()
         if p:
             p.mark("save_state(미룸)")
             p.done()
+
+    # ------------------------------------------------ v1.4.8 탭 화면 캐시
+    def _view_alive(self, view):
+        """그 탭 화면이 아직 살아 있는가 (배치가 바뀌어 버렸으면 다시 만들어야 함)"""
+        try:
+            host = view.get("host")
+            return bool(host is not None and host.winfo_exists()
+                        and view.get("body") is not None and view["body"].winfo_exists())
+        except Exception:
+            return False
+
+    def _capture_view(self, mode):
+        """지금 만들어진 화면의 위젯 참조를 그 탭의 dict 에 담는다"""
+        view = {"mode": mode, "host": self._view_host}
+        for name in VIEW_ATTRS:
+            view[name] = getattr(self, name, None)
+        # 새로 만든 기록 칸은 비어 있으므로 '아직 안 맞춤'으로 두고, 보여 줄 때 버퍼에서 채움
+        view["log_seq"] = None
+        return view
+
+    def _stash_view(self, mode):
+        """탭을 떠나기 전 — 지금 참조(그림 크기 등)를 그 탭 dict 에 되쓸니다"""
+        view = self._tab_views.get(mode)
+        if not view:
+            return
+        for name in VIEW_ATTRS:
+            view[name] = getattr(self, name, None)
+
+    def _load_view(self, view):
+        """그 탭의 위젯 참조를 지금 화면 것으로 갈아 끼운다"""
+        for name in VIEW_ATTRS:
+            setattr(self, name, view.get(name))
+
+    def _build_view(self, mode):
+        """그 탭 화면을 (처음 한 번) 만든다 — 틀(host) 안에 버튼줄 + 본문"""
+        host = self._tab_hosts.get(mode)
+        if host is None or not host.winfo_exists():
+            host = tk.Frame(self.root, bg=BG)
+            self._tab_hosts[mode] = host
+        else:
+            for ch in list(host.winfo_children()):
+                try:
+                    ch.destroy()
+                except Exception:
+                    pass
+        self._view_host = host
+        for name in VIEW_ATTRS:               # 새 화면 — 이전 참조를 지우고 만든다
+            if name in VIEW_KEEP:
+                continue
+            setattr(self, name, None)
+        self._wrap_left, self._wrap_mid, self._wrap_right = [], [], []
+        self._wrap_cur = self._wrap_left
+        self._wrap_by_col = {}
+        self._cards_ui = {}
+        self._col_panes = {}
+        self.cols = {}
+        self.ub_paint = []
+        self._sash_placed = False
+        self._sash_ok = False
+        self._col3_h = 0
+        self._mp_h = 0
+        self._rp_h = 0
+        self._pv_pane_h = 0
+        self._nav_built = False
+        self._bottombar()
+        self._build_body()
+        view = self._capture_view(mode)
+        self._tab_views[mode] = view
+        return view
+
+    def _show_host(self, mode):
+        """그 탭의 틀만 보이게 (나머지는 감춤) — 위젯은 그대로 두고 붙였다 뗐다만 함"""
+        for m, host in list(self._tab_hosts.items()):
+            if m == mode:
+                continue
+            try:
+                if host.winfo_manager():
+                    host.pack_forget()
+            except Exception:
+                pass
+        host = self._tab_hosts.get(mode)
+        if host is None:
+            return
+        try:
+            if not host.winfo_manager():
+                host.pack(fill="both", expand=True)
+        except Exception:
+            pass
+
+    def _show_view(self, mode, post=True):
+        """그 탭 화면으로 바꿔 ㄲ운다 — 만들어 둔 것이 있으면 붙이기만"""
+        view = self._tab_views.get(mode)
+        if view is None or not self._view_alive(view):
+            view = self._build_view(mode)     # 처음 여는 탭 — 한 번만 만든다
+        else:
+            self._load_view(view)             # 두 번째부터는 참조만 갈아 끼운다
+        self._show_host(mode)
+        self._sync_log_to_view(view)
+        # v1.4.8 — 유튜브 탭은 저장해 둔 연결 상태를 배지·안내에 다시 보여 준다
+        if mode == "yt":
+            try:
+                st = getattr(self, "yt_state", None)
+                if st:
+                    self.apply_yt_state(st)
+                if self.yt_panel is not None:
+                    self.yt_panel.refresh_note()
+            except Exception:
+                pass
+        if not post:
+            return view
+        self._sync_modebar()
+        self._layout_preview(force=True, redraw=False)
+        # v1.4.8 — 새로 만들었을 때와 같은 자리로 경계선을 다시 잡아 준다
+        self.root.after(120, lambda: self._place_sash(redraw=False))
+        self.root.after(260, lambda: self._place_log_sash(redraw=False))
+        self.root.after(280, lambda: self._place_mid_sash(redraw=False))
+        self.root.after(260, lambda: self._place_col_sashes(redraw=False))
+        # v1.4.8 — 설정이 그대로면 그렸던 그림을 바로 다시 붙이고, 달라졌을 때만 다시 그린다
+        self._pv_show_cached()
+        self.schedule_preview(force=True)
+        # v1.4.8 — '완성된 쇼츠' 목록은 그 목록이 실제로 보이는 유튜브 탭에서만, 조금 뒤에
+        try:
+            if mode == "yt" and getattr(self, "tree_yt", None) is not None:
+                self._queue_refresh_finished()
+        except Exception:
+            pass
+        return view
+
+    def _drop_view(self, mode):
+        """그 탭 화면을 버린다 (배치가 바뀌었을 때·검사용)"""
+        view = self._tab_views.pop(mode, None)
+        host = self._tab_hosts.pop(mode, None)
+        for w in (host, (view or {}).get("host")):
+            if w is None:
+                continue
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        if self._view_host is not None and self._view_host is host:
+            self._view_host = None
 
     def _capture_mode(self):
         try:
@@ -1020,88 +1197,39 @@ class App:
         self._layout_preview(force=force, redraw=redraw)
 
     def _rebuild_mode_ui(self):
-        """탭에 맞춰 아래쪽 버튼줄·본문을 새로 만든다 (진행 기록은 살린다)"""
+        """지금 탭 화면을 버리고 다시 만든다 (배치가 바뀌었을 때·검사에서 부를 때)
+
+        v1.4.8 — 탭을 오갈 때는 이 함수를 쓰지 않습니다. _show_view 가 만들어 둔 화면을
+        붙였다 뗐다만 합니다. 여기서는 그 탭 화면을 새로 만듭니다.
+        """
         p = prof(f"rebuild({self.mode})")      # v1.4.8 — 단계별 시간(SHORTMAKER_PROFILE=1)
-        log_text = ""
+        old = self._tab_views.get(self.mode) or {}
+        text = ""
         try:
-            log_text = self.logbox.get("1.0", "end-1c")
+            cmdw = old.get("cmd") or getattr(self, "cmd", None)
+            text = cmdw.get("1.0", "end-1c") if cmdw is not None else ""
+        except Exception:
+            text = ""
+        try:
+            self._capture_mode()
         except Exception:
             pass
-        texts = self._stash_texts()
-        if p:
-            p.mark("stash")
-        for attr in ("body", "ub_outer", "bottombar"):
-            w = getattr(self, attr, None)
-            if w is not None:
-                try:
-                    w.destroy()
-                except Exception:
-                    pass
-            setattr(self, attr, None)
-        self.ub_paint = []
-        self._wrap_left, self._wrap_mid, self._wrap_right = [], [], []
-        self._wrap_cur = self._wrap_left
-        self._sash_placed = False
-        self._sash_ok = False
-        self._col3_h = 0
-        self.land_panel = None
-        self.thumb_panel = None
-        self.yt_panel = None
-        # v1.4.2 — 탭을 바꾸면 미리보기 칸도 새로 만들어집니다 (예전 것 참조를 지움)
-        self.pv_pane = None
-        self.pv_hold = None
-        self.pv_label = None
-        self.rp = None
-        self.log_pane = None
-        self._shorts_nav = None
-        self.mp = None
+        self._drop_view(self.mode)
         if p:
             p.mark("destroy")
-        self._bottombar()
-        if p:
-            p.mark("bottombar")
-        self._build_body()
+        view = self._build_view(self.mode)
         if p:
             p.mark("build_body")
-        if log_text:
+        if text:
             try:
-                self.logbox.configure(state="normal")
-                self.logbox.insert("1.0", log_text)
-                self.logbox.see("end")
-                self.logbox.configure(state="disabled")
+                view["cmd"].delete("1.0", "end")
+                view["cmd"].insert("1.0", text)
+                view["cmd"].edit_modified(False)
             except Exception:
                 pass
-        if self.mode == "shorts":
-            self._restore_texts(texts)
-            if not texts.get("cmd") and getattr(self, "_last_cmd", ""):
-                try:
-                    self.cmd.delete("1.0", "end")
-                    self.cmd.insert("1.0", self._last_cmd)
-                except Exception:
-                    pass
-            try:
-                self.cmd.bind("<<Modified>>", self._on_cmd_modified)
-                self.cmd.edit_modified(False)
-            except Exception:
-                pass
-        self._sync_modebar()
-        self._layout_preview(force=True, redraw=False)
-        self.root.after(120, lambda: self._place_sash(redraw=False))
+        self._show_view(self.mode)
         if p:
-            p.mark("layout_preview")
-        # v1.4.8 — 설정이 그대로면 그렸던 그림을 바로 다시 붙이고, 달라졌을 때만 다시 그린다
-        self._pv_show_cached()
-        self.schedule_preview(force=True)
-        if p:
-            p.mark("schedule_preview")
-        # v1.4.8 — '완성된 쇼츠' 목록은 그 목록이 실제로 보이는 유튜브 탭에서만, 조금 뒤에
-        try:
-            if self.mode == "yt" and getattr(self, "tree_yt", None) is not None:
-                self._queue_refresh_finished()
-        except Exception:
-            pass
-        if p:
-            p.mark("refresh_finished(미룸)")
+            p.mark("show_view")
             p.done()
 
     # ------------------------------------------------------------ 본문 (2단 · 3단)
@@ -1173,13 +1301,14 @@ class App:
                 pass
 
     def _build_shorts_body(self):
+        host = self._view_host if self._view_host is not None else self.root
         if getattr(self, "body", None) is not None:
             try:
                 self.body.destroy()
             except Exception:
                 pass
         # ---------------- 본문 — 경계선을 마우스로 끌어 크기를 바꾸는 분할 창
-        body = tk.Frame(self.root, bg=BG)
+        body = tk.Frame(host, bg=BG)
         self.body = body
         self.pw = tk.PanedWindow(
             body, orient=tk.HORIZONTAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
@@ -1742,12 +1871,13 @@ class App:
 
     def _build_mode_body(self):
         """가로(16:9) · 썸네일 탭 — 왼쪽 설정 패널, 오른쪽 미리보기+진행 기록 (16:9)"""
+        host = self._view_host if self._view_host is not None else self.root
         if getattr(self, "body", None) is not None:
             try:
                 self.body.destroy()
             except Exception:
                 pass
-        body = tk.Frame(self.root, bg=BG)
+        body = tk.Frame(host, bg=BG)
         self.body = body
         self.pw = tk.PanedWindow(
             body, orient=tk.HORIZONTAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
@@ -2044,9 +2174,9 @@ class App:
 
         탭을 오갈 때 설정이 그대로면 빈 칸이 잠깐 보이지 않고, 그림을 다시 그리지도 않습니다.
         """
-        last = getattr(self, "_pv_last", None)
+        last = (getattr(self, "_pv_last", None) or {}).get(self.mode)
         label = getattr(self, "pv_label", None)
-        if not last or label is None or last.get("mode") != self.mode:
+        if not last or label is None:
             return False
         sig = self._pv_settings_sig()
         if sig is None or sig != last.get("ssig"):
@@ -2499,28 +2629,16 @@ class App:
             return None
 
     def _rebuild_ui(self):
-        """화면(카드)을 통째로 다시 만든다 — 적어 둔 제작 목록·진행 기록·완성 목록은 그대로 살린다"""
+        """화면(카드)을 통째로 다시 만든다 — 적어 둔 제작 목록·진행 기록·완성 목록은 그대로 살린다
+
+        v1.4.8 — 배치(2단/3단·카드 배치)가 바뀌면 만들어 둔 탭 화면 캐시를 모두 버리고
+        지금 탭을 새로 만듭니다.
+        """
         texts = self._stash_texts()
         rows = self._stash_yt_rows()
-        for attr in ("body", "ub_outer"):
-            w = getattr(self, attr, None)
-            if w is not None:
-                try:
-                    w.destroy()
-                except Exception:
-                    pass
-            setattr(self, attr, None)
-        self.ub_paint = []
-        self._wrap_left, self._wrap_mid, self._wrap_right = [], [], []
-        self._wrap_cur = self._wrap_left
-        self._sash_placed = False
-        self._sash_ok = False
-        self._col3_h = 0
-        self.mp = None              # v1.4.4 — 예전 2단 분할 창 참조를 지움
-        self.rp = None
-        self.pv_pane = None
-        self.log_pane = None
-        self._build_body()
+        for m in list(self._tab_views):
+            self._drop_view(m)
+        self._build_view(self.mode)
         self._restore_texts(texts)
         self._restore_yt_rows(rows)
         # 다시 만든 '제작 목록' 칸에도 고칠 때 미리보기를 다시 그리는 연결을 건다
@@ -2531,9 +2649,11 @@ class App:
             pass
         self.sync_style_controls()
         self.on_upload_toggle(quiet=True)
-        self._layout_preview(force=True, redraw=False)
-        self.schedule_preview(force=True)
-        self.refresh_finished(keep_states=True)
+        self._show_view(self.mode)
+        try:
+            self.refresh_finished(keep_states=True)
+        except Exception:
+            pass
 
     def _stash_texts(self):
         out = {}
@@ -3499,7 +3619,8 @@ class App:
         return outer
 
     def _bottombar(self):
-        bar = tk.Frame(self.root, bg=BG)
+        host = self._view_host if self._view_host is not None else self.root
+        bar = tk.Frame(host, bg=BG)
         bar.pack(fill="x", side="bottom", padx=10, pady=(0, 10))
         self.bottombar = bar
         if self.mode == "land":
@@ -4230,7 +4351,7 @@ class App:
 
     def _pv_can_skip(self, sig):
         """방금 그린 그림이 그대로 걸려 있고 설정도 같으면 다시 그리지 않습니다 (v1.4.8)"""
-        last = getattr(self, "_pv_last", None)
+        last = (getattr(self, "_pv_last", None) or {}).get(self.mode)
         if not last or sig is None or last.get("sig") != sig:
             return False
         try:
@@ -4363,8 +4484,10 @@ class App:
             self.pv_label.configure(image=img, text="")
             # v1.4.8 — 다음에 같은 설정으로 돌아오면 이 그림을 그대로 씁니다
             sig = getattr(self, "_pv_req_sig", None)
-            self._pv_last = {"mode": mode if mode is not None else self.mode,
-                             "sig": sig, "ssig": (sig[0] if sig else None), "img": img}
+            if getattr(self, "_pv_last", None) is None:
+                self._pv_last = {}
+            self._pv_last[mode if mode is not None else self.mode] = {
+                "sig": sig, "ssig": (sig[0] if sig else None), "img": img}
 
     def preview_big(self):
         if self.busy:
@@ -5371,22 +5494,71 @@ class App:
     LOG_MAX_LINES = 2000        # 기록 창이 끝없이 커지지 않게 — 넘으면 오래된 줄부터 지움
     PUMP_BATCH = 40             # 한 번에 처리할 최대 개수 — 몰려도 화면이 멈추지 않게
 
-    def log(self, line):
-        self.logbox.configure(state="normal")
-        self.logbox.insert("end", line + "\n")
+    def _log_add(self, line):
+        """진행 기록 한 줄 — 탭과 상관없이 하나의 버퍼에 담아 둔다 (v1.4.8)"""
+        if getattr(self, "_log_lines", None) is None:
+            self._log_lines = []
+        self._log_lines.append(str(line))
+        extra = len(self._log_lines) - self.LOG_MAX_LINES
+        if extra > 0:
+            del self._log_lines[:extra]
+        self._log_seq = getattr(self, "_log_seq", 0) + 1
+
+    def _sync_log_to_view(self, view=None):
+        """그 탭의 진행 기록 칸에 지금 버퍼를 보여 준다 (바뀐 게 없으면 그냥 넘어감)"""
+        view = view if view is not None else (getattr(self, "_tab_views", {}) or {}).get(self.mode)
+        if not view:
+            return
+        box = view.get("logbox")
+        if box is None or view.get("log_seq") == self._log_seq:
+            return
         try:
-            extra = int(self.logbox.index("end-1c").split(".")[0]) - self.LOG_MAX_LINES
-            if extra > 0:
-                self.logbox.delete("1.0", f"{extra + 1}.0")
+            text = "\n".join(self._log_lines)
+            if text:
+                text += "\n"
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            box.insert("1.0", text)
+            box.see("end")
+            box.configure(state="disabled")
+            view["log_seq"] = self._log_seq
         except Exception:
             pass
-        self.logbox.see("end")
-        self.logbox.configure(state="disabled")
+
+    def log(self, line):
+        """진행 기록 — 버퍼에 넣고, 지금 보고 있는 탭의 기록 칸에도 넣는다"""
+        self._log_add(line)
+        box = getattr(self, "logbox", None)
+        if box is None:                     # 유튜브 탭처럼 기록 칸이 없는 화면
+            return
+        try:
+            box.configure(state="normal")
+            box.insert("end", str(line) + "\n")
+            extra = int(box.index("end-1c").split(".")[0]) - self.LOG_MAX_LINES
+            if extra > 0:
+                box.delete("1.0", f"{extra + 1}.0")
+            box.see("end")
+            box.configure(state="disabled")
+            view = (getattr(self, "_tab_views", {}) or {}).get(self.mode)
+            if view is not None and view.get("logbox") is box:
+                view["log_seq"] = self._log_seq
+        except Exception:
+            pass
 
     def clear_log(self):
-        self.logbox.configure(state="normal")
-        self.logbox.delete("1.0", "end")
-        self.logbox.configure(state="disabled")
+        self._log_lines = []
+        self._log_seq = getattr(self, "_log_seq", 0) + 1
+        box = getattr(self, "logbox", None)
+        if box is not None:
+            try:
+                box.configure(state="normal")
+                box.delete("1.0", "end")
+                box.configure(state="disabled")
+            except Exception:
+                pass
+        view = (getattr(self, "_tab_views", {}) or {}).get(self.mode)
+        if view is not None:
+            view["log_seq"] = self._log_seq
 
     def pump(self):
         # v1.3.0 — 할 일이 없을 때는 200ms 에 한 번만 깨어나게 (idle 10회/초 → 5회/초)
@@ -5489,8 +5661,11 @@ class App:
         except Exception:
             pass
         texts = self._stash_texts()
+        cmdw = getattr(self, "cmd", None)
+        if cmdw is None:                 # 다른 탭에 있을 때는 '제작 목록' 칸을 그 탭 dict 에서 찾음
+            cmdw = (self._tab_views.get("shorts") or {}).get("cmd")
         try:
-            cmds = self.cmd.get("1.0", "end").rstrip("\n")
+            cmds = cmdw.get("1.0", "end").rstrip("\n")
             self._last_cmd = cmds
         except Exception:
             cmds = getattr(self, "_last_cmd", "")
