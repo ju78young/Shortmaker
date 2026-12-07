@@ -252,6 +252,19 @@ class LandscapePanel(tk.Frame):
                    else "구간을 켜고 시작·끝을 적으세요. 끝을 비우면 영상 끝까지입니다."))
         self.found_text = tk.StringVar(value="")
         self._found = []
+        # v1.5.0 — 못 찾은 구간 후보 목록 · 일치율 하한 · 마지막 분석(음성 인식) 결과
+        try:
+            _floor = float(S.get("후보일치하한") or 34)
+        except (TypeError, ValueError):
+            _floor = 34.0
+        self.v["cand_floor"] = sv("cand_floor", f"{_floor:g}")
+        self.v["범위지정"] = bv("범위지정", bool(st.get("범위지정", False)))
+        self._found_all = []
+        self._words = None
+        self._articles_used = []
+        self._hit_ratio = None
+        self._gate_upload = False
+        self._misses = []
         # v1.3.0 — 미리보기 시점 탐색(±10초·±1초) · 지금 어느 칸을 보고 있는지
         self.pv_clock = tk.StringVar(value="00:00")
         self.pv_basis_text = tk.StringVar(value="")
@@ -636,6 +649,8 @@ class LandscapePanel(tk.Frame):
                                  command=self.find_by_articles))
             tools.add(ttk.Button(tools, text="📄 기사 여러 개",
                                  command=self.load_articles_bundle))
+        tools.add(uw.BigCheck(tools, text="범위 지정 인식", variable=self.v["범위지정"],
+                              bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left").grid(row=3, column=0, sticky="ew", pady=(3, 0))
         self.l_art_note = tk.Label(b, textvariable=self.article_note, bg=CARD, fg=ACCENT,
@@ -652,6 +667,7 @@ class LandscapePanel(tk.Frame):
                 pass
         self._hide_if_empty(self.l_art_note, self.article_note)
         self._hide_if_empty(self.l_found, self.found_text)
+        self._build_cand_panel(b)
         self._update_add_button()
 
     def _hide_if_empty(self, label, var):
@@ -663,6 +679,212 @@ class LandscapePanel(tk.Frame):
                 label.grid_remove()
         except Exception:
             pass
+
+    # ---- v1.5.0 못 찾은 구간 후보 · 일치율 하한 ----
+    def _ui_scale(self):
+        try:
+            return float(getattr(self.app, "ui", 1.0) or 1.0)
+        except Exception:
+            return 1.0
+
+    def _build_cand_panel(self, parent):
+        """못 찾은 구간의 후보 3개(시각·일치율·인식된 말) + 일치율 하한 (v1.5.0)"""
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=6, column=0, sticky="ew", pady=(4, 0))
+        head = _flow(box, gap=6)
+        head.pack(fill="x")
+        head.add(tk.Label(head, text="후보", bg=CARD, fg=TEXT, font=F_BOLD))
+        head.add(tk.Label(head, text="일치율 하한", bg=CARD, fg=MUTED, font=F_SMALL))
+        ent = ttk.Entry(head, textvariable=self.v["cand_floor"], width=4, font=F_SMALL)
+        head.add(ent)
+        head.add(tk.Label(head, text="%", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.b_rejudge = ttk.Button(head, text="다시 판정", command=self.rejudge)
+        head.add(self.b_rejudge)
+        self.cand_host = tk.Frame(box, bg=CARD)
+        self.cand_host.pack(fill="x", pady=(2, 0))
+        self.cand_note = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                                  justify="left")
+        self.cand_note.pack(fill="x")
+        try:
+            uw.bind_wrap(self.cand_note, margin=40, lo=200)
+        except Exception:
+            pass
+        self.refresh_candidates([])
+
+    def _set_cand_note(self, text):
+        lbl = getattr(self, "cand_note", None)
+        if lbl is None:
+            return
+        try:
+            lbl.configure(text=str(text or ""))
+        except Exception:
+            pass
+
+    def _miss_reason(self, f):
+        """못 찾은 이유 한 줄 — 후보가 없으면 짐작되는 이유까지 (v1.5.0)"""
+        why = str(f.get("이유") or "찾지 못함").strip()
+        if not (f.get("후보") or []):
+            n = len(getattr(self, "_words", None) or [])
+            if n and n < 25:
+                why += " · 음성이 거의 잡히지 않았습니다"
+            elif n:
+                why += " · 기사와 다른 내용일 수 있습니다"
+        return why
+
+    def refresh_candidates(self, found=None):
+        """못 찾은 구간마다 후보 3개를 목록으로 — 누르면 미리보기 이동 (v1.5.0)"""
+        host = getattr(self, "cand_host", None)
+        if host is None:
+            return
+        for w in host.winfo_children():
+            w.destroy()
+        rows = list(found if found is not None else (getattr(self, "_found_all", []) or []))
+        misses = [f for f in rows if not f.get("찾음")]
+        self._misses = misses
+        wrap = max(180, int(520 * self._ui_scale()))
+        shown = 0
+        for f in misses[:NSEG]:
+            no = f.get("no")
+            tk.Label(host, text=f"구간 {no} — {self._miss_reason(f)}", bg=CARD, fg=ACCENT,
+                     font=F_SMALL, anchor="w", justify="left",
+                     wraplength=wrap).pack(fill="x", pady=(3, 1))
+            cands = list(f.get("후보") or [])[:3]
+            if not cands:
+                tk.Label(host, text="  · 후보 없음 — 기사 첫 줄을 실제 멘트로 바꾸면 잡히기도 합니다",
+                         bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left",
+                         wraplength=wrap).pack(fill="x")
+                continue
+            for c in cands:
+                shown += 1
+                line = _flow(host, gap=4)
+                line.pack(fill="x", pady=1)
+                pct = int(round(float(c.get("score") or 0) * 100))
+                line.add(uw.make_button(
+                    line, text=f"▸ {lm.fmt_clock(c.get('start'))} · {pct}%",
+                    command=lambda no=no, t=c.get("start"): self.preview_candidate(no, t),
+                    relief="flat", bd=0, highlightthickness=1, highlightbackground=CARD_LINE,
+                    bg="#eef4fd", fg=HEAD, activebackground="#dfeafc", cursor="hand2",
+                    font=F_SMALL, padx=7, pady=3, tk_module=tk))
+                line.add(ttk.Button(line, text="시작", width=4,
+                                    command=lambda no=no, t=c.get("start"):
+                                    self.fill_candidate(no, "시작", t)))
+                line.add(ttk.Button(line, text="끝", width=4,
+                                    command=lambda no=no, t=c.get("end"):
+                                    self.fill_candidate(no, "끝", t)))
+                text = (c.get("text") or "").strip()
+                if text:
+                    line.add(tk.Label(line, text=f'"{text[:26]}"', bg=CARD, fg=MUTED,
+                                      font=F_SMALL))
+        if not misses:
+            self._set_cand_note("")
+        elif not shown:
+            self._set_cand_note("후보가 없습니다 — 음성이 잡히지 않았거나 기사와 다른 내용일 수 있습니다.")
+        else:
+            self._set_cand_note("후보를 누르면 미리보기가 그 시각으로 갑니다 · "
+                                "[시작]/[끝] 단추로 바로 채우세요.")
+
+    def preview_candidate(self, no, t):
+        """후보 시각으로 미리보기 이동 (v1.5.0)"""
+        try:
+            no, t = int(no), float(t)
+        except (TypeError, ValueError):
+            return
+        try:
+            self.pv_row.set(no)
+        except Exception:
+            pass
+        self.set_basis(no, "시작", move=False)
+        self.set_scrub(t, schedule=True)
+        self.status.set(f"구간 {no} 후보 {lm.fmt_preview_clock(t)} 지점의 화면입니다")
+
+    def fill_candidate(self, no, which, t):
+        """후보 시각을 그 구간의 시작/끝 칸에 넣기 (v1.5.0)"""
+        try:
+            no, t = int(no), float(t)
+        except (TypeError, ValueError):
+            return
+        which = "끝" if str(which).strip() == "끝" else "시작"
+        var = self.v.get(f"s{no}_{'end' if which == '끝' else 'start'}")
+        if var is None:
+            return
+        t = lm.clamp_clock(t, self.video_total())
+        self._writing_time = True
+        try:
+            self.v[f"s{no}_on"].set(True)
+            var.set(lm.fmt_clock(t))
+        finally:
+            self._writing_time = False
+        self._update_len_from_range(no)
+        self._update_seg_labels()
+        self.found_text.set(f"구간 {no} {which} = {lm.fmt_clock(t)} (후보에서 넣었습니다 — "
+                            f"미리보기로 확인하세요)")
+        self.status.set(f"구간 {no} {which} 칸을 채웠습니다.")
+        self.app.log(f"  · 구간 {no} {which} = {lm.fmt_clock(t)} — 후보에서 넣었습니다")
+        try:
+            self.pv_row.set(no)
+            self.set_basis(no, which, move=False)
+            self.set_scrub(t, schedule=True)
+        except Exception:
+            pass
+        try:
+            self.app.schedule_preview()
+        except Exception:
+            pass
+
+    def rejudge(self):
+        """일치율 하한을 바꿔 다시 판정 — 음성 인식은 다시 하지 않습니다 (v1.5.0)"""
+        try:
+            floor = float(str(self.v["cand_floor"].get()).replace("%", "").strip())
+        except (TypeError, ValueError):
+            floor = 34.0
+        floor = max(15.0, min(85.0, floor))
+        self.v["cand_floor"].set(f"{floor:g}")
+        self._hit_ratio = floor / 100.0
+        if not self.articles():
+            messagebox.showwarning("다시 판정", "구간 카드에 기사 원고를 먼저 넣어 주세요.")
+            return
+        self.app.log(f"━━ 다시 판정: 일치율 하한 {floor:g}% (음성 인식은 건너뜁니다)")
+        words = getattr(self, "_words", None)
+        if words:
+            found = lm.rematch(self._articles_used or self.articles(), words, self.settings(),
+                               hit_ratio=self._hit_ratio, total=self.video_total() or None)
+            self.apply_articles(found, dialog=False, from_rejudge=True)
+            return
+        # 아직 받아쓴 결과가 없으면 [기사로 찾기]와 같은 길로 — 같은 영상이면 캐시라 즉시 끝납니다
+        self.find_by_articles()
+
+    def _scope_ranges(self):
+        """'범위 지정 인식' — 적어 둔 시작·끝 시각 주변만 인식 (v1.5.0)"""
+        var = self.v.get("범위지정")
+        if var is None or not bool(var.get()):
+            return None
+        out = []
+        total = self.video_total() or None
+        for i in self._seg_ids():
+            s = self.v[f"s{i}_start"].get().strip()
+            e = self.v[f"s{i}_end"].get().strip()
+            if not s:
+                continue
+            try:
+                a = lm.parse_timecode(s)
+            except ValueError:
+                continue
+            try:
+                b = lm.parse_timecode(e) if e else a + 600.0
+            except ValueError:
+                b = a + 600.0
+            if total:
+                b = min(float(total), b)
+            if b - a >= 3.0:
+                out.append((a, b))
+        return out or None
+
+    def _keep_words(self, words):
+        """받아쓴 결과를 들고 있는다 — [다시 판정]이 음성 인식 없이 돌도록 (v1.5.0)"""
+        try:
+            self._words = list(words or [])
+        except Exception:
+            self._words = None
 
     def _auto_width_entry(self, ent, var, base=None):
         """시간 칸 폭 — 글자가 길어지면 칸도 늘어 숫자가 잘리지 않게 (v1.4.7)
@@ -2263,11 +2485,22 @@ class LandscapePanel(tk.Frame):
         self._auto_start = bool(auto_start)
         self._found_source = "기사"
         self._found = []
+        self._found_all = []
+        self._words = None
+        self._articles_used = list(articles)
+        self._gate_upload = bool(auto_start)      # Auto 모드에서만 업로드를 미룹니다 (v1.5.0)
+        try:
+            self._hit_ratio = max(0.15, min(0.85, float(str(self.v["cand_floor"].get()
+                                                          or 34)) / 100.0))
+        except (TypeError, ValueError):
+            self._hit_ratio = 0.34
+        scope = self._scope_ranges()
         self._found_i = 0
         self.found_text.set("")
         self._refresh_found_button()
         self.seg_hint.set("영상 음성을 받아써 기사의 첫 문장·마지막 문장과 대조하는 중… "
-                          "(영상 길이에 따라 몇 분 걸립니다)")
+                          "(영상 길이에 따라 몇 분 걸립니다"
+                          + (" · 범위 지정 인식" if scope else "") + ")")
         self.status.set("기사로 구간을 찾는 중…")
         self.set_auto_stage("기사 매칭 중", f"{video.name} · 기사 {len(articles)}개")
         self.app.stop_flag.clear()
@@ -2279,7 +2512,8 @@ class LandscapePanel(tk.Frame):
                 segs = lm.find_articles(
                     self.app.ffmpeg, video, S, articles,
                     progress=lambda m: self.app.q.put(f"  {m}"),
-                    should_stop=self.app.stop_flag.is_set)
+                    should_stop=self.app.stop_flag.is_set,
+                    ranges=scope, hit_ratio=self._hit_ratio, on_words=self._keep_words)
                 self.app.q.put(("call", lambda: self.apply_articles(segs)))
             except Exception as e:
                 self.app.q.put(f"✖ 기사 구간 찾기 실패: {e}")
@@ -2309,8 +2543,8 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
 
-    def apply_articles(self, found):
-        """찾은 기사/패턴 구간 → 구간 1~4 칸에 채우기"""
+    def apply_articles(self, found, dialog=True, from_rejudge=False):
+        """찾은 기사/패턴 구간 → 구간 1~4 칸에 채우기 (v1.5.0 — 신뢰도·후보 목록)"""
         self.app.set_busy(False)
         src = getattr(self, "_found_source", "기사")
         ok = [f for f in found if f.get("찾음")]
@@ -2336,8 +2570,11 @@ class LandscapePanel(tk.Frame):
         for i in self._seg_ids():          # 세 칸(시작·끝·길이)을 한 번 더 맞춤
             self._update_len_from_range(i)
         auto_run = bool(getattr(self, "_auto_start", False))
+        self._found_all = list(found or [])
+        self.refresh_candidates(self._found_all)
         misses = [f for f in found if not f.get("찾음")]
-        if misses and not auto_run:
+        review = [f for f in (found or []) if f.get("찾음") and not f.get("자동진행", True)]
+        if misses and not auto_run and dialog:
             self.set_auto_stage(None, f"{len(misses)}개 구간을 찾지 못했습니다")
             try:
                 CandidateDialog(self, misses)
@@ -2375,8 +2612,9 @@ class LandscapePanel(tk.Frame):
                 self.app.log(f"  · 구간 {f['no']}: {f.get('이유') or '찾지 못함'}{tail}")
         if ok:
             text = " · ".join(f"{f['no']}: {lm.fmt_clock(f['start'])}~{lm.fmt_clock(f['end'])}" for f in ok)
-            self.found_text.set(f"{src}로 찾은 구간 {len(ok)}개 — {text}. 미리보기로 확인하고 "
-                                f"[16:9 제작 시작]을 누르세요.")
+            tail = (f" · 검토 필요 {len(review)}개(자동 업로드 보류)" if review else "")
+            self.found_text.set(f"{src}로 찾은 구간 {len(ok)}개 — {text}{tail}. "
+                                f"미리보기로 확인하고 [16:9 제작 시작]을 누르세요.")
             self.status.set(f"구간 {len(ok)}개를 채웠습니다.")
             self.set_basis(int(ok[0]["no"]), "시작")
             try:
@@ -2388,6 +2626,9 @@ class LandscapePanel(tk.Frame):
             self.found_text.set(f"{src}와 맞는 구간을 찾지 못했습니다 — 키워드나 기사를 바꾸거나 "
                                 "시간을 직접 적어 주세요.")
             self.status.set("찾은 구간이 없습니다.")
+        for f in review:
+            self.app.log(f"  ⚠ 구간 {f.get('no')}: 검토 필요 — "
+                         + " · ".join(f.get("검토이유") or []))
         self.app.schedule_preview()
         if ok and getattr(self, "_auto_start", False):
             self._auto_start = False
@@ -2649,14 +2890,63 @@ class LandscapePanel(tk.Frame):
                 self.app.q.put(f"  ※ 썸네일을 만들지 못했습니다({stem}): {e}")
         return made
 
+    def _auto_flags(self):
+        """구간 번호 → (자동 진행 가능?, 검토 이유) — 마지막 기사 찾기 결과 (v1.5.0)"""
+        out = {}
+        for f in (getattr(self, "_found_all", None) or []):
+            try:
+                no = int(f.get("no"))
+            except (TypeError, ValueError):
+                continue
+            if not f.get("찾음"):
+                continue
+            out[no] = (bool(f.get("자동진행", True)), list(f.get("검토이유") or []))
+        return out
+
+    def _hold_for_review(self, item, why, S):
+        """자동 업로드에서 빼고 '검토 필요' 목록에 남기기 (v1.5.0)"""
+        video = self.video_path()
+        plan = self.upload_plan(item)
+        entry = {"영상": str(video) if video else "", "no": item.get("no"),
+                 "start": item.get("start"), "end": item.get("end"),
+                 "제목": plan.get("title") or Path(item["path"]).stem,
+                 "썸네일": plan.get("thumbnail") or "",
+                 "파일": str(item["path"]), "이유": list(why or []),
+                 "남긴시각": time.strftime("%Y-%m-%d %H:%M")}
+        try:
+            lm.add_review([entry])
+        except Exception as e:
+            self.app.q.put(f"  ※ 검토 목록에 남기지 못했습니다: {e}")
+        return entry
+
     def upload_made(self, made, S):
-        """만든 구간들을 유튜브에 차례로 — 한 구간이 실패해도 나머지 구간은 계속 올립니다"""
+        """만든 구간들을 유튜브에 차례로 — 한 구간이 실패해도 나머지 구간은 계속 올립니다
+
+        v1.5.0 — 신뢰도가 낮은 구간은 Auto 모드에서 올리지 않고 '검토 필요' 목록으로 넘깁니다.
+        """
         ups = []
+        flags = self._auto_flags()
+        gate = bool(getattr(self, "_gate_upload", False))
+        allow_low = bool(S.get("검토낮아도올리기"))
+        held = []
         for item in made or []:
             if self.app.stop_flag.is_set():
                 break
             plan = self.upload_plan(item)
             title, thumb = plan["title"], plan["thumbnail"]
+            try:
+                no = int(item.get("no"))
+            except (TypeError, ValueError):
+                no = None
+            ok_conf, why = flags.get(no, (True, []))
+            if flags and not ok_conf and not allow_low:
+                reason = " · ".join(why) or "신뢰도가 낮습니다"
+                if gate:
+                    held.append(self._hold_for_review(item, why, S))
+                    self.app.q.put(f"  ⏸ 구간 {no}: 자동 업로드 보류 — {reason} "
+                                   f"(파일은 완성 폴더에 있고, 유튜브 탭에서 확인 후 올릴 수 있습니다)")
+                    continue
+                self.app.q.put(f"  ⚠ 구간 {no}: {reason} — 제작은 그대로 하고 확인을 권합니다")
             self.app.q.put(f"  ▶ 유튜브 업로드 중… {item['path'].name} (#Shorts 태그 없이)")
             try:
                 res = yu.upload_video(str(item["path"]), title=title,
@@ -2671,6 +2961,11 @@ class LandscapePanel(tk.Frame):
                 ups.append({"ok": False, "error": str(ue), "path": str(item["path"]),
                             "title": title})
                 self.app.q.put(f"  ✖ 업로드 실패({item['path'].name}): {ue} — 다음 구간으로 넘어갑니다")
+        if held:
+            self.app.q.put(f"  · 검토 필요 {len(held)}개 — 유튜브 연결 탭에서 [확인 후 업로드] 또는 "
+                           f"[제외]로 처리하세요")
+            self.app.q.put(("call", lambda: self.app.refresh_review_list()))
+        self._gate_upload = False
         return ups
 
     def done(self, made, uploads):

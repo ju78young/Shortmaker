@@ -3873,6 +3873,19 @@ class App:
         """지금 화면의 유튜브 칸 값 (제목은 여기가 아니라 제작 목록의 제목을 씀)"""
         return sm.youtube_options(self.settings())
 
+    def refresh_review_list(self):
+        """검토 필요 목록을 유튜브 연결 탭에 다시 그리기 (v1.5.0)"""
+        panel = getattr(self, "yt_panel", None)
+        fn = getattr(panel, "refresh_review", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception as e:
+                try:
+                    self.log(f"  ※ 검토 목록을 새로 고치지 못했습니다: {e}")
+                except Exception:
+                    pass
+
     def refresh_youtube(self):
         """유튜브 연결 상태를 배지에 표시 (인터넷 읽기라 따로 돌림)"""
         def work():

@@ -29,6 +29,11 @@ _ENDING = re.compile(r"(습니다|입니다|했습니다|했습니다|됩니다|
 MAX_PROMPT_CHARS = 150          # Whisper initial_prompt 길이 (v1.4.9 — 길면 잘리거나 환각이 생김)
 FRAME_PAD = 15                  # 기사 구간 앞뒤 여유 프레임 수 (v1.4.9)
 MIN_RATIO = 0.5                # 문장이 이만큼은 맞아야 '찾았다'로 봄
+# v1.5.0 — 앵커(문장) 후보로 인정할 최소 일치율. 화면의 '일치율 하한'으로 바꿔
+#   다시 판정할 수 있습니다(음성 인식은 다시 하지 않고 저장된 결과로만).
+HIT_RATIO = 0.34
+HIT_RATIO_MIN = 0.15
+HIT_RATIO_MAX = 0.85
 
 
 def frame_pad_seconds(fps=None, frames=FRAME_PAD):
@@ -228,7 +233,7 @@ def _cue_bag(text, head=True, limit=30):
 
 def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.0,
                    pad_end=0.0, max_len=300.0, cuts=(), silences=(), tol=4.0,
-                   sequential=True, fps=None, pad_frames=FRAME_PAD):
+                   sequential=True, fps=None, pad_frames=FRAME_PAD, hit_ratio=None):
     """기사 목록 → [{'no','start','end','score','제목','찾음'}]
 
     v1.4.7 — 첫 구간을 놓치던 문제를 고쳤습니다. 예전에는 첫 문장의 낱말이 한 창에
@@ -240,7 +245,8 @@ def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.0,
     return _match_articles_v147(articles, words, total=total, min_len=min_len,
                                 pad_start=pad_start, pad_end=pad_end, max_len=max_len,
                                 cuts=cuts, silences=silences, tol=tol,
-                                sequential=sequential, fps=fps, pad_frames=pad_frames)
+                                sequential=sequential, fps=fps, pad_frames=pad_frames,
+                                hit_ratio=hit_ratio)
 
 
 # ================================================================ 문장 단위 맞춤 (v1.4.7)
@@ -266,7 +272,7 @@ def _transcript_cached(words):
     return text, owner
 
 
-def phrase_hits(phrase, words, min_ratio=0.34, limit=12, size_floor=5, gap_ok=5):
+def phrase_hits(phrase, words, min_ratio=HIT_RATIO, limit=12, size_floor=5, gap_ok=5):
     """문장 하나가 영상에서 말해진 자리들 → [(시작초, 끝초, 비율)] — 여러 곳
 
     · 글자 단위로 겹치는 덩어리(get_matching_blocks)를 모두 모아, **가까이 붙은
@@ -363,21 +369,23 @@ def anchor_candidates(text):
     return out
 
 
-def _anchor_plan(head, tail, words, floor=0.0, max_len=300.0):
+def _anchor_plan(head, tail, words, floor=0.0, max_len=300.0, hit_ratio=HIT_RATIO):
     """시작 앵커 → 끝 앵커 순서로 찾아 한 구간을 만든다 (v1.4.9)
 
     · 시작 앵커가 말해진 자리를 모두 찾고, 각 자리마다 **그 뒤에서** 끝 앵커를 찾습니다.
     · 끝 앵커를 못 찾으면 시작 앵커 자리 + 남은 글자 길이로 끝을 어림합니다.
+    v1.5.0 — 시작 앵커가 여러 곳이면 두 번째 자리(경쟁)의 일치율도 함께 돌려줍니다.
     """
     same = normalize(head) == normalize(tail)
-    h_hits = [h for h in phrase_hits(head, words) if h[0] >= float(floor) - 1.0]
+    h_hits = [h for h in phrase_hits(head, words, min_ratio=hit_ratio)
+              if h[0] >= float(floor) - 1.0]
     if not h_hits and not same:
         return None
     best = None
     for hs, he, hr in h_hits[:4]:
         end, tr, tail_found = None, 0.0, False
         if not same:
-            t_hits = [h for h in phrase_hits(tail, words)
+            t_hits = [h for h in phrase_hits(tail, words, min_ratio=hit_ratio)
                       if h[0] >= hs + 0.8 and h[1] > he - 2.0]
             if t_hits:
                 near = [h for h in t_hits if h[1] - hs <= max_len] or t_hits
@@ -392,9 +400,14 @@ def _anchor_plan(head, tail, words, floor=0.0, max_len=300.0):
         if span > max_len:
             end = hs + max_len
         score = 0.55 * hr + 0.35 * tr + (0.10 if tail_found else 0.0)
+        rival = max([float(h[2]) for h in h_hits
+                     if abs(float(h[0]) - float(hs)) > 3.0], default=None)
         cand = {"start": round(hs, 2), "end": round(end, 2),
                 "score": round(score, 3), "첫": float(hr), "끝": float(tr),
-                "끝문장": tail_found, "단일": same}
+                "끝문장": tail_found, "단일": same, "경쟁": (None if rival is None
+                                                          else round(float(rival), 3)),
+                "모든시작": [(round(float(a), 2), round(float(b), 2), round(float(c), 3))
+                         for a, b, c in h_hits[:4]]}
         if best is None or cand["score"] > best["score"] + 1e-9:
             best = cand
         elif abs(cand["score"] - best["score"]) < 0.02 and cand["start"] < best["start"]:
@@ -403,7 +416,7 @@ def _anchor_plan(head, tail, words, floor=0.0, max_len=300.0):
 
 
 def _plan_chain(text, words, floor=0.0, min_len=8.0, max_len=300.0,
-                max_sents=6, candidates=4):
+                max_sents=6, candidates=4, hit_ratio=HIT_RATIO):
     """기사 하나 → 가장 그럴듯한 (시작, 끝)과 후보 목록 (v1.4.7)
 
     문장마다 말해진 자리를 모두 찾아 두고(hits), **어느 문장이든** 닻으로 삼아
@@ -421,7 +434,8 @@ def _plan_chain(text, words, floor=0.0, min_len=8.0, max_len=300.0,
     if not sents:
         return {"찾음": False, "이유": "기사 본문이 너무 짧습니다", "후보": []}
     ests = [am.estimate_duration(s, minimum=3.0, maximum=120.0) for s in sents]
-    hits = [[h for h in phrase_hits(s, words) if h[0] >= float(floor) - 1.0]
+    hits = [[h for h in phrase_hits(s, words, min_ratio=hit_ratio)
+             if h[0] >= float(floor) - 1.0]
             for s in sents]
     if not any(hits):
         return {"찾음": False,
@@ -504,10 +518,15 @@ def _plan_chain(text, words, floor=0.0, min_len=8.0, max_len=300.0,
             cands.append({"start": round(max(0.0, h[0] - ests[0]), 2),
                           "end": round(h[1], 2), "score": round(h[2], 3),
                           "왜": f"둘째 문장 {int(round(h[2] * 100))}% 일치"})
+    rival = max([float(h[2]) for h in hits[0]
+                 if abs(float(h[0]) - float(start)) > 3.0], default=None)
     out = {"찾음": accepted, "start": round(start, 2), "end": round(end, 2),
            "score": round(best["score"], 3), '첫문장찾음': best["첫"] >= 0.45,
            '끝문장찾음': bool(best.get("끝문장")), "문장": rows, "후보": cands,
-           "문장수": len(rows), "전체문장": len(sents)}
+           "문장수": len(rows), "전체문장": len(sents),
+           "시작일치": round(float(best["첫"]), 3),
+           "끝일치": round(float(rows[-1][3]) if (rows and best.get("끝문장")) else 0.0, 3),
+           "경쟁": (None if rival is None else round(float(rival), 3))}
     if not accepted:
         out["이유"] = (f"기사 문장과 영상 음성의 일치율이 낮습니다 — "
                      f"첫 문장 {int(round(best['첫'] * 100))}% · "
@@ -517,7 +536,7 @@ def _plan_chain(text, words, floor=0.0, min_len=8.0, max_len=300.0,
 
 
 def plan_article(text, words, floor=0.0, min_len=8.0, max_len=300.0,
-                 max_sents=6, candidates=4):
+                 max_sents=6, candidates=4, hit_ratio=None):
     """기사 하나 → 가장 그럴듯한 (시작, 끝) — v1.4.9 부터 두 방식 중 잘 맞는 쪽
 
     1) **앵커 방식** — 첫 멘트(시작 앵커)와 끝 멘트(끝 앵커)를 각각 찾아
@@ -527,20 +546,23 @@ def plan_article(text, words, floor=0.0, min_len=8.0, max_len=300.0,
 
     돌려주는 값은 v1.4.7 과 같습니다 — 찾음/start/end/score/첫문장찾음/끝문장찾음/후보/이유
     """
-    anchor = _plan_anchors(text, words, floor=floor, max_len=max_len)
+    hit_ratio = HIT_RATIO if hit_ratio is None else max(HIT_RATIO_MIN, min(HIT_RATIO_MAX,
+                                                                          float(hit_ratio)))
+    anchor = _plan_anchors(text, words, floor=floor, max_len=max_len, hit_ratio=hit_ratio)
     chain = _plan_chain(text, words, floor=floor, min_len=min_len, max_len=max_len,
-                        max_sents=max_sents, candidates=candidates)
+                        max_sents=max_sents, candidates=candidates, hit_ratio=hit_ratio)
     if anchor and (not chain.get("찾음") or
                    anchor["score"] >= float(chain.get("score") or 0.0) - 0.06):
         return anchor
     return chain
 
 
-def _plan_anchors(text, words, floor=0.0, max_len=300.0):
+def _plan_anchors(text, words, floor=0.0, max_len=300.0, hit_ratio=HIT_RATIO):
     """첫 멘트·끝 멘트 앵커로 구간 잡기 (v1.4.9) — 가장 잘 맞는 후보 하나"""
     best = None
     for cand in anchor_candidates(text):
-        got = _anchor_plan(cand["head"], cand["tail"], words, floor=floor, max_len=max_len)
+        got = _anchor_plan(cand["head"], cand["tail"], words, floor=floor, max_len=max_len,
+                           hit_ratio=hit_ratio)
         if not got:
             continue
         hr, tr = float(got["첫"]), float(got["끝"])
@@ -559,10 +581,26 @@ def _plan_anchors(text, words, floor=0.0, max_len=300.0):
            "첫문장찾음": float(best["첫"]) >= 0.40,
            "끝문장찾음": bool(best["끝문장"]), "문장": [], "후보": [],
            "문장수": 0, "전체문장": 0, "앵커": best.get("설명") or "",
-           "시작앵커": best.get("head") or "", "끝앵커": best.get("tail") or ""}
-    out["후보"] = [{"start": out["start"], "end": out["end"], "score": out["score"],
-                    "왜": (f"시작 앵커 {int(round(float(best['첫']) * 100))}% · "
-                          f"끝 앵커 {int(round(float(best['끝']) * 100))}%")}]
+           "시작앵커": best.get("head") or "", "끝앵커": best.get("tail") or "",
+           "시작일치": round(float(best["첫"]), 3),
+           "끝일치": round(float(best["끝"]), 3) if best["끝문장"] else 0.0,
+           "경쟁": best.get("경쟁")}
+    # v1.5.0 — 시작 앵커가 여러 곳에서 들리면 **자리마다** 후보로 보여 줍니다.
+    #   (못 찾은 구간에서 사용자가 후보를 눌러 시작·끝을 채울 수 있게)
+    cands = []
+    for (hs, he, hr) in (best.get("모든시작") or []):
+        if any(abs(float(hs) - float(c["start"])) <= 3.0 for c in cands):
+            continue
+        cands.append({"start": round(float(hs), 2), "end": round(float(he), 2),
+                      "score": round(float(hr), 3),
+                      "왜": f"첫 멘트 {int(round(float(hr) * 100))}% 일치"})
+        if len(cands) >= 3:
+            break
+    if not cands:
+        cands = [{"start": out["start"], "end": out["end"], "score": out["score"],
+                  "왜": (f"시작 앵커 {int(round(float(best['첫']) * 100))}% · "
+                        f"끝 앵커 {int(round(float(best['끝']) * 100))}%")}]
+    out["후보"] = cands
     if not out["찾음"]:
         out["이유"] = (f"첫 멘트와 영상 음성의 일치율이 낮습니다 — "
                        f"시작 앵커 {int(round(float(best['첫']) * 100))}%")
@@ -604,7 +642,7 @@ def _prev_hit_of(hits, cursor, max_gap=150.0):
 
 def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0,
                          pad_end=0.0, max_len=300.0, cuts=(), silences=(), tol=4.0,
-                         sequential=True, fps=None, pad_frames=FRAME_PAD):
+                         sequential=True, fps=None, pad_frames=FRAME_PAD, hit_ratio=None):
     """문장 단위(차례차례) 맞춤 — v1.4.7 본체"""
     rows = []
     for no, text in articles or []:
@@ -619,7 +657,7 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
     found, floor, search_from, last_ok_end = [], 0.0, 0.0, 0.0
     for no, text in rows:
         plan = plan_article(text, words, floor=search_from, min_len=min_len,
-                            max_len=max_len)
+                            max_len=max_len, hit_ratio=hit_ratio)
         if not plan.get("찾음"):
             cands = plan.get("후보") or []
             found.append({"no": no, "start": None, "end": None, "score": 0.0,
@@ -659,6 +697,10 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
                       "앵커": plan.get("앵커") or "",
                       "시작앵커": plan.get("시작앵커") or "",
                       "끝앵커": plan.get("끝앵커") or "",
+                      # v1.5.0 — 신뢰도 판정에 쓰는 값 (시작·끝 앵커 일치율 · 경쟁 후보)
+                      "시작일치": float(plan.get("시작일치") or 0.0),
+                      "끝일치": float(plan.get("끝일치") or 0.0),
+                      "경쟁": plan.get("경쟁"),
                       "후보": plan.get("후보", [])})
     return tidy_found(found, total=total, min_len=min_len, max_len=max_len)
 
@@ -700,6 +742,111 @@ def tidy_found(found, total=None, min_len=8.0, max_len=300.0):
     ok.sort(key=lambda f: f["no"])
     misses = [f for f in found or [] if not f.get("찾음")]
     return ok + misses
+
+
+# ================================================================ 신뢰도 판정 (v1.5.0)
+# 자동 업로드는 사람이 화면을 보지 않는 사이에 일어납니다. 그래서 구간을 잘라 올리기 전에
+# "이 구간을 정말 믿을 수 있는가"를 따져, 조금이라도 어긋나면 자르기만 하고 업로드는
+# 보류합니다(검토 필요 목록). 판정 기준은 설정.ini [가로영상] 에서 조절합니다.
+REVIEW_LOWER = 0.60          # 앵커 일치율 하한 (60%)
+REVIEW_MIN_LEN = 5.0         # 정상 구간 길이 — 최소(초)
+REVIEW_MAX_LEN = 600.0       # 정상 구간 길이 — 최대(초)
+REVIEW_MARGIN = 0.10         # 다른 자리 후보보다 이만큼(10%p)은 더 높아야 함
+
+
+def _pct(v):
+    """0~1 → '41%' (판정 이유를 사람이 읽는 말로)"""
+    try:
+        return f"{int(round(float(v) * 100))}%"
+    except (TypeError, ValueError):
+        return "0%"
+
+
+def judge_confidence(f, lower=REVIEW_LOWER, min_len=REVIEW_MIN_LEN, max_len=REVIEW_MAX_LEN,
+                     margin=REVIEW_MARGIN, prev_end=None):
+    """구간 하나 → (자동 진행 가능?, 이유 목록, 판정에 쓴 값)
+
+    · 시작·끝 앵커 일치율이 설정 하한(기본 60%) 이상
+    · 구간 길이가 정상 범위(기본 5초~10분)
+    · 시작 < 끝, 앞 구간과 겹치지 않음
+    · 시작 앵커가 여러 곳에서 들렸다면 고른 자리가 다른 자리보다 분명히 높음
+    """
+    reasons = []
+    start, end = f.get("start"), f.get("end")
+    vals = {"시작일치": float(f.get("시작일치") or 0.0),
+            "끝일치": float(f.get("끝일치") or 0.0),
+            "경쟁": f.get("경쟁")}
+    try:
+        start, end = float(start), float(end)
+    except (TypeError, ValueError):
+        return False, ["구간 시각을 찾지 못했습니다"], vals
+    vals["길이"] = round(max(0.0, end - start), 2)
+    # 1) 시작·끝 앵커 일치율
+    if vals["시작일치"] < float(lower):
+        reasons.append(f"시작 앵커 일치율 {_pct(vals['시작일치'])}"
+                       f" (하한 {_pct(lower)})")
+    if not f.get("끝문장찾음") and vals["끝일치"] <= 0.0:
+        reasons.append("끝 앵커를 찾지 못해 끝 시각을 어림했습니다")
+    elif vals["끝일치"] < float(lower):
+        reasons.append(f"끝 앵커 일치율 {_pct(vals['끝일치'])} (하한 {_pct(lower)})")
+    # 2) 길이·순서
+    if end <= start:
+        reasons.append("시작이 끝보다 뒤입니다")
+    elif vals["길이"] < float(min_len):
+        reasons.append(f"구간이 너무 짧습니다 ({vals['길이']:.0f}초 < {float(min_len):.0f}초)")
+    elif vals["길이"] > float(max_len):
+        reasons.append(f"구간이 너무 깁니다 ({vals['길이']:.0f}초 > {float(max_len):.0f}초)")
+    # 3) 앞 구간과 겹침
+    try:
+        if prev_end is not None and start < float(prev_end) - 0.2:
+            reasons.append(f"앞 구간(끝 {float(prev_end):.0f}초)과 겹칩니다")
+    except (TypeError, ValueError):
+        pass
+    # 4) 같은 앵커가 여러 곳 — 고른 자리가 분명히 더 높은가
+    rival = vals.get("경쟁")
+    try:
+        rival = None if rival is None else float(rival)
+    except (TypeError, ValueError):
+        rival = None
+    if rival is not None and rival > 0.0:
+        if vals["시작일치"] - rival < float(margin):
+            reasons.append(f"같은 시작 멘트가 다른 곳에서도 들립니다 — 고른 자리 "
+                           f"{_pct(vals['시작일치'])} · 다른 자리 {_pct(rival)}")
+    return (not reasons), reasons, vals
+
+
+def judge_found(found, lower=REVIEW_LOWER, min_len=REVIEW_MIN_LEN,
+                max_len=REVIEW_MAX_LEN, margin=REVIEW_MARGIN, video=None):
+    """찾은 구간 전체 → 각 구간에 자동 진행 여부를 붙이고 검토 목록을 만든다
+
+    돌려주는 값: (found, 검토목록) — 검토목록은 자동 진행이 안 되는 구간만
+    """
+    rows = list(found or [])
+    reviews = []
+    ok_rows = sorted([f for f in rows if f.get("찾음")],
+                     key=lambda x: float(x.get("start") or 0.0))
+    prev_end = None
+    for f in ok_rows:
+        ok, reasons, vals = judge_confidence(f, lower=lower, min_len=min_len,
+                                            max_len=max_len, margin=margin,
+                                            prev_end=prev_end)
+        f["자동진행"] = bool(ok)
+        f["검토이유"] = list(reasons)
+        f.update(vals)
+        prev_end = float(f.get("end") or 0.0)
+        if not ok:
+            item = {"no": f.get("no"), "start": f.get("start"), "end": f.get("end"),
+                    "제목": f.get("제목") or "", "이유": list(reasons), "판정": vals}
+            if video:
+                item["영상"] = str(video)
+            reviews.append(item)
+    # 못 찾은 구간은 진행 불가로 표시 (돌려주는 순서는 원래대로 — 찾은 구간 먼저)
+    for f in rows:
+        if not f.get("찾음"):
+            f["자동진행"] = False
+            f["검토이유"] = [f.get("이유") or "영상 음성에서 기사를 찾지 못했습니다"]
+    reviews.sort(key=lambda r: int(r.get("no") or 0))
+    return rows, reviews
 
 
 def prompt_for(articles, limit=MAX_PROMPT_CHARS):

@@ -63,6 +63,10 @@ DEFAULT = {
     "가속": "", "영상인코더": "",
     "유튜브공개": "private", "유튜브설명": "", "유튜브태그": "", "유튜브카테고리": "22",
     "썸네일": "",
+    # v1.5.0 — 2단계 인식(CPU PC 속도) · 자동 업로드 신뢰도 판정 · 후보 일치율 하한
+    "2단계인식": "자동", "2단계빠른모델": "base", "2단계여유초": 45.0,
+    "검토일치하한": 60.0, "검토최소길이": 5.0, "검토최대길이": 600.0,
+    "검토낮아도올리기": False, "후보일치하한": 34.0,
 }
 
 SECTION = "가로영상"
@@ -142,8 +146,18 @@ def load_land_settings(path=None, base=None):
                 S[k] = cp.get(SECTION, k).strip().strip('"')
     S["출력크기"] = str(S.get("출력크기") or "1920x1080")
     for k in ("구간시작", "구간끝", "로고1크기", "로고1가로", "로고1세로",
-              "로고2크기", "로고2가로", "로고2세로", "자막여백"):
+              "로고2크기", "로고2가로", "로고2세로", "자막여백",
+              "2단계여유초", "검토일치하한", "검토최소길이", "검토최대길이", "후보일치하한"):
         S[k] = _f(S.get(k), DEFAULT[k])
+    # v1.5.0 — 2단계 인식·검토 판정 값은 범위를 넘지 않게
+    S["2단계인식"] = str(S.get("2단계인식") or "자동").strip()
+    S["2단계빠른모델"] = str(S.get("2단계빠른모델") or "base").strip()
+    S["2단계여유초"] = max(5.0, min(300.0, S["2단계여유초"] or 45.0))
+    S["검토일치하한"] = max(0.0, min(100.0, S["검토일치하한"]))
+    S["검토최소길이"] = max(1.0, min(120.0, S["검토최소길이"] or 5.0))
+    S["검토최대길이"] = max(30.0, min(3600.0, S["검토최대길이"] or 600.0))
+    S["후보일치하한"] = max(15.0, min(85.0, S["후보일치하한"] or 34.0))
+    S["검토낮아도올리기"] = _b(S.get("검토낮아도올리기"), DEFAULT["검토낮아도올리기"])
     # 구간 1~8 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
     for i in range(1, MAX_SEGMENTS + 1):
         S[f"구간{i}사용"] = _b(S.get(f"구간{i}사용"), DEFAULT[f"구간{i}사용"])
@@ -735,7 +749,8 @@ def detect_boundaries(ffmpeg, video, start, end, pad=8.0, total=None):
     return cuts, sils
 
 
-def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
+def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
+                  ranges=None, hit_ratio=None, on_words=None):
     """기사 원고로 구간을 찾습니다 (v1.4.4 — 실제 엔진 표시 · 캐시 · 진행률/남은 시간 · 단계별 소요)
 
     articles : [(번호, 글)] — 번호는 구간 번호
@@ -745,8 +760,13 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
     2) 기사는 구간 번호 순서대로만 찾습니다 — 앞 구간이 끝난 뒤에서 다음 구간을 찾습니다.
     3) 찾은 시작·끝 둘레의 **화면 전환·무음 경계**로 시각을 맞춥니다(±4초).
     4) 같은 영상·같은 설정이면 지난 받아쓰기(`자막기록/분석_*.json`)를 그대로 써서 즉시 끝냅니다.
+
+    v1.5.0 — CPU PC 는 2단계로 받아씁니다(빠른 모델로 훑고 앵커 후보 주변만 다시).
+             `ranges` 를 주면 그 시각 주변만 인식하는 '범위 지정 인식'.
+             찾은 구간마다 신뢰도를 판정해 `자동진행`/`검토이유` 를 붙입니다.
     """
     from article_segments import match_articles, prompt_for, tidy_found
+    import article_segments as art
     import article_match as am
 
     articles = [(int(no), str(text or "").strip()) for no, text in articles or []
@@ -760,7 +780,7 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
     t_all = time.time()
     words, engine, times, total, _cached = _transcribe_for_analysis(
         ffmpeg, video, S, prompt=prompt_for(articles), progress=progress,
-        should_stop=should_stop)
+        should_stop=should_stop, articles=articles, ranges=ranges, on_words=on_words)
     times["기사 대조"] = 0.0
     times["경계 맞춤"] = 0.0
     if should_stop and should_stop():
@@ -774,7 +794,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
         progress(f"기사 {len(articles)}개와 음성을 대조하는 중… (낱말 {len(words)}개)")
     t0 = time.time()
     fps = _video_fps(ffmpeg, video)          # v1.4.9 — 앞뒤 15프레임 여유
-    found = match_articles(articles, words, total=total, fps=fps)
+    rating = analysis_config(S)['판정하한'] if hit_ratio is None else float(hit_ratio)
+    found = match_articles(articles, words, total=total, fps=fps, hit_ratio=rating)
     times["기사 대조"] = time.time() - t0
     # v1.4.9 — 못 찾은 구간은 후보 자리에서 실제로 인식된 말을 함께 보여 줍니다
     from article_segments import snippet_at
@@ -803,21 +824,139 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None):
                 f["스냅"] = int(f.get("스냅", 0)) + moved
         found = tidy_found(found, total=total)
     times["경계 맞춤"] = time.time() - t0
+    # 4) 신뢰도 판정 — 자동 업로드를 해도 되는 구간인지 (v1.5.0)
+    cfg = analysis_config(S)
+    found, reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
+                                     max_len=cfg["최대길이"], video=video)
     if progress:
         ok = [f for f in found if f.get("찾음")]
         for line in found_report_lines(found, source="기사"):
             progress(line)            # v1.4.7 — 어느 자리에서 찾았고 왜 못 찾았는지
         progress(f"기사 {len(articles)}개 중 {len(ok)}개 구간을 찾았습니다"
                  + (f" — {engine['label']}" if engine["engine"] != "cpu" else ""))
+        if reviews:
+            progress(f"검토 필요 {len(reviews)}개 — 자동 업로드에서 빼고 "
+                     f"[확인 후 업로드]로 넘깁니다")
+            for r in reviews:
+                progress(f"  · 구간 {r.get('no')}: " + " · ".join(r.get("이유") or []))
+        two_step = ""
+        if times.get("1단계") or times.get("2단계"):
+            progress("2단계 인식: [1단계(빠른 모델) {a:.1f}초] [2단계(고른 모델) {b:.1f}초]".format(
+                a=float(times.get("1단계") or 0.0), b=float(times.get("2단계") or 0.0)))
+            two_step = " · 2단계 [1단계 {a:.1f}초 · 2단계 {b:.1f}초]{cut}".format(
+                a=float(times.get("1단계") or 0.0), b=float(times.get("2단계") or 0.0),
+                cut=(f" (전체 {fmt_clock(total)} 중 {fmt_clock(times['_재인식길이'])} 재인식)"
+                     if times.get("_재인식길이") else ""))
         progress("단계별 소요: [1. 음성추출 {a:.1f}초] [2. 음성인식({who}) {b:.1f}초] "
-                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] · 합계 {tot:.1f}초".format(
+                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] · 합계 {tot:.1f}초{two}".format(
                      a=float(times.get("소리 추출") or 0.0),
                      who=engine_detail(engine),
                      b=float(times.get("받아쓰기") or 0.0),
                      c=float(times.get("기사 대조") or 0.0),
                      d=float(times.get("경계 맞춤") or 0.0),
-                     tot=time.time() - t_all))
+                     tot=time.time() - t_all, two=two_step))
     return found
+
+
+def rematch(articles, words, S, hit_ratio=None, total=None, fps=30.0):
+    """이미 받아쓴 결과로 기사 구간을 **다시** 찾기 — 음성 인식 없음 (v1.5.0)
+
+    화면의 '일치율 하한'을 바꾸면 이 함수로 즉시 다시 판정합니다(캐시된 낱말 사용).
+    돌려주는 값은 find_articles 와 같습니다 — 각 구간에 자동진행/검토이유 가 붙습니다.
+    """
+    from article_segments import match_articles
+    import article_segments as art
+
+    rows = [(int(no), str(t or "").strip()) for no, t in articles or []
+            if str(t or "").strip()]
+    if not rows or not words:
+        return []
+    cfg = analysis_config(S)
+    rating = cfg["판정하한"] if hit_ratio is None else float(hit_ratio)
+    found = match_articles(rows, words, total=total, fps=fps, hit_ratio=rating)
+    found, _reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
+                                      max_len=cfg["최대길이"])
+    return found
+
+
+# ================================================================ 검토 필요 목록 (v1.5.0)
+# 자동 업로드에서 빠진 구간을 프로그램 폴더의 검토필요.json 에 남깁니다.
+# 유튜브 연결 탭에서 [확인 후 업로드] / [제외] 로 하나씩 처리합니다.
+REVIEW_FILE = "검토필요.json"
+REVIEW_LIMIT = 40
+
+
+def review_path(path=None):
+    return Path(path) if path is not None else (Path(sm.BASE) / REVIEW_FILE)
+
+
+def review_id(item):
+    """검토 항목 하나의 열쇠 — 같은 영상·같은 구간이면 같은 값"""
+    import hashlib
+    key = "|".join(str(item.get(k) or "") for k in ("영상", "no", "start", "end", "파일"))
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def load_review(path=None):
+    """검토 필요 목록 → [dict] (없거나 깨졌으면 빈 목록)"""
+    import json
+    try:
+        data = json.loads(Path(review_path(path)).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    rows = data.get("items") if isinstance(data, dict) else data
+    out = []
+    for it in rows or []:
+        if not isinstance(it, dict):
+            continue
+        it = dict(it)
+        it["id"] = it.get("id") or review_id(it)
+        it["이유"] = [str(x) for x in (it.get("이유") or [])]
+        out.append(it)
+    return out
+
+
+def save_review(items, path=None):
+    """검토 필요 목록 저장 — 최근 REVIEW_LIMIT 개만"""
+    import json
+    rows = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        it = dict(it)
+        it["id"] = it.get("id") or review_id(it)
+        rows.append(it)
+    rows = rows[-REVIEW_LIMIT:]
+    try:
+        p = Path(review_path(path))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"items": rows}, ensure_ascii=False, indent=1),
+                     encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def add_review(items, path=None):
+    """검토 목록에 더하기 — 같은 항목(열쇠)은 최신 내용으로 바꿉니다."""
+    rows = load_review(path)
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        it = dict(it)
+        it["id"] = it.get("id") or review_id(it)
+        rows = [r for r in rows if r.get("id") != it["id"]]
+        rows.append(it)
+    save_review(rows, path)
+    return rows
+
+
+def drop_review(ids, path=None):
+    """처리한 항목 빼기 ([확인 후 업로드]·[제외])"""
+    want = {str(x) for x in ([ids] if isinstance(ids, str) else (ids or []))}
+    rows = [r for r in load_review(path) if str(r.get("id")) not in want]
+    save_review(rows, path)
+    return rows
 
 
 def engine_detail(engine):
@@ -932,7 +1071,8 @@ def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None)
         found = tidy_found(found, total=total)
     times["경계 맞춤"] = time.time() - t0
     if progress:
-        took = " · ".join(f"{k} {v:.0f}초" for k, v in times.items() if v > 0.05)
+        took = " · ".join(f"{k} {v:.0f}초" for k, v in times.items()
+                          if not str(k).startswith("_") and v > 0.05)
         # v1.4.7 — 짝을 못 찾은 끝 문구를 알려 줍니다 (첫 구간을 놓친 이유가 보이게)
         try:
             loose = [e for e in ps.find_matches(words, ps.end_keywords(S))
@@ -960,13 +1100,197 @@ def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None)
     return found
 
 
-def _transcribe_for_analysis(ffmpeg, video, S, prompt="", progress=None, should_stop=None):
-    """영상 전체 받아쓰기 — 같은 영상·설정이면 지난 결과(자막기록/분석_*.json)를 씁니다.
+# ================================================================ 2단계 인식 · 범위 지정 (v1.5.0)
+# GPU 가 없는 PC 에서 large 모델로 13분짜리 영상을 통째로 받아쓰면 20~40분이 걸립니다.
+# 그래서 **빠른 모델로 한 번 훑어 앵커(첫 멘트·끝 멘트) 후보 시각만 찾고**, 그 주변
+# ±(설정값, 기본 45초)만 사용자가 고른 모델로 다시 받아씁니다. 인식하는 소리 길이가
+# 13분 → 2분 남짓으로 줄어 CPU PC 에서도 몇 배 빨라집니다.
+TWO_STAGE_MODELS = ("tiny", "base", "small")
+
+
+def analysis_config(S=None):
+    """설정.ini [가로영상] → 2단계 인식·검토 판정 값 (v1.5.0)
+
+    돌려주는 값: {'켜기': '자동'|'켜기'|'끄기', '빠른모델': 'base', '여유': 45.0,
+                '일치하한': 0.60, '최소길이': 5.0, '최대길이': 600.0,
+                '낮아도올리기': False, '판정하한': 0.34}
+    """
+    S = S or {}
+
+    def num(key, default, lo, hi):
+        try:
+            v = float(str(S.get(key)).strip().replace("%", ""))
+        except (TypeError, ValueError):
+            v = float(default)
+        return max(float(lo), min(float(hi), v))
+
+    raw = str(S.get("2단계인식") if "2단계인식" in S else "").strip().lower()
+    if raw in ("", "없음"):
+        mode = "없음"                       # 설정에 값이 없는 예전 설정.ini → 예전 방식 그대로
+    elif raw.startswith("자동") or raw == "auto":
+        mode = "자동"
+    elif raw in ("끄기", "아니오", "아니요", "안함", "사용안함", "false", "off", "no", "0"):
+        mode = "끄기"
+    else:
+        mode = "켜기"
+    fast = str(S.get("2단계빠른모델") or "base").strip().lower()
+    if fast not in TWO_STAGE_MODELS:
+        fast = "base"
+    return {"켜기": mode, "빠른모델": fast,
+            "여유": num("2단계여유초", 45.0, 5.0, 300.0),
+            "일치하한": num("검토일치하한", 60.0, 0.0, 100.0) / 100.0,
+            "최소길이": num("검토최소길이", 5.0, 1.0, 120.0),
+            "최대길이": num("검토최대길이", 600.0, 30.0, 3600.0),
+            "낮아도올리기": bool(S.get("검토낮아도올리기")),
+            "판정하한": num("후보일치하한", 34.0, 15.0, 85.0) / 100.0}
+
+
+def two_stage_plan(S=None, engine=None):
+    """2단계로 나눌지 → (켤까, 빠른 모델, 이유)
+
+    · 설정에 값이 없으면(예전 검사·예전 설정.ini) 예전처럼 한 번에 받아씁니다.
+    · GPU(CUDA·MLX)로 도는 환경은 한 번에 도는 것이 더 빠르므로 그대로 둡니다.
+    · 사용자가 이미 빠른 모델(base 이하)을 골랐으면 나눌 이유가 없습니다.
+    """
+    cfg = analysis_config(S)
+    eng = engine if engine is not None else sm.whisper_engine(dict(S or {}))
+    fast = cfg["빠른모델"]
+    if cfg["켜기"] == "없음":
+        return False, fast, "설정.ini 에 2단계인식 값이 없습니다"
+    if cfg["켜기"] == "끄기":
+        return False, fast, "설정.ini 2단계인식 = 끄기"
+    if eng.get("engine") != "cpu":
+        return False, fast, f"{eng.get('label') or 'GPU'} 로 돌아 한 번에 받아쓰는 편이 빠릅니다"
+    model = str(eng.get("model") or "").strip()
+    if model in TWO_STAGE_MODELS and TWO_STAGE_MODELS.index(model) <= TWO_STAGE_MODELS.index(fast):
+        return False, fast, f"이미 빠른 모델({model})이라 나눌 이유가 없습니다"
+    return True, fast, f"CPU 라 빠른 모델({fast})로 훑은 뒤 후보 자리만 다시 받아씁니다"
+
+
+def merge_ranges(windows, total=None, gap=0.5):
+    """겹치거나 붙은 구간을 하나로 — [(시작, 끝)] (v1.5.0)"""
+    rows = []
+    for a, b in sorted((float(a), float(b)) for a, b in windows or []):
+        if total:
+            a = max(0.0, min(float(total), a))
+            b = max(0.0, min(float(total), b))
+        if b - a < 0.2:
+            continue
+        if rows and a <= rows[-1][1] + float(gap):
+            rows[-1] = (rows[-1][0], max(rows[-1][1], b))
+        else:
+            rows.append((a, b))
+    return rows
+
+
+def range_windows(ranges, pad=2.0, total=None):
+    """사용자가 적어 둔 시작·끝 시각 → 인식할 구간 (앞뒤 pad 초 여유)"""
+    out = []
+    for item in ranges or []:
+        try:
+            a, b = float(item[0]), float(item[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if b <= a:
+            continue
+        out.append((max(0.0, a - float(pad)), b + float(pad)))
+    return merge_ranges(out, total)
+
+
+def plan_windows(articles, words, pad=45.0, total=None, art_max_len=300.0, hit_ratio=None):
+    """1단계(빠른 모델) 결과에서 **다시 받아쓸 자리**만 골라 냅니다 (v1.5.0)
+
+    · 기사마다 앵커(첫 멘트·끝 멘트)가 들린 시각과 후보 시각을 찾고,
+    · 그 시각 앞뒤 pad 초만 남깁니다 (구간 전체를 다시 읽지 않습니다).
+    · 1단계에서 아무 후보도 못 찾으면 빈 목록 — 부르는 쪽이 전체 인식으로 넘어갑니다.
+    """
+    from article_segments import plan_article
+
+    covers = []
+    for _no, text in articles or []:
+        try:
+            plan = plan_article(str(text or ""), words, max_len=art_max_len, hit_ratio=hit_ratio)
+        except Exception:
+            continue
+        points = []
+        try:
+            if plan.get("start") is not None:
+                points.append(float(plan["start"]))
+            if plan.get("end"):
+                points.append(float(plan["end"]))
+        except (TypeError, ValueError):
+            pass
+        for c in (plan.get("후보") or [])[:2]:
+            try:
+                points.append(float(c.get("start")))
+            except (TypeError, ValueError):
+                continue
+        for t in points:
+            covers.append((t - float(pad), t + float(pad)))
+    return merge_ranges(covers, total)
+
+
+def merge_words(base, extra, windows):
+    """1단계 낱말 + 2단계에서 다시 받아쓴 구간 → 시간 순 낱말 목록 (v1.5.0)
+
+    windows 안에 있던 1단계 낱말은 (덜 정확하므로) 빼고 2단계 결과로 바꿔 넣습니다.
+    """
+    rows = []
+    for w in base or []:
+        try:
+            a = float(w[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if any(a >= float(s) - 0.05 and a < float(e) for s, e in windows or []):
+            continue
+        rows.append(tuple(w))
+    for w in extra or []:
+        rows.append(tuple(w))
+    rows.sort(key=lambda w: float(w[0]))
+    return rows
+
+
+def _transcribe_windows(ffmpeg, video, windows, tmp, sub, whole=None, progress=None,
+                        should_stop=None, fast=True, tag="", step=600.0):
+    """정해진 구간들만 받아쓰기 → 절대 시각 낱말 목록 (v1.5.0)
+
+    windows : [(시작초, 끝초)] — 긴 구간은 step(600초)씩 나눠 메모리를 아낍니다.
+    """
+    words = []
+    total_span = sum(max(0.0, float(b) - float(a)) for a, b in windows or [])
+    done = 0.0
+    t0 = time.time()
+    for a, b in windows or []:
+        pos = float(a)
+        while pos < float(b) and not (should_stop and should_stop()):
+            dur = min(float(step), float(b) - pos)
+            if progress:
+                pct = int(done / total_span * 100) if total_span > 0 else 100
+                elapsed = time.time() - t0
+                eta = (elapsed / done * (total_span - done)) if done > 0 and elapsed > 0 else 0.0
+                progress(f"{tag}음성 인식 {pct}% ({fmt_clock(pos)} / {fmt_clock(b)})"
+                         + (f" · 남은 약 {fmt_length(min(eta, 36000))}" if eta > 0 else ""))
+            part = sm.transcribe(ffmpeg, video, pos, dur, tmp, dict(sub),
+                                 wav=whole, fast=bool(fast))
+            words += [(x + pos, y + pos, t) for x, y, t in (part or [])]
+            pos += dur
+            done += dur
+            if should_stop and should_stop():
+                break
+    return words
+
+
+def _transcribe_for_analysis(ffmpeg, video, S, prompt="", progress=None, should_stop=None,
+                             articles=None, ranges=None, on_words=None):
+    """영상 받아쓰기 — 캐시 · 2단계(CPU) · 범위 지정 인식 (v1.5.0)
 
     돌려주는 값: (words, engine, times, total, 캐시를 썼는지)
-    v1.4.5 — 기사 찾기와 자막 패턴 찾기가 같은 받아쓰기·캐시를 함께 씁니다.
+      · 같은 영상·모델·범위면 지난 결과(자막기록/분석_*.json)를 그대로 씁니다.
+      · CPU + 기사가 있으면 2단계: 빠른 모델로 훑고 → 앵커 후보 주변만 다시 받아씀.
+      · 사용자가 시각을 적어 두고 '범위 지정 인식'을 켜면 그 주변만 받아씁니다.
     """
-    times = {"소리 추출": 0.0, "받아쓰기": 0.0}
+    cfg = analysis_config(S)
+    times = {"소리 추출": 0.0, "받아쓰기": 0.0, "1단계": 0.0, "2단계": 0.0}
     total = _video_seconds(ffmpeg, video) or None
     sub = {"모델": S.get("모델") or "", "언어": S.get("언어") or "ko",
            "부호제거": True, "최대글자": 24, "가속": S.get("가속") or "자동",
@@ -977,13 +1301,16 @@ def _transcribe_for_analysis(ffmpeg, video, S, prompt="", progress=None, should_
                  + (f" — {engine['reason']}" if engine.get("reason") else ""))
 
     words = []
-    cache_path = analysis_cache_file(video, dict(sub))
+    scope = range_windows(ranges, pad=2.0, total=total)
+    cache_path = analysis_cache_file(video, dict(sub), ranges=(scope or None))
     cached = load_analysis_cache(cache_path) if cache_path else None
     if cached:
         words = cached
         if progress:
             progress(f"이전 분석 결과를 재사용합니다(캐시) — 받아쓰기를 건너뜁니다 "
                      f"(낱말 {len(words)}개, {fmt_clock(total) if total else '길이 미상'} 영상)")
+        if on_words:
+            on_words(words)
         return words, engine, times, total, True
     if progress:
         progress("소리 추출 — 영상 전체에서 한 번만 뽑습니다"
@@ -996,41 +1323,113 @@ def _transcribe_for_analysis(ffmpeg, video, S, prompt="", progress=None, should_
         times["소리 추출"] = time.time() - t0
         if not got_wav and progress:
             progress("소리를 뽑지 못했습니다 — 원본에서 바로 받아씁니다(무음·오디오 없음일 수 있음)")
-        step = 600.0                  # 긴 영상은 10분씩 나눠 받아씁니다(메모리)
-        pos = 0.0
-        t_tr = time.time()
-        if total:
-            while pos < total and not (should_stop and should_stop()):
-                dur = min(step, total - pos)
+        wav_arg = whole if got_wav else None
+        if scope:
+            # ── 범위 지정 인식: 사용자가 적어 둔 시각 주변만
+            covered = sum(b - a for a, b in scope)
+            if progress:
+                progress(f"범위 지정 인식 — 적어 둔 시각 주변 {len(scope)}곳"
+                         f"(총 {fmt_clock(covered)})만 받아씁니다"
+                         + (f" · 전체 {fmt_clock(total)}" if total else ""))
+            t0 = time.time()
+            words = _transcribe_windows(ffmpeg, video, scope, tmp, sub, wav_arg, progress,
+                                        should_stop, fast=False)
+            times["받아쓰기"] = time.time() - t0
+        elif total and articles:
+            use_two, fast_model, why = two_stage_plan(S, engine)
+            if use_two:
+                fast_sub = dict(sub)
+                fast_sub["모델"] = fast_model
                 if progress:
-                    pct = int(pos / total * 100)
-                    elapsed = time.time() - t_tr
-                    eta = (elapsed / pos * (total - pos)) if pos > 0 and elapsed > 0 else 0.0
-                    progress(f"음성 인식 {pct}% ({fmt_clock(pos)} / {fmt_clock(total)})"
-                             + (f" · 남은 약 {fmt_length(min(eta, 36000))}" if pos > 0 else ""))
-                part = sm.transcribe(ffmpeg, video, pos, dur, tmp, dict(sub),
-                                     wav=whole if got_wav else None, fast=True)
-                words += [(a + pos, b + pos, t) for a, b, t in part]
-                pos += dur
+                    progress(f"2단계 인식 — 1단계는 빠른 모델({fast_model})로 전체를 훑어 "
+                             f"후보 시각을 찾습니다 ({why})")
+                s1_path = analysis_cache_file(video, dict(sub), stage="1", model=fast_model)
+                w1 = load_analysis_cache(s1_path) if s1_path else None
+                if w1:
+                    if progress:
+                        progress(f"1단계 결과를 재사용합니다(캐시) — 낱말 {len(w1)}개")
+                else:
+                    t0 = time.time()
+                    w1 = _transcribe_windows(ffmpeg, video, [(0.0, float(total))], tmp, fast_sub,
+                                             wav_arg, progress, should_stop, fast=True,
+                                             tag="1단계 ")
+                    times["1단계"] = time.time() - t0
+                    if w1 and s1_path:
+                        save_analysis_cache(s1_path, video, fast_sub, w1, engine)
+                wins = plan_windows(articles, w1 or [], pad=cfg["여유"], total=total,
+                                    hit_ratio=cfg["판정하한"])
+                covered = sum(b - a for a, b in wins)
+                if wins and covered < float(total) * 0.9:
+                    if progress:
+                        progress(f"1단계에서 후보 {len(wins)}곳을 찾았습니다 — 전체 "
+                                 f"{fmt_clock(total)} 중 {fmt_clock(covered)}만 다시 받아씁니다")
+                    t0 = time.time()
+                    w2 = _transcribe_windows(ffmpeg, video, wins, tmp, sub, wav_arg, progress,
+                                             should_stop, fast=False, tag="2단계 ")
+                    times["2단계"] = time.time() - t0
+                    times["_재인식길이"] = covered
+                    words = merge_words(w1 or [], w2, wins)
+                    times["받아쓰기"] = times["1단계"] + times["2단계"]
+                    if progress:
+                        progress(f"2단계 인식 완료 — 전체 {fmt_clock(total)} 중 "
+                                 f"{fmt_clock(covered)}만 다시 인식 "
+                                 f"(1단계 {times['1단계']:.0f}초 · 2단계 {times['2단계']:.0f}초)")
+                else:
+                    if progress:
+                        progress("2단계: 1단계에서 쓸 만한 후보를 찾지 못해 전체를 다시 "
+                                 "인식합니다(기존 방식)")
+                    t0 = time.time()
+                    words = _transcribe_windows(ffmpeg, video, [(0.0, float(total))], tmp, sub,
+                                                wav_arg, progress, should_stop, fast=True)
+                    times["2단계"] = time.time() - t0
+                    times["받아쓰기"] = times["2단계"]
+            else:
+                if progress:
+                    progress(f"한 번에 받아씁니다 — {why}")
+                t0 = time.time()
+                words = _transcribe_windows(ffmpeg, video, [(0.0, float(total))], tmp, sub,
+                                            wav_arg, progress, should_stop, fast=True)
+                times["받아쓰기"] = time.time() - t0
         else:
-            words = sm.transcribe(ffmpeg, video, 0, 0, tmp, dict(sub),
-                                  wav=whole if got_wav else None, fast=True) or []
-        times["받아쓰기"] = time.time() - t_tr
+            # 길이를 모르거나 기사가 없으면 예전처럼 통째로
+            t0 = time.time()
+            if total:
+                words = _transcribe_windows(ffmpeg, video, [(0.0, float(total))], tmp, sub,
+                                            wav_arg, progress, should_stop, fast=True)
+            else:
+                # 길이를 모를 때 — 소리 한 번 뽑아 둔 WAV 를 그대로 넘겨 한 번에 받아씁니다
+                words = sm.transcribe(ffmpeg, video, 0, 0, tmp, dict(sub),
+                                      wav=whole if got_wav else None, fast=True) or []
+            times["받아쓰기"] = time.time() - t0
     if words and cache_path:
         save_analysis_cache(cache_path, video, dict(sub), words, engine)
         if progress:
             progress(f"받아쓴 내용을 저장했습니다 — 같은 영상을 다시 분석하면 바로 끝납니다 "
                      f"({Path(cache_path).name})")
+    if on_words:
+        on_words(words)
     return words, engine, times, total, False
 
 
-def analysis_cache_file(video, S):
-    """같은 영상·같은 설정의 받아쓰기 결과 파일 경로 (v1.4.4)"""
+def range_signature(ranges):
+    """인식 범위 → 짧은 글쇠 — 캐시가 범위까지 구분하게 (v1.5.0)"""
+    rows = merge_ranges(ranges or [], None, gap=0.0)
+    if not rows:
+        return ""
+    return ";".join(f"{int(round(a))}-{int(round(b))}" for a, b in rows)
+
+
+def analysis_cache_file(video, S, stage="2", model=None, ranges=None):
+    """같은 영상·같은 설정·같은 범위의 받아쓰기 결과 파일 경로 (v1.4.4 → v1.5.0)
+
+    stage="1" 은 2단계 인식의 1단계(빠른 모델로 전체 훑기) 결과 파일입니다.
+    """
     try:
         p = Path(video).resolve()
         st = p.stat()
-        key = (f"{p}|{st.st_size}|{int(st.st_mtime)}|{S.get('모델') or ''}|"
-               f"{S.get('가속') or '자동'}")
+        name = (model if model is not None else (S.get("모델") or ""))
+        key = (f"{p}|{st.st_size}|{int(st.st_mtime)}|{name}|"
+               f"{S.get('가속') or '자동'}|{stage}|{range_signature(ranges)}")
     except Exception:
         return None
     import hashlib
@@ -1039,7 +1438,8 @@ def analysis_cache_file(video, S):
         sm.자막기록.mkdir(parents=True, exist_ok=True)
     except Exception:
         return None
-    return sm.자막기록 / f"분석_{digest}.json"
+    prefix = "분석" if str(stage) == "2" else "분석1"
+    return sm.자막기록 / f"{prefix}_{digest}.json"
 
 
 def load_analysis_cache(path):
@@ -1076,17 +1476,21 @@ def save_analysis_cache(path, video, S, words, engine=None):
 
 
 def _prune_analysis_cache(keep=20):
-    """분석 캐시는 최근 20개만 남깁니다 (디스크가 계속 늘지 않게)"""
-    try:
-        files = sorted(sm.자막기록.glob("분석_*.json"), key=lambda p: p.stat().st_mtime,
-                       reverse=True)
-        for old in files[keep:]:
-            try:
-                old.unlink()
-            except OSError:
-                pass
-    except Exception:
-        pass
+    """분석 캐시는 최근 20개만 남깁니다 (디스크가 계속 늘지 않게)
+
+    v1.5.0 — 2단계 인식의 1단계(빠른 모델) 캐시도 함께 줄입니다(8개).
+    """
+    for pattern, n in (("분석_*.json", keep), ("분석1_*.json", min(8, int(keep)))):
+        try:
+            files = sorted(sm.자막기록.glob(pattern), key=lambda p: p.stat().st_mtime,
+                           reverse=True)
+            for old in files[n:]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        except Exception:
+            pass
 
 
 def _has_audio(ffmpeg, video):

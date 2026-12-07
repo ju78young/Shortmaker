@@ -5,6 +5,7 @@
 유튜브 관련 설정을 한 탭에 모았습니다. 값은 앱(App)의 변수를 그대로 빌려 쓰므로
 어느 탭에서 바꾸든 같은 값이 됩니다.
 """
+import threading
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
@@ -121,6 +122,148 @@ class YouTubePanel(tk.Frame):
             font=F_SMALL, anchor="w", justify="left", wraplength=520)
         self.l_land_note.grid(row=1, column=0, columnspan=4, sticky="ew")
         self.refresh_note()
+
+        # ---------------- 검토 필요 구간 (v1.5.0)
+        # Auto 모드에서 신뢰도가 낮아 업로드하지 않은 구간입니다. 사람이 한 번 보고
+        # [확인 후 업로드] 또는 [제외]로 처리합니다.
+        b = card(self, "검토 필요 구간", "신뢰도가 낮아 자동 업로드에서 뺀 구간")
+        self.rev_host = tk.Frame(b, bg=CARD)
+        self.rev_host.grid(row=0, column=0, columnspan=4, sticky="ew")
+        self.l_rev_note = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                                   justify="left", wraplength=520)
+        self.l_rev_note.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        row = _flow(b, gap=8)
+        row.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(5, 0))
+        row.add(ttk.Button(row, text="목록 새로고침", command=self.refresh_review))
+        row.add(ttk.Button(row, text="보류 폴더 열기", command=self.open_review_folder))
+        self.refresh_review()
+
+    # ------------------------------------------------------------ 검토 필요 (v1.5.0)
+    def _set_rev_note(self, text):
+        try:
+            self.l_rev_note.configure(text=str(text or ""))
+        except Exception:
+            pass
+
+    def refresh_review(self):
+        """검토 필요 목록을 다시 그리기 — 프로그램 폴더의 검토필요.json"""
+        host = getattr(self, "rev_host", None)
+        if host is None:
+            return
+        for w in host.winfo_children():
+            w.destroy()
+        try:
+            items = lm.load_review()
+        except Exception:
+            items = []
+        if not items:
+            tk.Label(host, text="없음 — Auto 모드에서 신뢰도가 낮은 구간이 생기면 여기에 쌓입니다.",
+                     bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left",
+                     wraplength=520).pack(fill="x", pady=2)
+            self._set_rev_note("")
+            return
+        self._set_rev_note(f"{len(items)}개 — 완성 폴더의 파일을 확인한 뒤 올리거나 제외하세요.")
+        for it in list(items)[-8:][::-1]:
+            try:
+                head = (f"구간 {it.get('no')} · {lm.fmt_clock(it.get('start') or 0)} ~ "
+                        f"{lm.fmt_clock(it.get('end') or 0)}")
+            except Exception:
+                head = f"구간 {it.get('no')}"
+            box = tk.Frame(host, bg="#fbfcfe", highlightbackground=CARD_LINE,
+                           highlightthickness=1)
+            box.pack(fill="x", pady=3)
+            tk.Label(box, text=head + ("  · " + str(it.get("제목") or "") if it.get("제목") else ""),
+                     bg="#fbfcfe", fg=HEAD, font=F_BOLD, anchor="w", justify="left",
+                     wraplength=520).pack(fill="x", padx=10, pady=(7, 1))
+            why = " · ".join(it.get("이유") or []) or "신뢰도가 낮습니다"
+            tk.Label(box, text=why, bg="#fbfcfe", fg="#b45309", font=F_SMALL, anchor="w",
+                     justify="left", wraplength=520).pack(fill="x", padx=10)
+            path = Path(str(it.get("파일") or ""))
+            exists = bool(str(it.get("파일") or "")) and path.is_file()
+            tk.Label(box, text=("파일: " + path.name if exists
+                                else "파일 없음 — 완성 폴더에서 지워졌거나 옮겨졌습니다"),
+                     bg="#fbfcfe", fg=MUTED, font=F_SMALL, anchor="w", justify="left",
+                     wraplength=520).pack(fill="x", padx=10, pady=(0, 2))
+            row = _flow(box, gap=8)
+            row.pack(fill="x", padx=10, pady=(0, 7))
+            b_up = ttk.Button(row, text="확인 후 업로드",
+                             command=lambda it=it: self.upload_review(it))
+            if not exists:
+                b_up.configure(state="disabled")
+            row.add(b_up)
+            row.add(ttk.Button(row, text="제외",
+                               command=lambda it=it: self.drop_review_item(it)))
+            if exists:
+                row.add(ttk.Button(row, text="파일 열기",
+                                   command=lambda it=it: self.open_review_file(it)))
+
+    def upload_review(self, item):
+        """검토한 구간 하나를 유튜브에 올리기 (v1.5.0)"""
+        path = Path(str(item.get("파일") or ""))
+        if not path.is_file():
+            messagebox.showwarning("확인 후 업로드",
+                                   "올릴 파일이 없습니다 — 완성 폴더를 확인해 주세요.", parent=self)
+            return
+        title = str(item.get("제목") or path.stem)
+        thumb = str(item.get("썸네일") or "")
+        S = self.app.settings()
+        self.app.log(f"  ▶ 검토 후 업로드: {path.name} — {title}")
+
+        def work():
+            try:
+                res = yu.upload_video(
+                    str(path), title=title, description=S.get("유튜브설명", ""),
+                    tags=S.get("유튜브태그", ""), privacy=S.get("유튜브공개", "private"),
+                    category=str(S.get("유튜브카테고리") or "22"), add_shorts=False,
+                    thumbnail=(thumb if (thumb and Path(thumb).is_file()) else None),
+                    base=sm.BASE)
+            except Exception as e:
+                res = {"ok": False, "error": str(e)}
+            self.app.q.put(("call", lambda r=res: self._review_uploaded(item, r)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _review_uploaded(self, item, res):
+        if res.get("ok"):
+            try:
+                lm.drop_review([item.get("id")])
+            except Exception:
+                pass
+            self.app.log(f"  ✔ 검토 후 업로드 완료: {res.get('url') or ''}")
+            self.refresh_review()
+            self._set_rev_note("올렸습니다 — 목록에서 뺐습니다.")
+        else:
+            self.app.log(f"  ✖ 검토 후 업로드 실패: {res.get('error')}")
+            self._set_rev_note(f"업로드하지 못했습니다: {res.get('error')}")
+
+    def drop_review_item(self, item):
+        """검토 목록에서 빼기 — 이 구간은 올리지 않습니다"""
+        if not messagebox.askyesno("제외", "이 구간을 목록에서 뺄까요? (영상 파일은 지우지 않습니다)",
+                                   parent=self):
+            return
+        try:
+            lm.drop_review([item.get("id")])
+        except Exception as e:
+            self.app.log(f"  ※ 검토 목록에서 빼지 못했습니다: {e}")
+            return
+        self.app.log(f"  · 검토 목록에서 제외: 구간 {item.get('no')} "
+                     f"{Path(str(item.get('파일') or '')).name}")
+        self.refresh_review()
+
+    def open_review_file(self, item):
+        p = Path(str(item.get("파일") or ""))
+        if p.is_file():
+            try:
+                sm.open_target(p)
+            except Exception:
+                pass
+
+    def open_review_folder(self):
+        p = Path(str(lm.review_path()))
+        try:
+            sm.open_target(p.parent)
+        except Exception:
+            pass
 
     def _key_line(self):
         """인증키 파일 위치 한 줄 (없으면 넣는 방법 안내)"""
