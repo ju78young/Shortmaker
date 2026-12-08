@@ -72,6 +72,10 @@ DEFAULT = {
     "첫구간최소사용": True, "첫구간최소시각": "1:05",
     "첫구간시보사용": True, "첫구간시보": "",
     "첫구간멘트사용": True, "첫구간멘트": "",
+    # v1.5.4 — 1차 매칭 뒤 시작·끝 2차 검증 (리포트 길이 기준)
+    "리포트검증사용": True,
+    "리포트최소길이": 80.0, "리포트최대길이": 300.0,
+    "리포트정밀재인식": True,
 }
 
 SECTION = "가로영상"
@@ -171,6 +175,15 @@ def load_land_settings(path=None, base=None):
     S["첫구간최소시각"] = str(S.get("첫구간최소시각") or "").strip() or DEFAULT["첫구간최소시각"]
     S["첫구간시보"] = str(S.get("첫구간시보") or "").strip()
     S["첫구간멘트"] = str(S.get("첫구간멘트") or "").strip()
+    # v1.5.4 — 2차 검증 (리포트 최소·최대 길이, 부족하면 정밀 재인식)
+    for k in ("리포트최소길이", "리포트최대길이"):
+        S[k] = _f(S.get(k), DEFAULT[k])
+    S["리포트검증사용"] = _b(S.get("리포트검증사용"), DEFAULT["리포트검증사용"])
+    S["리포트정밀재인식"] = _b(S.get("리포트정밀재인식"), DEFAULT["리포트정밀재인식"])
+    S["리포트최소길이"] = max(5.0, min(600.0, S["리포트최소길이"] or DEFAULT["리포트최소길이"]))
+    S["리포트최대길이"] = max(30.0, min(1800.0, S["리포트최대길이"] or DEFAULT["리포트최대길이"]))
+    if S["리포트최대길이"] < S["리포트최소길이"]:
+        S["리포트최대길이"] = S["리포트최소길이"]
     # 구간 1~8 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
     for i in range(1, MAX_SEGMENTS + 1):
         S[f"구간{i}사용"] = _b(S.get(f"구간{i}사용"), DEFAULT[f"구간{i}사용"])
@@ -762,6 +775,82 @@ def detect_boundaries(ffmpeg, video, start, end, pad=8.0, total=None):
     return cuts, sils
 
 
+def _snap_found_rows(ffmpeg, video, found, total=None, progress=None, only=None):
+    """찾은 구간의 시작·끝을 화면 전환·무음 경계에 맞춥니다 (v1.4.4, v1.5.4에서 분리)
+
+    · only 를 주면 그 행들만 다시 맞춥니다(2차 검증으로 옮겨진 구간만).
+    · 끝으로 tidy_found 로 겹침·영상 밖·너무 긴 구간을 정리한 목록을 돌려줍니다.
+    """
+    import article_match as am
+    from article_segments import tidy_found
+
+    rows = list(found or [])
+    seen = {id(f) for f in (only or [])}
+    want = [f for f in rows if f.get("찾음") and (only is None or id(f) in seen)]
+    for f in want:
+        cuts, sils = detect_boundaries(ffmpeg, video, f["start"], f["end"], pad=8.0,
+                                       total=total)
+        if not cuts and not sils:
+            continue
+        ns, ne, moved = am.snap_range(f["start"], f["end"], cuts, sils,
+                                      tol=am.SNAP_TOL, min_gap=8.0)
+        if moved:
+            if progress:
+                progress(f"구간 {f['no']}: 화면 전환에 맞춰 "
+                         f"{fmt_clock(ns)} ~ {fmt_clock(ne)}")
+            f["start"], f["end"] = ns, ne
+            f["스냅"] = int(f.get("스냅", 0)) + moved
+    return tidy_found(rows, total=total)
+
+
+def recheck_report_segments(ffmpeg, video, S, words, found, total=None, progress=None,
+                            should_stop=None, articles=None, prompt="", retranscribe=None,
+                            hit_ratio=None):
+    """2차 검증 뒤에도 기준에 못 미치는 구간 주변만 정밀 모델로 다시 읽고 한 번 더 검증 (v1.5.4)
+
+    · 대상: f['재인식필요'] — 아직 최소 길이 미만·최대 초과이거나 한쪽 앵커를 못 찾은 구간
+    · 대역: 구간 시작 앞 ~ (구간 끝, 또는 시작+최소 길이) 뒤 (빈 대역만 · 영상 밖 제외)
+    · retranscribe(windows) 를 주면 그 함수로, 없으면 정밀 모델로 그 대역만 받아씁니다.
+    돌려주는 값: (found, words, 다시 읽은 창 목록) — 읽지 않았으면 창 목록이 비어 있습니다.
+    """
+    import article_segments as art
+
+    cfg = analysis_config(S)
+    if not cfg["리포트검증"] or not cfg["리포트정밀"]:
+        return found, words, []
+    min_rep, max_rep = cfg["리포트최소"], cfg["리포트최대"]
+    need = [f for f in found or [] if f.get("찾음") and f.get("재인식필요")]
+    if not need:
+        return found, words, []
+    wins = art.report_recheck_windows(found, total=total, min_report_sec=min_rep,
+                                      max_report_sec=max_rep)
+    if not wins:
+        return found, words, []
+    where = ", ".join(str(int(f.get("no") or 0)) for f in need)
+    span = sum(b - a for a, b in wins)
+    if progress:
+        progress(f"2차 검증: 구간 {where} 가 기준에 못 미쳐 주변 {fmt_clock(span)} 대역을 "
+                 f"정밀 모델로 다시 확인합니다")
+    t0 = time.time()
+    if retranscribe is not None:
+        extra = retranscribe(wins)
+    else:
+        extra, _engine, _times, _tot, _cached = _transcribe_for_analysis(
+            ffmpeg, video, S, prompt=prompt, progress=progress, should_stop=should_stop,
+            articles=articles, ranges=wins)
+    if not extra:
+        if progress:
+            progress("2차 검증: 다시 읽은 내용이 없어 보정을 건너뜁니다")
+        return found, words, wins
+    words = merge_words(words, extra, wins)
+    rating = cfg["판정하한"] if hit_ratio is None else float(hit_ratio)
+    found = art.verify_and_refine_segments(found, words, total=total, min_report_sec=min_rep,
+                                           max_report_sec=max_rep, hit_ratio=rating)
+    if progress:
+        progress(f"2차 검증: 정밀 재인식 {fmt_clock(span)} · {time.time() - t0:.1f}초")
+    return found, words, wins
+
+
 def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                   ranges=None, hit_ratio=None, on_words=None):
     """기사 원고로 구간을 찾습니다 (v1.4.4 — 실제 엔진 표시 · 캐시 · 진행률/남은 시간 · 단계별 소요)
@@ -777,6 +866,9 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     v1.5.0 — CPU PC 는 2단계로 받아씁니다(빠른 모델로 훑고 앵커 후보 주변만 다시).
              `ranges` 를 주면 그 시각 주변만 인식하는 '범위 지정 인식'.
              찾은 구간마다 신뢰도를 판정해 `자동진행`/`검토이유` 를 붙입니다.
+    v1.5.4 — 1차 매칭·경계 맞춤 뒤 **2차 검증**으로 모든 구간의 시작·끝을 리포트 길이 기준
+             (기본 80~300초)으로 다시 따지고, 그래도 부족하면 그 대역만 정밀 모델로
+             다시 읽어(`recheck_report_segments`) 한 번 더 보정합니다.
     """
     from article_segments import match_articles, prompt_for, tidy_found
     import article_segments as art
@@ -794,6 +886,9 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     words, engine, times, total, _cached = _transcribe_for_analysis(
         ffmpeg, video, S, prompt=prompt_for(articles), progress=progress,
         should_stop=should_stop, articles=articles, ranges=ranges, on_words=on_words)
+    # 캐시로 끝난 분석이면 정밀 재인식은 건너뜁니다 — 같은 낱말로 또 읽어 봐야 결과가 같고,
+    #   '같은 영상은 즉시' 라는 캐시 약속만 깨집니다 (v1.5.4).
+    _was_cached = bool(_cached)
     times["기사 대조"] = 0.0
     times["경계 맞춤"] = 0.0
     if should_stop and should_stop():
@@ -822,20 +917,7 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     # 3) 화면 전환·무음 경계에 시작·끝 맞추기
     t0 = time.time()
     if ok and not (should_stop and should_stop()):
-        for f in ok:
-            cuts, sils = detect_boundaries(ffmpeg, video, f["start"], f["end"], pad=8.0,
-                                           total=total)
-            if not cuts and not sils:
-                continue
-            ns, ne, moved = am.snap_range(f["start"], f["end"], cuts, sils,
-                                          tol=am.SNAP_TOL, min_gap=8.0)
-            if moved:
-                if progress:
-                    progress(f"구간 {f['no']}: 화면 전환에 맞춰 "
-                             f"{fmt_clock(ns)} ~ {fmt_clock(ne)}")
-                f["start"], f["end"] = ns, ne
-                f["스냅"] = int(f.get("스냅", 0)) + moved
-        found = tidy_found(found, total=total)
+        found = _snap_found_rows(ffmpeg, video, found, total=total, progress=progress)
     times["경계 맞춤"] = time.time() - t0
     # 3b) 첫 구간 오프닝 규칙 (v1.5.1) — '현재시간을 알려드립니다' 다음 '여러분 안녕하십니까'
     cfg = analysis_config(S)
@@ -847,9 +929,45 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
             hit_ratio=cfg["판정하한"], min_len=cfg["최소길이"], max_len=cfg["최대길이"])
         if progress:
             progress(opening_report_line(op))
+    # 3c) 2차 검증 (v1.5.4) — 리포트 길이 기준으로 모든 구간의 시작·끝을 다시 따집니다.
+    #    짧으면(최소 미만) 끝 문장을 뒤에서, 겹치거나 짧으면 시작 문장을 앞에서 다시 찾고,
+    #    그래도 부족하면(옵션) 그 대역만 정밀 모델로 다시 읽어 한 번 더 보정합니다.
+    min_rep = cfg["리포트최소"] if cfg["리포트검증"] else 0.0
+    max_rep = cfg["리포트최대"] if cfg["리포트검증"] else 0.0
+    if min_rep > 0 and not (should_stop and should_stop()):
+        t0 = time.time()
+        found = art.verify_and_refine_segments(
+            found, words, total=total, min_report_sec=min_rep, max_report_sec=max_rep,
+            hit_ratio=cfg["판정하한"], min_len=cfg["최소길이"])
+        moved = [f for f in found if f.get("보정")]
+        if moved:
+            found = _snap_found_rows(ffmpeg, video, found, total=total, progress=progress,
+                                     only=moved)
+        need = [f for f in found if f.get("찾음") and f.get("재인식필요")]
+        precise_ran = False
+        if cfg["리포트정밀"] and cfg["켜기"] != "끄기" and need and not _was_cached:
+            found, words, wins = recheck_report_segments(
+                ffmpeg, video, S, words, found, total=total, progress=progress,
+                should_stop=should_stop, articles=articles, prompt=prompt_for(articles))
+            precise_ran = bool(wins)
+            if wins:
+                moved = [f for f in found if f.get("보정")]
+                if moved:
+                    found = _snap_found_rows(ffmpeg, video, found, total=total,
+                                             progress=progress, only=moved)
+        times["2차 검증"] = time.time() - t0
+        if progress:
+            note = " · 정밀 재인식" if precise_ran else (
+                " · 정밀 재인식은 캐시라 건너뜀" if (need and _was_cached) else "")
+            progress(f"2차 검증: 리포트 {min_rep:.0f}~{max_rep:.0f}초 기준으로 구간 {len(ok)}개 "
+                     f"다시 확인 — 보정 {len([f for f in found if f.get('보정')])}개" + note)
+            for line in art.verify_report_lines(found, min_report_sec=min_rep,
+                                                max_report_sec=max_rep):
+                progress(line)
     # 4) 신뢰도 판정 — 자동 업로드를 해도 되는 구간인지 (v1.5.0)
     found, reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
-                                     max_len=cfg["최대길이"], video=video)
+                                     max_len=cfg["최대길이"], video=video,
+                                     min_report_sec=min_rep, max_report_sec=max_rep)
     if progress:
         ok = [f for f in found if f.get("찾음")]
         for line in found_report_lines(found, source="기사"):
@@ -870,12 +988,14 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                 cut=(f" (전체 {fmt_clock(total)} 중 {fmt_clock(times['_재인식길이'])} 재인식)"
                      if times.get("_재인식길이") else ""))
         progress("단계별 소요: [1. 음성추출 {a:.1f}초] [2. 음성인식({who}) {b:.1f}초] "
-                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] · 합계 {tot:.1f}초{two}".format(
+                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] [5. 2차검증 {e:.1f}초] · "
+                 "합계 {tot:.1f}초{two}".format(
                      a=float(times.get("소리 추출") or 0.0),
                      who=engine_detail(engine),
                      b=float(times.get("받아쓰기") or 0.0),
                      c=float(times.get("기사 대조") or 0.0),
                      d=float(times.get("경계 맞춤") or 0.0),
+                     e=float(times.get("2차 검증") or 0.0),
                      tot=time.time() - t_all, two=two_step))
     return found
 
@@ -902,8 +1022,16 @@ def rematch(articles, words, S, hit_ratio=None, total=None, fps=30.0):
             use_cue=cfg["첫구간시보사용"], use_greet=cfg["첫구간멘트사용"],
             min_start=cfg["첫구간최소시각"], use_min=cfg["첫구간최소사용"],
             hit_ratio=cfg["판정하한"], min_len=cfg["최소길이"], max_len=cfg["최대길이"])
+    # v1.5.4 — 다시 판정해도 2차 검증은 그대로 (저장된 낱말만 쓰므로 빠릅니다)
+    min_rep = cfg["리포트최소"] if cfg["리포트검증"] else 0.0
+    max_rep = cfg["리포트최대"] if cfg["리포트검증"] else 0.0
+    if min_rep > 0:
+        found = art.verify_and_refine_segments(
+            found, words, total=total, min_report_sec=min_rep, max_report_sec=max_rep,
+            hit_ratio=cfg["판정하한"], min_len=cfg["최소길이"])
     found, _reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
-                                      max_len=cfg["최대길이"])
+                                      max_len=cfg["최대길이"],
+                                      min_report_sec=min_rep, max_report_sec=max_rep)
     return found
 
 
@@ -1167,7 +1295,8 @@ def analysis_config(S=None):
 
     돌려주는 값: {'켜기': '자동'|'켜기'|'끄기', '빠른모델': 'base', '여유': 45.0,
                 '일치하한': 0.60, '최소길이': 5.0, '최대길이': 600.0,
-                '낮아도올리기': False, '판정하한': 0.34}
+                '낮아도올리기': False, '판정하한': 0.34,
+                '리포트검증': True, '리포트최소': 80.0, '리포트최대': 300.0, '리포트정밀': True}
     """
     S = S or {}
     import article_segments as _art        # 부를 때만 (순환 불러오기 방지)
@@ -1205,7 +1334,13 @@ def analysis_config(S=None):
             "첫구간시보사용": _b(S.get("첫구간시보사용"), True),
             "첫구간시보": str(S.get("첫구간시보") or "").strip() or _art.OPENING_CUE,
             "첫구간멘트사용": _b(S.get("첫구간멘트사용"), True),
-            "첫구간멘트": str(S.get("첫구간멘트") or "").strip() or _art.OPENING_GREET}
+            "첫구간멘트": str(S.get("첫구간멘트") or "").strip() or _art.OPENING_GREET,
+            # v1.5.4 — 2차 검증 (리포트 최소·최대 길이 · 부족 시 정밀 재인식)
+            "리포트검증": _b(S.get("리포트검증사용"), True),
+            "리포트최소": num("리포트최소길이", _art.REPORT_MIN_LEN, 5.0, 600.0),
+            "리포트최대": max(num("리포트최소길이", _art.REPORT_MIN_LEN, 5.0, 600.0),
+                             num("리포트최대길이", _art.REPORT_MAX_LEN, 30.0, 1800.0)),
+            "리포트정밀": _b(S.get("리포트정밀재인식"), True)}
 
 
 def two_stage_plan(S=None, engine=None):

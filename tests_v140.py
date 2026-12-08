@@ -640,7 +640,9 @@ def test_articles():
         sm.whisper_available = real_avail
     check("엔진이 기사 2개 구간을 찾음", len([g for g in got if g.get("찾음")]) == 2, str(got))
     check("기사 글을 프롬프트로 넘김", any("어선" in p for p in seen_prompts), str(seen_prompts)[:80])
-    check("구간 찾기는 고속 옵션(fast=True)으로", bool(fast_flags) and all(fast_flags), str(fast_flags))
+    # v1.5.4 — 첫 받아쓰기는 고속, 2차 검증 뒤 정밀 재인식은 fast=False 가 맞습니다
+    check("구간 찾기는 고속 옵션(fast=True)으로", bool(fast_flags) and fast_flags[0] is True,
+          str(fast_flags))
 
     try:
         lm.find_articles(FF or "ffmpeg", "/tmp/x.mp4", {}, [])

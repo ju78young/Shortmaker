@@ -292,6 +292,20 @@ class LandscapePanel(tk.Frame):
         self.v["첫규칙멘트사용"] = bv("첫규칙멘트사용", lm._b(S.get("첫구간멘트사용"), True))
         self.v["첫규칙멘트"] = sv("첫규칙멘트",
                                   str(S.get("첫구간멘트") or "").strip() or art.OPENING_GREET)
+        # v1.5.4 — 2차 검증 (리포트 최소·최대 길이 · 부족 시 정밀 재인식). 값은 설정.ini 에 저장.
+        try:
+            _rep_min = float(S.get("리포트최소길이") or art.REPORT_MIN_LEN)
+        except (TypeError, ValueError):
+            _rep_min = art.REPORT_MIN_LEN
+        try:
+            _rep_max = float(S.get("리포트최대길이") or art.REPORT_MAX_LEN)
+        except (TypeError, ValueError):
+            _rep_max = art.REPORT_MAX_LEN
+        self.v["검증사용"] = bv("검증사용", lm._b(S.get("리포트검증사용"), True))
+        self.v["리포트최소"] = sv("리포트최소", f"{_rep_min:g}")
+        self.v["리포트최대"] = sv("리포트최대", f"{_rep_max:g}")
+        self.v["정밀재인식"] = bv("정밀재인식", lm._b(S.get("리포트정밀재인식"), True))
+        self._rep_save_job = None
         self._found_all = []
         self._words = None
         self._articles_used = []
@@ -851,6 +865,7 @@ class LandscapePanel(tk.Frame):
                                  command=self.load_articles_bundle))
         tools.add(uw.BigCheck(tools, text="범위 지정 인식", variable=self.v["범위지정"],
                               bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
+        self._build_report_verify(b)
         self._build_opening_rule(b)
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left").grid(row=3, column=0, sticky="ew", pady=(3, 0))
@@ -870,6 +885,114 @@ class LandscapePanel(tk.Frame):
         self._hide_if_empty(self.l_found, self.found_text)
         self._build_cand_panel(b)
         self._update_add_button()
+
+    def _build_report_verify(self, parent):
+        """[✓] 2차 검증 — 리포트 최소·최대 길이 · 부족 시 정밀 재인식 (v1.5.4)
+
+        1차로 구간을 찾은 뒤, 리포트는 보통 1분 20초 안팎이라는 점을 기준으로 **시작점과
+        끝지점을 한 번 더 따집니다.** 두 기사가 붙어 너무 길거나, 중간 문장에 걸려 너무
+        짧게 잎힌 구간을 다시 찾고, 그래도 부족하면 옵션에 따라 그 대역만 정밀 모델로
+        다시 읽습니다. 값은 바꾸는 즉시 설정.ini 에 저장됩니다(다음 실행에도 그대로).
+        """
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=2, column=0, sticky="ew", pady=(3, 0))
+        row = _flow(box, gap=6)
+        row.pack(fill="x")
+        self.cb_report = uw.BigCheck(row, text="2차 검증", variable=self.v["검증사용"],
+                                     bg=CARD, fg=TEXT, font=F_SMALL, pady=1)
+        row.add(self.cb_report)
+        row.add(tk.Label(row, text="리포트 최소", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_rep_min = ttk.Entry(row, textvariable=self.v["리포트최소"], width=4,
+                                   font=F_SMALL, justify="center")
+        row.add(self.e_rep_min)
+        row.add(tk.Label(row, text="초", bg=CARD, fg=MUTED, font=F_SMALL))
+        row.add(tk.Label(row, text="최대", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_rep_max = ttk.Entry(row, textvariable=self.v["리포트최대"], width=4,
+                                   font=F_SMALL, justify="center")
+        row.add(self.e_rep_max)
+        row.add(tk.Label(row, text="초", bg=CARD, fg=MUTED, font=F_SMALL))
+        row2 = _flow(box, gap=6)
+        row2.pack(fill="x", pady=(1, 0))
+        self.cb_rep_precise = uw.BigCheck(row2, text="부족 시 정밀 재인식",
+                                          variable=self.v["정밀재인식"],
+                                          bg=CARD, fg=TEXT, font=F_SMALL, pady=1)
+        row2.add(self.cb_rep_precise)
+        self.l_rep_hint = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                                   justify="left")
+        self.l_rep_hint.pack(fill="x", pady=(2, 0))
+        try:
+            uw.bind_wrap(self.l_rep_hint, margin=40, lo=200)
+        except Exception:
+            pass
+        for key in ("검증사용", "리포트최소", "리포트최대", "정밀재인식"):
+            self.v[key].trace_add("write", lambda *_a: self._on_report_opt_change())
+        self._sync_report_verify()
+
+    def report_options(self):
+        """화면의 2차 검증 값 → {'사용','최소','최대','정밀'} (범위 안으로 다듬어서)"""
+        def num(key, default):
+            try:
+                return float(str(self.v[key].get()).strip().replace("%", ""))
+            except (TypeError, ValueError):
+                return float(default)
+        lo = max(5.0, min(600.0, num("리포트최소", art.REPORT_MIN_LEN)))
+        hi = max(30.0, min(1800.0, num("리포트최대", art.REPORT_MAX_LEN)))
+        if hi < lo:
+            hi = lo
+        return {"사용": bool(self.v["검증사용"].get()), "최소": lo, "최대": hi,
+                "정밀": bool(self.v["정밀재인식"].get())}
+
+    def _on_report_opt_change(self):
+        """값을 바꾸면 안내 줄을 갱신하고 0.7초 뒤 설정.ini 에 저장 (v1.5.4)"""
+        self._sync_report_verify()
+        try:
+            if self._rep_save_job is not None:
+                self.after_cancel(self._rep_save_job)
+            self._rep_save_job = self.after(700, self._save_report_opts)
+        except Exception:
+            self._save_report_opts()
+
+    def _save_report_opts(self):
+        """2차 검증 옵션을 설정.ini [가로영상] 에 바로 저장 — 다음 실행에도 그대로"""
+        self._rep_save_job = None
+        opt = self.report_options()
+        try:
+            lm.save_land_settings({"리포트검증사용": opt["사용"],
+                                   "리포트최소길이": opt["최소"],
+                                   "리포트최대길이": opt["최대"],
+                                   "리포트정밀재인식": opt["정밀"]})
+        except Exception as e:
+            try:
+                self.app.log(f"※ 2차 검증 설정을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+
+    def _sync_report_verify(self):
+        """켜고 끈 상태·입력값을 안내 줄에 반영 (v1.5.4)"""
+        try:
+            on = bool(self.v["검증사용"].get())
+            precise = bool(self.v["정밀재인식"].get())
+            lo, hi = self.report_options()["최소"], self.report_options()["최대"]
+            for w in (self.cb_report, self.cb_rep_precise):
+                try:
+                    w.configure(fg=(TEXT if on else "#a8b2bf"))
+                except Exception:
+                    pass
+            for w in (self.e_rep_min, self.e_rep_max):
+                w.configure(state=("normal" if on else "disabled"))
+            if not on:
+                self.l_rep_hint.configure(
+                    text="2차 검증을 끄면 1차로 찾은 시작·끝을 그대로 씁니다.")
+                return
+            msg = (f"리포트가 {lo:g}초보다 짧거나 {hi:g}초보다 길면 구간의 시작·끝을 "
+                   f"다시 찾습니다")
+            if precise:
+                msg += " · 그래도 부족하면 그 대역만 정밀 모델로 한 번 더 확인합니다."
+            else:
+                msg += " (정밀 재인식은 꺼져 있습니다)."
+            self.l_rep_hint.configure(text=msg)
+        except Exception:
+            pass
 
     def _build_opening_rule(self, parent):
         """[✓] 첫 구간 오프닝 규칙 — 조건 세 가지를 각각 켜고 끕니다 (v1.5.1)
@@ -3060,6 +3183,12 @@ class LandscapePanel(tk.Frame):
         S["첫구간시보"] = rule["시보"]
         S["첫구간멘트사용"] = bool(rule["멘트사용"])
         S["첫구간멘트"] = rule["멘트"]
+        # v1.5.4 — 2차 검증 옵션도 함께 저장
+        rep = self.report_options()
+        S["리포트검증사용"] = bool(rep["사용"])
+        S["리포트최소길이"] = rep["최소"]
+        S["리포트최대길이"] = rep["최대"]
+        S["리포트정밀재인식"] = bool(rep["정밀"])
         # v1.4.0 — 쇼츠 탭의 [편집] 옵션(무음 컷·음량·출력 검증)을 함께 넘깁니다
         try:
             main = self.app.settings() if hasattr(self.app, "settings") else {}

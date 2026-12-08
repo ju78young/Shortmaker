@@ -1037,6 +1037,213 @@ def tidy_found(found, total=None, min_len=8.0, max_len=300.0):
     return ok + misses
 
 
+# ================================================================ 2차 검증 (v1.5.4)
+# 왜 필요한가
+#   1차 매칭은 기사 문장과 음성이 **가장 잘 맞는 자리**를 잡습니다. 그런데 방송 리포트는
+#   같은 문구를 예고·중간·클로징에서 되풀이하고, 받아쓰기가 조금 어긋나면 시작이나 끝이
+#   옆 문장으로 밀립니다. 그래서 25초짜리 짧은 구간이나, 두 기사가 한 구간으로 붙은
+#   4~5분짜리 구간이 생깁니다. 뉴스 리포트는 보통 1분 20초 안팎이므로, 1차 결과를
+#   **리포트 길이 기준으로 한 번 더 따져** 시작점·끝지점을 다시 찾습니다.
+#
+#   a) 끝지점 — 짧거나(최소 미만) 길거나(최대 초과) 끝 앵커 일치율이 낮으면,
+#      start + 최소×0.8 이후 ~ 다음 구간 시작 전(또는 start+최대)에서 끝 문장을 다시 찾습니다.
+#   b) 시작점 — 앞 구간과 겹치거나 짧으면,
+#      max(앞 구간 끝, end-300) ~ end - 최소×0.8 에서 시작 문장을 다시 찾습니다.
+#   c) 그래도 부족하면 `재인식필요` 표시 → landscape_maker 가 그 대역만 정밀 모델로 다시 읽습니다.
+#   d) 보정 결과는 f['2차검증']·f['원래시작']·f['원래끝'] 에 남아 진행 기록에 그대로 찍힙니다.
+REPORT_MIN_LEN = 80.0        # 기본 리포트 최소 길이(초) — 화면에서 바꿀 수 있습니다
+REPORT_MAX_LEN = 300.0       # 기본 리포트 최대 길이(초) — 두 기사가 붙는 것을 거릅니다
+REPORT_MIN_RATIO = 0.8       # 끝 문장은 start + 최소×0.8 이후에서 다시 찾습니다
+REPORT_TAIL_LOW = 0.45       # 끝 앵커 일치율이 이보다 낮으면 끝자리를 다시 봅니다
+REPORT_LOOK_BACK = 300.0     # 시작을 되짚어 볼 최대 거리(초)
+
+
+def _pick_hit(hits, early=True, same=0.05):
+    """후보 중 가장 잘 맞는 자리 — 점수가 비슷하면 앞(early)/뒤 자리"""
+    if not hits:
+        return None
+    best = max(float(h[2]) for h in hits)
+    near = [h for h in hits if float(h[2]) >= best - float(same)]
+    near.sort(key=lambda h: float(h[0]) if early else -float(h[0]))
+    return near[0]
+
+
+def _band(lo, hi):
+    """검색 대역 — 뒤집히면 None (찾을 필요 없음)"""
+    try:
+        lo, hi = float(lo), float(hi)
+    except (TypeError, ValueError):
+        return None
+    if hi <= lo + 0.5:
+        return None
+    return lo, hi
+
+
+def verify_and_refine_segments(found, words, total=None, min_report_sec=REPORT_MIN_LEN,
+                               max_report_sec=REPORT_MAX_LEN, hit_ratio=HIT_RATIO,
+                               min_len=8.0):
+    """1차로 찾은 구간들의 시작점·끝지점 2차 검증 (v1.5.4)
+
+    · 모든 '찾은' 구간을 차례로 보며, 리포트 길이 기준에 어긋난 곳만 다시 찾습니다.
+    · min_report_sec 가 0 이하이면 검증을 하지 않고 그대로 돌려줍니다(옵션 끄기).
+    · 보정한 구간에는 f['보정']=True, f['2차검증']=[설명…], f['원래시작']/f['원래끝'] 이 붙습니다.
+    · 아직 짧거나·길거나·한쪽 앵커가 없으면 f['재인식필요']=True (정밀 재인식 대상).
+    돌려주는 값: found (같은 목록 — 행을 고쳐 돌려줍니다)
+    """
+    rows = list(found or [])
+    try:
+        min_sec = max(0.0, float(min_report_sec or 0.0))
+    except (TypeError, ValueError):
+        min_sec = 0.0
+    try:
+        max_sec = max(0.0, float(max_report_sec or 0.0))
+    except (TypeError, ValueError):
+        max_sec = 0.0
+    if max_sec and max_sec < min_sec:
+        max_sec = min_sec
+    ok = sorted([f for f in rows if f.get("찾음")],
+                key=lambda f: (int(f.get("no") or 0), float(f.get("start") or 0.0)))
+    for f in ok:                        # 이번에 다시 판정하므로 지난 표시는 지웁니다
+        f["2차검증"] = []
+        f["보정"] = False
+        f["재인식필요"] = False
+        f["재인식범위"] = None
+    if not ok or min_sec <= 0.0 or not words:
+        return rows
+    lim = max(HIT_RATIO_MIN, min(HIT_RATIO_MAX, float(hit_ratio or HIT_RATIO)))
+    for i, f in enumerate(ok):
+        prev_end = float(ok[i - 1].get("end") or 0.0) if i else 0.0
+        nxt = float(ok[i + 1].get("start") or 0.0) if i + 1 < len(ok) else None
+        if nxt is None and total:
+            nxt = float(total)
+        start0 = float(f.get("start") or 0.0)
+        end0 = float(f.get("end") or 0.0)
+        start, end = start0, end0
+        head = str(f.get("시작앵커") or "").strip()
+        tail = str(f.get("끝앵커") or "").strip()
+        notes = []
+        for _round in range(2):          # 끝 → 시작 → (길이가 바뀌었으면) 끝 한 번 더
+            moved = False
+            dur = end - start
+            short = dur < min_sec - 0.5
+            long = bool(max_sec) and dur > max_sec + 0.5
+            weak_tail = ((not f.get("끝문장찾음"))
+                         or float(f.get("끝일치") or 0.0) < REPORT_TAIL_LOW)
+            if (short or long or weak_tail) and normalize(tail):
+                lo = start + min_sec * REPORT_MIN_RATIO
+                hi = nxt - 0.2 if nxt else None
+                if max_sec:
+                    hi = min(hi, start + max_sec) if hi else start + max_sec
+                band = _band(lo, hi)
+                if band:
+                    hits = _phrase_anywhere(phrase_variants(tail), words, floor=band[0],
+                                            ceil=band[1], hit_ratio=lim)
+                    pick = _pick_hit(hits, early=True)
+                    if pick and abs(float(pick[1]) - end) > 1.0:
+                        notes.append(f"끝 {clock(end)} → {clock(pick[1])}"
+                                     f"(끝 문장 {_pct(pick[2])})")
+                        end = float(pick[1])
+                        f["끝일치"] = round(float(pick[2]), 3)
+                        f["끝문장찾음"] = True
+                        moved = True
+            dur = end - start
+            short = dur < min_sec - 0.5
+            overlap = start < prev_end - 0.2
+            if (short or overlap) and normalize(head):
+                lo = max(prev_end, end - REPORT_LOOK_BACK)
+                hi = end - min_sec * REPORT_MIN_RATIO
+                band = _band(lo, hi)
+                if band:
+                    hits = _phrase_anywhere(phrase_variants(head), words, floor=band[0],
+                                            ceil=band[1], hit_ratio=lim)
+                    pick = _pick_hit(hits, early=True)
+                    if pick and abs(float(pick[0]) - start) > 1.0:
+                        notes.append(f"시작 {clock(start)} → {clock(pick[0])}"
+                                     f"(시작 문장 {_pct(pick[2])})")
+                        start = float(pick[0])
+                        f["시작일치"] = round(float(pick[2]), 3)
+                        f["첫문장찾음"] = True
+                        moved = True
+            if not moved:
+                break
+        if abs(end - end0) > 0.01 or abs(start - start0) > 0.01:
+            f["원래시작"], f["원래끝"] = round(start0, 2), round(end0, 2)
+            f["start"], f["end"] = round(max(0.0, start), 2), round(max(0.0, end), 2)
+            f["보정"] = True
+            f["2차검증"] = notes
+        dur = float(f.get("end") or 0.0) - float(f.get("start") or 0.0)
+        why = []
+        if dur < min_sec - 0.5:
+            why.append(f"{min_sec:.0f}초 미만")
+        if max_sec and dur > max_sec + 0.5:
+            why.append(f"{max_sec:.0f}초 초과")
+        if not f.get("첫문장찾음"):
+            why.append("시작 앵커 없음")
+        if not f.get("끝문장찾음"):
+            why.append("끝 앵커 없음")
+        f["재인식필요"] = bool(why)
+        f["재인식이유"] = why
+    # 길이 상한으로 끝을 **잘라 내지 않습니다** — 앵커 없이 끝을 지어내면 그게 더 위험합니다.
+    #   최대 초과는 그대로 두고 '재인식필요/검토 필요'로 남깁니다.
+    return tidy_found(rows, total=total, min_len=min_len, max_len=REVIEW_MAX_LEN)
+
+
+def report_recheck_windows(found, total=None, min_report_sec=REPORT_MIN_LEN,
+                           max_report_sec=REPORT_MAX_LEN, pad=15.0):
+    """정밀 모델로 다시 읽을 대역 — 2차 검증 뒤에도 부족한 구간 주변 (v1.5.4)
+
+    · 시작 조금 앞 ~ (구간 끝, 또는 시작+최소길이) 뒤까지를 한 창으로 잡습니다.
+    · 겹치는 창은 하나로 합칩니다. 영상 밖으로 나가지 않습니다.
+    """
+    out = []
+    for f in found or []:
+        if not (f.get("찾음") and f.get("재인식필요")):
+            continue
+        a = float(f.get("start") or 0.0)
+        b = float(f.get("end") or 0.0)
+        want = max(float(min_report_sec or 0.0), b - a)
+        if max_report_sec:
+            want = min(want, float(max_report_sec))
+        lo = max(0.0, a - float(pad))
+        hi = max(b + float(pad), a + want + float(pad))
+        if total:
+            hi = min(float(total), hi)
+        if hi - lo >= 5.0:
+            out.append((round(lo, 2), round(hi, 2)))
+    out.sort()
+    merged = []
+    for a, b in out:
+        if merged and a <= merged[-1][1] + 0.5:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def verify_report_lines(found, min_report_sec=REPORT_MIN_LEN,
+                        max_report_sec=REPORT_MAX_LEN):
+    """2차 검증 결과 → 진행 기록 줄 (v1.5.4)
+
+    예) '· 2차 검증 보정: 구간 2 (1:05~1:30 → 1:05~2:25) — 끝 1:30 → 2:25(끝 문장 91%)'
+    """
+    out = []
+    rows = sorted([f for f in found or [] if f.get("찾음")],
+                  key=lambda f: int(f.get("no") or 0))
+    for f in rows:
+        notes = f.get("2차검증") or []
+        if f.get("보정") and notes:
+            out.append(
+                f"  · 2차 검증 보정: 구간 {f.get('no')} "
+                f"({clock(f.get('원래시작', f.get('start')))}~{clock(f.get('원래끝', f.get('end')))} → "
+                f"{clock(f.get('start'))}~{clock(f.get('end'))}) — " + " · ".join(notes))
+        if f.get("재인식필요"):
+            dur = float(f.get("end") or 0.0) - float(f.get("start") or 0.0)
+            out.append(f"  · 2차 검증: 구간 {f.get('no')} ({dur:.0f}초) 이 아직 기준에 못 미칩니다"
+                       f" ({' · '.join(f.get('재인식이유') or [])}) — 주변 대역을 정밀 모델로 "
+                       "다시 확인합니다")
+    return out
+
+
 # ================================================================ 신뢰도 판정 (v1.5.0)
 # 자동 업로드는 사람이 화면을 보지 않는 사이에 일어납니다. 그래서 구간을 잘라 올리기 전에
 # "이 구간을 정말 믿을 수 있는가"를 따져, 조금이라도 어긋나면 자르기만 하고 업로드는
@@ -1056,13 +1263,16 @@ def _pct(v):
 
 
 def judge_confidence(f, lower=REVIEW_LOWER, min_len=REVIEW_MIN_LEN, max_len=REVIEW_MAX_LEN,
-                     margin=REVIEW_MARGIN, prev_end=None):
+                     margin=REVIEW_MARGIN, prev_end=None,
+                     min_report_sec=0.0, max_report_sec=0.0):
     """구간 하나 → (자동 진행 가능?, 이유 목록, 판정에 쓴 값)
 
     · 시작·끝 앵커 일치율이 설정 하한(기본 60%) 이상
     · 구간 길이가 정상 범위(기본 5초~10분)
     · 시작 < 끝, 앞 구간과 겹치지 않음
     · 시작 앵커가 여러 곳에서 들렸다면 고른 자리가 다른 자리보다 분명히 높음
+    · v1.5.4 — 리포트 최소 길이(기본 80초)보다 짧거나 최대 길이(기본 300초)보다 길면
+      자동 업로드에서 빼고 '검토 필요'로 남깁니다(0 이면 그 기준은 쓰지 않음).
     """
     reasons = []
     start, end = f.get("start"), f.get("end")
@@ -1089,6 +1299,21 @@ def judge_confidence(f, lower=REVIEW_LOWER, min_len=REVIEW_MIN_LEN, max_len=REVI
         reasons.append(f"구간이 너무 짧습니다 ({vals['길이']:.0f}초 < {float(min_len):.0f}초)")
     elif vals["길이"] > float(max_len):
         reasons.append(f"구간이 너무 깁니다 ({vals['길이']:.0f}초 > {float(max_len):.0f}초)")
+    # 2b) v1.5.4 — 리포트 길이 기준 (뉴스 리포트는 보통 80초 안팎)
+    try:
+        rep_min = max(0.0, float(min_report_sec or 0.0))
+    except (TypeError, ValueError):
+        rep_min = 0.0
+    try:
+        rep_max = max(0.0, float(max_report_sec or 0.0))
+    except (TypeError, ValueError):
+        rep_max = 0.0
+    if end > start and rep_min and vals["길이"] < rep_min - 0.5:
+        reasons.append(f"리포트 {rep_min:.0f}초 미만 — 시작/끝 확인 필요 "
+                       f"({vals['길이']:.0f}초)")
+    if end > start and rep_max and vals["길이"] > rep_max + 0.5:
+        reasons.append(f"리포트 {rep_max:.0f}초 초과 — 두 기사가 분여 있는지 확인 필요 "
+                       f"({vals['길이']:.0f}초)")
     # 3) 앞 구간과 겹침
     try:
         if prev_end is not None and start < float(prev_end) - 0.2:
@@ -1109,10 +1334,12 @@ def judge_confidence(f, lower=REVIEW_LOWER, min_len=REVIEW_MIN_LEN, max_len=REVI
 
 
 def judge_found(found, lower=REVIEW_LOWER, min_len=REVIEW_MIN_LEN,
-                max_len=REVIEW_MAX_LEN, margin=REVIEW_MARGIN, video=None):
+                max_len=REVIEW_MAX_LEN, margin=REVIEW_MARGIN, video=None,
+                min_report_sec=0.0, max_report_sec=0.0):
     """찾은 구간 전체 → 각 구간에 자동 진행 여부를 붙이고 검토 목록을 만든다
 
     돌려주는 값: (found, 검토목록) — 검토목록은 자동 진행이 안 되는 구간만
+    v1.5.4 — `min_report_sec`/`max_report_sec` 를 주면 리포트 길이 기준도 함께 판정합니다.
     """
     rows = list(found or [])
     reviews = []
@@ -1122,7 +1349,9 @@ def judge_found(found, lower=REVIEW_LOWER, min_len=REVIEW_MIN_LEN,
     for f in ok_rows:
         ok, reasons, vals = judge_confidence(f, lower=lower, min_len=min_len,
                                             max_len=max_len, margin=margin,
-                                            prev_end=prev_end)
+                                            prev_end=prev_end,
+                                            min_report_sec=min_report_sec,
+                                            max_report_sec=max_report_sec)
         f["자동진행"] = bool(ok)
         f["검토이유"] = list(reasons)
         f.update(vals)
