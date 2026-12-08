@@ -22,6 +22,7 @@ import tkinter as tk
 
 import shorts_maker as sm
 import landscape_maker as lm
+import cohere_stt as cohere_stt      # v1.5.5 — 선택형 음성 엔진(Cohere 2.0 / Nano)
 import article_segments as art
 import thumbnail_maker as tm
 import youtube_uploader as yu
@@ -216,6 +217,10 @@ class LandscapePanel(tk.Frame):
         self.v["sub"] = bv("sub", S["자막사용"])
         # v1.4.1 — 음성 인식 모델 (자동 / tiny / base / small / medium / large-v3-turbo / large-v3)
         self.v["model"] = sv("model", str(S.get("모델") or "자동"))
+        # v1.5.5 — 음성 엔진 (설정.ini [자막] 한 곳 · 쇼츠 탭과 같은 값)
+        self.v["engine"] = sv("engine", cohere_stt.LABEL.get(
+            cohere_stt.normalize(st.get("engine", S.get("음성엔진"))),
+            cohere_stt.LABEL["whisper"]))
         self.v["style"] = tk.StringVar(value=STYLE_LABELS.get(S["자막스타일"], list(STYLE_LABELS)[0]))
         self.v["size"] = sv("size", S["글자크기"])
         self.v["color"] = sv("color", S["글자색"])
@@ -1643,13 +1648,27 @@ class LandscapePanel(tk.Frame):
                         fg=TEXT, font=F_BODY).grid(row=1, column=0, columnspan=2, sticky="w",
                                                    pady=(0, 4))
         # 음성 인식 모델 — 고르면 '받아졌는지'를 바로 보여 주고, 없으면 [⬇ 모델 받기] (v1.4.2)
+        # v1.5.5 — 그위에 음성 엔진 줄 (Whisper / Cohere 2.0 / Cohere 2.0 Nano)
+        erow = _flow(b, gap=6)
+        erow.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        erow.add(tk.Label(erow, text="음성 엔진", bg=CARD, fg=TEXT, font=F_BOLD))
+        v["engine"].set(cohere_stt.cb_label(self.engine_key(), self._compact))
+        self.cb_engine = ttk.Combobox(erow, textvariable=v["engine"], state="readonly",
+                                      width=(20 if self._compact else 34), font=F_SMALL,
+                                      values=cohere_stt.cb_labels(self._compact))
+        erow.add(self.cb_engine)
+        self.cb_engine.bind("<<ComboboxSelected>>", lambda _e: self.on_engine())
+        self.b_cohere_install = ttk.Button(erow, text="Cohere 환경 설치",
+                                           command=self.install_cohere_env)
+        self._cohere_btn_row = erow
         mrow = tk.Frame(b, bg=CARD)
-        mrow.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        mrow.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         # v1.5.2 — 한 줄로: 모델 [small] [⬇ 모델 받기] (폭이 모자라면 FlowRow 가 아래 줄로)
         btnrow = _flow(mrow, gap=6)
         btnrow.pack(fill="x")
         self._model_btnrow = btnrow
-        btnrow.add(tk.Label(btnrow, text="모델", bg=CARD, fg=TEXT, font=F_BOLD))
+        self.l_model_caption = tk.Label(btnrow, text="모델", bg=CARD, fg=TEXT, font=F_BOLD)
+        btnrow.add(self.l_model_caption)
         self.cb_model = ttk.Combobox(btnrow, textvariable=v["model"],
                                      width=(12 if self._compact else 15), font=F_BODY,
                                      values=list(MODEL_CHOICES))
@@ -1666,7 +1685,7 @@ class LandscapePanel(tk.Frame):
         self.b_model_cancel_row = btnrow
         self.l_model_note = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                                      justify="left", wraplength=400)
-        self.l_model_note.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.l_model_note.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         uw.bind_wrap(self.l_model_note, margin=60, lo=240)
         self._model_cancel_shown = False
         try:
@@ -1677,7 +1696,7 @@ class LandscapePanel(tk.Frame):
 
         # v1.4.5 — 모양·크기·색은 [▸ 자막 모양] 으로 접어 둔다 (3단은 기본 접힘)
         self._style_box = tk.Frame(b, bg=CARD)
-        self._style_box.grid(row=4, column=0, columnspan=2, sticky="ew")
+        self._style_box.grid(row=5, column=0, columnspan=2, sticky="ew")
         row1 = tk.Frame(self._style_box, bg=CARD)
         row1.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         tk.Label(row1, text="모양", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
@@ -1719,7 +1738,7 @@ class LandscapePanel(tk.Frame):
         else:
             self.b_style = ttk.Button(b, text="▾ 자막 모양 접기", width=14,
                                       command=self._toggle_style_box)
-        self.b_style.grid(row=5, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        self.b_style.grid(row=6, column=0, columnspan=2, sticky="w", pady=(2, 0))
         if self._compact:
             self._style_box.grid_remove()
         self._register("subtitle", b)
@@ -1741,6 +1760,23 @@ class LandscapePanel(tk.Frame):
         """지금 어떤 모델이 어느 엔진으로 도는지 + 받아져 있는지 한 줄로 (v1.4.4)"""
         try:
             raw = self.v["model"].get().strip()
+            eng_key = self.engine_key()
+            if cohere_stt.is_cohere({"음성엔진": eng_key}):         # v1.5.5
+                rows = cohere_stt.status_lines({"음성엔진": eng_key}, allow_probe=False)
+                if cohere_stt.cached_env() is None:
+                    cohere_stt.probe_async(
+                        done=lambda: self.app.q.put(("call", self.refresh_model_note)))
+                if rows:
+                    head, ok, tail = rows
+                    self.l_model_note.configure(text=f"{head}\n{tail}",
+                                                fg=(GO if ok else HEAD))
+                self._show_cohere_ui()
+            self.refresh_model_buttons()
+            if eng_key != "whisper":
+                if save:
+                    self.save_engine(save_state=True)
+                return
+            self._show_whisper_ui()
             accel = getattr(self.app, "_model_accel", lambda: "자동")()
             st = sm.model_state(raw, {"모델": raw, "가속": accel})
             pick = "자동" if raw.lower() in sm.AUTO_WORDS else "직접 선택"
@@ -1790,6 +1826,149 @@ class LandscapePanel(tk.Frame):
     def on_style(self):
         self.app.schedule_preview()
         self.app.sync_style_controls()
+
+    # ---- v1.5.5 음성 엔진 (Whisper / Cohere 2.0 / Cohere 2.0 Nano)
+    def engine_key(self):
+        try:
+            return cohere_stt.key_of(self.v["engine"].get())
+        except Exception:
+            return "whisper"
+
+    def save_engine(self, save_state=False):
+        """고른 엔진을 설정.ini [자막] 에 바로 저장 — 쇼츠 탭과 같은 값 (v1.5.5)"""
+        key = self.engine_key()
+        try:
+            sm.save_speech_engine(key)
+        except Exception as e:
+            try:
+                self.app.log(f"  ※ 설정.ini 에 음성 엔진을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+        if save_state:
+            try:
+                self.app.save_state()
+            except Exception:
+                pass
+
+    def on_engine(self):
+        """음성 엔진 콤보를 바꿨을 때"""
+        key = self.engine_key()
+        try:
+            self.v["engine"].set(cohere_stt.cb_label(key, self._compact))
+        except Exception:
+            pass
+        try:
+            self.app.log(f"  · 음성 엔진: {cohere_stt.LABEL.get(key, key)}"
+                         + ("" if key == "whisper" else " — 기사 힌트 프롬프트 미지원 · CUDA GPU 권장"))
+        except Exception:
+            pass
+        self.save_engine(save_state=True)
+        self.refresh_model_note()
+        try:                    # 쇼츠 탭의 콤보도 같은 값으로
+            app_engine = getattr(self.app, "v_engine", None)
+            if app_engine is not None:
+                app_engine.set(cohere_stt.cb_label(key, getattr(self.app, "_engine_narrow", False)))
+            self.app.refresh_model_note()
+        except Exception:
+            pass
+
+    def sync_engine(self, label):
+        """쇼츠 탭에서 엔진을 바꿨을 때 이 탭도 따라 바꿉니다 (v1.5.5)"""
+        try:
+            self.v["engine"].set(cohere_stt.cb_label(cohere_stt.key_of(label), self._compact))
+            self.refresh_model_note()
+        except Exception:
+            pass
+
+    def _show_cohere_ui(self):
+        """Cohere — Whisper 모델 칸·[모델 받기]는 잠그고 [Cohere 환경 설치] 보임 (v1.5.5)"""
+        try:
+            self.cb_model.configure(state="disabled")
+        except Exception:
+            pass
+        try:
+            self.l_model_caption.configure(text="모델 (Whisper 전용)")
+        except Exception:
+            pass
+        try:
+            row = getattr(self, "_model_btnrow", None)
+            if row is not None and hasattr(row, "remove") and \
+                    self.b_model_dl in getattr(row, "_items", [self.b_model_dl]):
+                row.remove(self.b_model_dl)
+        except Exception:
+            pass
+        try:
+            row = getattr(self, "_cohere_btn_row", None)
+            if row is not None and hasattr(row, "add"):
+                if self.b_cohere_install not in getattr(row, "_items", [self.b_cohere_install]):
+                    row.add(self.b_cohere_install)
+        except Exception:
+            pass
+
+    def _show_whisper_ui(self):
+        """Whisper — 잠갔던 모델 칸·[⬇ 모델 받기]를 되살립니다 (v1.5.5)"""
+        try:
+            self.cb_model.configure(state="normal")
+        except Exception:
+            pass
+        try:
+            self.l_model_caption.configure(text="모델")
+        except Exception:
+            pass
+        try:
+            row = getattr(self, "_model_btnrow", None)
+            if row is not None and hasattr(row, "add"):
+                if self.b_model_dl not in getattr(row, "_items", [self.b_model_dl]):
+                    row.add(self.b_model_dl)
+        except Exception:
+            pass
+        try:
+            row = getattr(self, "_cohere_btn_row", None)
+            if row is not None and hasattr(row, "remove"):
+                if self.b_cohere_install in getattr(row, "_items", []):
+                    row.remove(self.b_cohere_install)
+        except Exception:
+            pass
+
+    def install_cohere_env(self):
+        """[Cohere 환경 설치] — torch·transformers(main)·torchaudio 를 venv 에 (v1.5.5)"""
+        app = self.app
+        if getattr(app, "_cohere_install", None) is not None:
+            messagebox.showinfo("Cohere 환경", "이미 설치 중입니다 — 진행 기록을 봐 주세요.")
+            return
+        vd = cohere_stt.venv_dir()
+        size = cohere_stt.MODEL_SIZE_GB.get(self.engine_key(), "수 GB")
+        if not messagebox.askyesno(
+                "Cohere 환경 설치",
+                "Cohere 음성 인식을 쓰려면 torch·transformers 최신판을 한 번 받아야 합니다.\n\n"
+                f"· 설치 위치: {vd}\n· 내려받는 양: 약 2~3GB (처음 한 번, 몇 분~십여 분)\n"
+                f"· 모델 무게 {size} 는 첫 인식 때 따로 받습니다.\n\n지금 설치할까요?"):
+            return
+        app._cohere_install = {"stop": threading.Event()}
+        try:
+            self.b_cohere_install.configure(text="설치 중… (진행 기록)")
+        except Exception:
+            pass
+        app.log(f"━━ Cohere 환경 설치 시작 — {vd}")
+
+        def done(res):
+            def ui():
+                app._cohere_install = None
+                try:
+                    self.b_cohere_install.configure(text="Cohere 환경 설치")
+                except Exception:
+                    pass
+                if res.get("ok"):
+                    app.log("✔ Cohere 환경 준비 완료 — " + cohere_stt.describe({"음성엔진": self.engine_key()}))
+                else:
+                    app.log(f"✖ Cohere 환경 설치 실패: {res.get('error') or ''}")
+                self.refresh_model_note()
+            try:
+                app.q.put(("call", ui))
+            except Exception:
+                pass
+        cohere_stt.install_async(say=app.log, done=done,
+                                 should_stop=app._cohere_install["stop"].is_set)
 
     def pick_sub_font(self):
         self.app.pick_font(self.v_sfont, "자막")
@@ -2931,12 +3110,11 @@ class LandscapePanel(tk.Frame):
                                    "구간 카드에 기사 원고를 먼저 넣어 주세요.\n"
                                    "[📄 .txt] 또는 [📄 기사 여러 개]")
             return
-        if not sm.whisper_available():
-            messagebox.showwarning("기사로 구간 찾기",
-                                   "음성 인식(faster-whisper)이 없습니다.\n"
-                                   "'실행.bat' 또는 [구성요소 설치]로 먼저 받아 주세요.")
-            return
         S = self.settings()
+        if not sm.speech_available(S):
+            messagebox.showwarning("기사로 구간 찾기",
+                                   lm._no_engine_message(S, "음성 인식을 돌릴 수 없습니다"))
+            return
         self._auto_start = bool(auto_start)
         self._found_source = "기사"
         self._found = []
@@ -3165,6 +3343,7 @@ class LandscapePanel(tk.Frame):
             "자막여백": num(self.v["gap"].get(), 0, 300, 56),
             "최대글자": int(num(self.v["maxchars"].get(), 8, 60, 24)),
             "모델": self.v["model"].get().strip() or "자동",
+            "음성엔진": self.engine_key(),          # v1.5.5 — Whisper / Cohere 2.0 / Nano
             "유튜브공개": next((k for k, v in PRIVACY_LABELS.items() if v == self.v["privacy"].get()),
                              "private"),
             "유튜브설명": self.v["desc"].get().strip(),

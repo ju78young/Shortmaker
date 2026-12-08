@@ -78,6 +78,7 @@ sys.excepthook = lambda tp, val, tb: print("".join(traceback.format_exception(tp
 # 프로그램 파일은 하나라도 빠지면 창이 뜨지 않습니다 → 실패하면 이유를 남기고 알려 줍니다
 try:
     import shorts_maker as sm  # noqa: E402
+    import cohere_stt as cohere_stt  # noqa: E402  v1.5.5 — 선택형 음성 엔진(Cohere 2.0 / Nano)
     import license_manager as lic  # noqa: E402   정품 인증
     import license_ui as lic_ui  # noqa: E402      인증 창·글꼴 안내 창
     import mode_ui  # noqa: E402                  v1.2.2 — 구간 4개 · 썸네일 17종 · 16:9 유튜브 받기
@@ -641,6 +642,10 @@ class App:
         self.v_crop_b = tk.StringVar(value=str(st.get("crop_bottom", f"{S['아래자르기']:g}")))
         self.v_barh = tk.StringVar(value=str(st.get("bar_h", S["바높이"])))
         self.v_model = tk.StringVar(value=st.get("model", S["모델"]))
+        # v1.5.5 — 음성 엔진 (Whisper 기본 / Cohere 2.0 / Cohere 2.0 Nano)
+        self.v_engine = tk.StringVar(
+            value=cohere_stt.LABEL.get(cohere_stt.normalize(st.get("engine", S.get("음성엔진"))),
+                                       cohere_stt.LABEL["whisper"]))
         self.v_edit = tk.BooleanVar(value=st.get("edit_subs", True))
         self.v_srt = tk.BooleanVar(value=st.get("save_srt", S["srt저장"]))
         self.v_watch = tk.BooleanVar(value=bool(st.get("watch", False)))
@@ -3268,6 +3273,27 @@ class App:
                     variable=self.v_sub, bg=CARD, fg=TEXT, font=F_BODY).pack(side="top", anchor="w")
         uw.BigCheck(top, text="반응형 (말하는 단어 강조 + 톡 나타나기)", variable=self.v_react,
                     bg=CARD, fg=TEXT, font=F_BODY).pack(side="top", anchor="w", pady=(0, 2))
+        # v1.5.5 — 음성 엔진 (Whisper 기본 / Cohere 2.0 / 2.0 Nano)
+        erow = tk.Frame(top, bg=CARD)
+        erow.pack(side="top", anchor="w", pady=(4, 0))
+        tk.Label(erow, text="음성 엔진", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        _narrow = str(getattr(self, "layout", "2")) == "3"
+        self._engine_narrow = _narrow
+        self.v_engine.set(cohere_stt.cb_label(self.engine_key(), _narrow))
+        self.cb_engine = ttk.Combobox(erow, textvariable=self.v_engine, state="readonly",
+                                      width=(22 if _narrow else 34), font=F_BODY,
+                                      values=cohere_stt.cb_labels(_narrow))
+        self.cb_engine.pack(side="left", padx=(8, 0))
+        self.cb_engine.bind("<<ComboboxSelected>>", lambda _e: self.on_engine())
+        # [환경 설치]/[환경 확인] — Cohere 를 고를 때만 보입니다
+        self._cohere_btns = tk.Frame(top, bg=CARD)
+        self._cohere_btns.pack(side="top", anchor="w", pady=(3, 0))
+        self.b_cohere_install = ttk.Button(self._cohere_btns, text="Cohere 환경 설치",
+                                           command=self.install_cohere_env)
+        self.b_cohere_install.pack(side="left")
+        ttk.Button(self._cohere_btns, text="환경 확인",
+                   command=self.check_cohere_env).pack(side="left", padx=(6, 0))
+        self._cohere_btns.pack_forget()
         # v1.4.1 — 어떤 모델을 쓰는지 보이고, 직접 고를 수 있게 되살림
         mrow = tk.Frame(top, bg=CARD)
         mrow.pack(side="top", anchor="w", pady=(4, 2))
@@ -3276,7 +3302,8 @@ class App:
         mline = tk.Frame(mrow, bg=CARD) if _narrow else mrow
         if _narrow:
             mline.pack(side="top", anchor="w")
-        tk.Label(mline, text="음성 인식 모델", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        self.l_model_caption = tk.Label(mline, text="음성 인식 모델", bg=CARD, fg=TEXT, font=F_BOLD)
+        self.l_model_caption.pack(side="left")
         self.cb_model = ttk.Combobox(mline, textvariable=self.v_model, width=14, font=F_BODY,
                                      values=list(sm.MODEL_CHOICES))
         self.cb_model.pack(side="left", padx=(8, 6))
@@ -3379,6 +3406,9 @@ class App:
             return
         self._model_checked = True
         try:
+            if cohere_stt.is_cohere({"음성엔진": self.engine_key()}):   # v1.5.5 — Cohere 면 Whisper 모델 안 받음
+                self.refresh_model_note()
+                return
             st = self._model_state()
             if st["installed"]:
                 self.refresh_model_note()
@@ -3409,6 +3439,12 @@ class App:
         """
         try:
             st = self._model_state()
+            if cohere_stt.is_cohere({"음성엔진": self.engine_key()}):   # v1.5.5
+                eng = cohere_stt.engine_note({"음성엔진": self.engine_key()}, allow_probe=False)
+                self.log(f"  · 음성 인식 엔진: {eng['label']} · {eng['model']} · {eng['beam_text']}")
+                if eng.get("reason"):
+                    self.log(f"     ↳ {eng['reason']}")
+                return
             self.log(f"  · 음성 인식 엔진: {st['engine_label']} · {st['model']} · {st['beam_text']}"
                      f" · {st['label']}")
             if st.get("reason"):
@@ -3416,9 +3452,93 @@ class App:
         except Exception:
             pass
 
+    def engine_key(self):
+        """화면에서 고른 음성 엔진 — whisper / cohere / cohere-nano (v1.5.5)"""
+        try:
+            return cohere_stt.key_of(self.v_engine.get())
+        except Exception:
+            return "whisper"
+
+    def on_engine(self, save=True):
+        """음성 엔진을 바꿈 — 설정.ini [자막] 에 바로 저장하고 안내 줄을 바꿉니다"""
+        try:
+            key = self.engine_key()
+            self.v_engine.set(cohere_stt.cb_label(key, getattr(self, "_engine_narrow", False)))
+            self.log(f"  · 음성 엔진: {cohere_stt.LABEL[key]}"
+                     + ("" if key == "whisper" else " — 기사 힌트 프롬프트 미지원 · CUDA GPU 권장"))
+            if save:
+                try:
+                    sm.save_speech_engine(key)
+                except Exception as e:
+                    self.log(f"  ※ 설정.ini 에 음성 엔진을 저장하지 못했습니다: {e}")
+                self.save_state()
+            self.refresh_model_note()
+            try:
+                if self.land_panel is not None:
+                    self.land_panel.sync_engine(self.v_engine.get())
+            except Exception:
+                pass
+        except Exception as e:
+            self.log(f"  ※ 음성 엔진 변경 중 오류: {e}")
+
+    def install_cohere_env(self):
+        """[Cohere 환경 설치] — torch·transformers(main)·torchaudio 를 venv 에 받습니다
+
+        (사용자 PC 의 홈 폴더에 한 번만 설치 — 프로그램 안에는 묶지 않습니다)
+        """
+        if getattr(self, "_cohere_install", None) is not None:
+            messagebox.showinfo("Cohere 환경", "이미 설치 중입니다 — 진행 기록을 봐 주세요.")
+            return
+        vd = cohere_stt.venv_dir()
+        size = cohere_stt.MODEL_SIZE_GB.get(self.engine_key(), "수 GB")
+        if not messagebox.askyesno(
+                "Cohere 환경 설치",
+                "Cohere 음성 인식을 쓰려면 torch·transformers 최신판을 한 번 받아야 합니다.\n\n"
+                f"· 설치 위치: {vd}\n· 내려받는 양: 약 2~3GB (처음 한 번, 몇 분~십여 분)\n"
+                f"· 모델 무게 {size} 는 첫 인식 때 따로 받습니다.\n\n지금 설치할까요?"):
+            return
+        self._cohere_install = {"stop": threading.Event()}
+        self.b_cohere_install.configure(text="설치 중… (진행 기록)")
+        self.log(f"━━ Cohere 환경 설치 시작 — {vd}")
+
+        def done(res):
+            def ui():
+                self._cohere_install = None
+                try:
+                    self.b_cohere_install.configure(text="Cohere 환경 설치")
+                except Exception:
+                    pass
+                if res.get("ok"):
+                    self.log(f"✔ Cohere 환경 준비 완료 — {cohere_stt.describe({'음성엔진': self.engine_key()})}")
+                else:
+                    self.log(f"✖ Cohere 환경 설치 실패: {res.get('error') or ''}")
+                self.refresh_model_note()
+            try:
+                self.q.put(("call", ui))
+            except Exception:
+                pass
+        cohere_stt.install_async(say=self.log, done=done, should_stop=self._cohere_install["stop"].is_set)
+
+    def _later(self, fn):
+        """다른 스레드 → 화면 스레드에서 fn 실행"""
+        try:
+            self.q.put(("call", fn))
+        except Exception:
+            pass
+
+    def check_cohere_env(self):
+        """[환경 확인] — 설치된 torch·transformers 를 새로 확인합니다 (v1.5.5)"""
+        cohere_stt.check_env(force=True)
+        self.refresh_model_note()
+        self.log("  · " + cohere_stt.describe({"음성엔진": self.engine_key()}))
+
     def refresh_model_note(self, save=False):
         """지금 어떤 모델이 어느 엔진으로 도는지 + 받아져 있는지 한 줄로 (v1.4.4)"""
         try:
+            if cohere_stt.is_cohere({"음성엔진": self.engine_key()}):
+                self._show_cohere_note(save=save)
+                return
+            self._show_whisper_ui()
             raw = self.v_model.get().strip()
             st = self._model_state(raw)
             pick = "자동" if raw.lower() in sm.AUTO_WORDS else "직접 선택"
@@ -3445,6 +3565,66 @@ class App:
                     self.land_panel.refresh_model_buttons()
             except Exception:
                 pass
+        except Exception:
+            pass
+
+    def _show_whisper_ui(self):
+        """Cohere → Whisper 로 돌아왔을 때 모델 칸·[모델 받기]를 되살립니다 (v1.5.5)"""
+        try:
+            self.cb_model.configure(state="normal")
+        except Exception:
+            pass
+        try:
+            self.l_model_caption.configure(text="음성 인식 모델")
+        except Exception:
+            pass
+        try:
+            if not self.b_model_dl.winfo_ismapped():
+                self.b_model_dl.pack(side="left")
+        except Exception:
+            pass
+        try:
+            self._cohere_btns.pack_forget()
+        except Exception:
+            pass
+
+    def _show_cohere_note(self, save=False):
+        """Cohere 를 고를 때의 안내 — 환경·모델·GPU 상태 (v1.5.5)"""
+        key = self.engine_key()
+        rows = cohere_stt.status_lines({"음성엔진": key}, allow_probe=False)
+        if not rows:
+            return
+        if cohere_stt.cached_env() is None:      # 처음이면 뒤에서 확인하고 다시 그립니다
+            cohere_stt.probe_async(done=lambda: self._later(self.refresh_model_note))
+        head, ok, tail = rows
+        try:
+            self.l_model_note.configure(text=f"{head}\n{tail}", fg=(GO if ok else ACCENT))
+        except Exception:
+            pass
+        try:
+            self.cb_model.configure(state="disabled")
+            self.b_model_dl.pack_forget()
+        except Exception:
+            pass
+        try:
+            self.l_model_caption.configure(text="Whisper 모델 (Cohere 는 쓰지 않음)")
+        except Exception:
+            pass
+        try:
+            if not self._cohere_btns.winfo_ismapped():
+                self._cohere_btns.pack(side="top", anchor="w", pady=(3, 0))
+        except Exception:
+            pass
+        if save:
+            self.save_state()
+            try:
+                sm.save_speech_engine(key)
+            except Exception as e:
+                self.log(f"  ※ 설정.ini 에 음성 엔진을 저장하지 못했습니다: {e}")
+        try:
+            if self.land_panel is not None:
+                self.land_panel.refresh_model_note()
+                self.land_panel.refresh_model_buttons()
         except Exception:
             pass
 
@@ -5322,6 +5502,8 @@ class App:
         S["자막"] = self.v_sub.get()
         S["제목"] = self.v_title.get()
         S["모델"] = self.v_model.get().strip() or S["모델"]
+        S["음성엔진"] = self.engine_key()          # v1.5.5 — Whisper / Cohere 2.0 / Nano
+        S["음성엔진폴백"] = bool(S.get("음성엔진폴백", True))
         S["srt저장"] = self.v_srt.get()
         S["화면모드"] = self.v_mode.get() if self.v_mode.get() in MODE_LABELS else "black"
         S["배경색"] = self.v_bgcolor.get()
@@ -6021,6 +6203,7 @@ class App:
             "safe_zone": self.v_safezone.get(), "sub_fx": self.v_subfx.get(),
             "nle_export": self.v_nle.get(),
             "model": self.v_model.get(), "commands": cmds,
+            "engine": self.engine_key(),            # v1.5.5 — 음성 엔진
             "job_title": self.job_title_text(),
             "crop_top": self.v_crop_t.get(), "crop_bottom": self.v_crop_b.get(),
             "zoom": self.v_zoom.get(), "hpan": self.v_hpan.get(), "vpan": self.v_vpan.get(),

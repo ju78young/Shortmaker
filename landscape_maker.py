@@ -218,8 +218,12 @@ def load_land_settings(path=None, base=None):
         main = sm.load_settings()
         for _k in EDIT_KEYS:
             S[_k] = main.get(_k, S.get(_k))
+        # v1.5.5 — 음성 엔진은 [자막] 한 곳에서 정합니다 (쇼츠·16:9 가 같은 엔진)
+        S["음성엔진"] = main.get("음성엔진") or "whisper"
+        S["음성엔진폴백"] = main.get("음성엔진폴백", True)
+        S["Cohere창초"] = main.get("Cohere창초") or 120.0
     except Exception:
-        pass
+        S.setdefault("음성엔진", "whisper")
     if cache is not None and key is not None:
         cache.clear()
         cache.update({"key": key, "S": dict(S)})
@@ -878,10 +882,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                 if str(text or "").strip()]
     if not articles:
         raise ValueError("기사가 없습니다 — 먼저 기사 원고를 넣어 주세요.")
-    if not sm.whisper_available():
-        raise RuntimeError("음성 인식 라이브러리가 없어 기사 구간을 찾을 수 없습니다. "
-                           "[구성요소 설치]로 먼저 받아 주세요."
-                           + (f" (맥: {sm.mlx_import_hint()})" if sm.IS_MAC else ""))
+    if not sm.speech_available(S):
+        raise RuntimeError(_no_engine_message(S, "기사 구간을 찾을 수 없습니다"))
     t_all = time.time()
     words, engine, times, total, _cached = _transcribe_for_analysis(
         ffmpeg, video, S, prompt=prompt_for(articles), progress=progress,
@@ -1206,10 +1208,8 @@ def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None)
     import pattern_segments as ps
     import article_match as am
 
-    if not sm.whisper_available():
-        raise RuntimeError("음성 인식 라이브러리가 없어 구간을 찾을 수 없습니다. "
-                           "[구성요소 설치]로 먼저 받아 주세요."
-                           + (f" (맥: {sm.mlx_import_hint()})" if sm.IS_MAC else ""))
+    if not sm.speech_available(S):
+        raise RuntimeError(_no_engine_message(S, "구간을 찾을 수 없습니다"))
     t_all = time.time()
     words, engine, times, total, _cached = _transcribe_for_analysis(
         ffmpeg, video, S, progress=progress, should_stop=should_stop)
@@ -1351,8 +1351,10 @@ def two_stage_plan(S=None, engine=None):
     · 사용자가 이미 빠른 모델(base 이하)을 골랐으면 나눌 이유가 없습니다.
     """
     cfg = analysis_config(S)
-    eng = engine if engine is not None else sm.whisper_engine(dict(S or {}))
+    eng = engine if engine is not None else sm.speech_engine(dict(S or {}))
     fast = cfg["빠른모델"]
+    if str(eng.get("engine") or "").startswith("cohere"):
+        return False, fast, "Cohere 는 빠른 모델이 없어 한 번에 받아씁니다"   # v1.5.5
     if cfg["켜기"] == "없음":
         return False, fast, "설정.ini 에 2단계인식 값이 없습니다"
     if cfg["켜기"] == "끄기":
@@ -1496,6 +1498,18 @@ def merge_words(base, extra, windows):
     return rows
 
 
+def _no_engine_message(S, what):
+    """음성 인식을 돌릴 수 없을 때의 안내 — 고른 엔진에 맞는 말로 (v1.5.5)"""
+    import cohere_stt as stt
+    if stt.is_cohere(S):
+        env = stt.check_env()
+        return (f"Cohere 음성 인식을 쓸 수 없어 {what}.\n{env['why']}"
+                + (f"\n{env['hint']}" if env.get("hint") else "")
+                + "\n화면의 [Cohere 환경 설치] 로 한 번만 설치해 주세요.")
+    return ("음성 인식 라이브러리가 없어 " + what + ". [구성요소 설치]로 먼저 받아 주세요."
+            + (f" (맥: {sm.mlx_import_hint()})" if sm.IS_MAC else ""))
+
+
 def _transcribe_windows(ffmpeg, video, windows, tmp, sub, whole=None, progress=None,
                         should_stop=None, fast=True, tag="", step=600.0):
     """정해진 구간들만 받아쓰기 → 절대 시각 낱말 목록 (v1.5.0)
@@ -1540,8 +1554,12 @@ def _transcribe_for_analysis(ffmpeg, video, S, prompt="", progress=None, should_
     total = _video_seconds(ffmpeg, video) or None
     sub = {"모델": S.get("모델") or "", "언어": S.get("언어") or "ko",
            "부호제거": True, "최대글자": 24, "가속": S.get("가속") or "자동",
-           "초기프롬프트": prompt or ""}
-    engine = sm.whisper_engine(dict(sub))
+           "초기프롬프트": prompt or "",
+           # v1.5.5 — 고른 음성 엔진과 Cohere 설정도 sm.transcribe 까지 그대로 전달
+           "음성엔진": S.get("음성엔진") or "whisper",
+           "음성엔진폴백": S.get("음성엔진폴백", True),
+           "Cohere창초": S.get("Cohere창초") or ""}
+    engine = sm.speech_engine(dict(sub))
     if progress:
         progress(f"음성 인식 엔진: {engine['label']} · {engine['model']} · {engine['beam_text']}"
                  + (f" — {engine['reason']}" if engine.get("reason") else ""))
@@ -1680,6 +1698,12 @@ def analysis_cache_file(video, S, stage="2", model=None, ranges=None):
         p = Path(video).resolve()
         st = p.stat()
         name = (model if model is not None else (S.get("모델") or ""))
+        try:
+            import cohere_stt as _stt
+            ear = _stt.engine_key(S)
+        except Exception:
+            ear = "whisper"
+        name = f"{ear}:{name}"      # v1.5.5 — 엔진을 바꾸면 캐시도 따로
         key = (f"{p}|{st.st_size}|{int(st.st_mtime)}|{name}|"
                f"{S.get('가속') or '자동'}|{stage}|{range_signature(ranges)}")
     except Exception:

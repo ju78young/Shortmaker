@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.5.4"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "1.5.5"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
@@ -62,6 +62,11 @@ try:
     _net_ssl.install_env()
 except Exception:
     pass
+
+# v1.5.5 — 선택형 음성 엔진: Whisper(기본) + Cohere Transcribe 2.0 / 2.0 Nano
+#   Cohere 는 torch·transformers(main) 를 쓰므로 프로그램 안에 묶지 않고, 필요할 때
+#   사용자가 따로 설치한 Python(워커)으로 돌립니다 → cohere_stt.py 참고
+import cohere_stt as stt       # noqa: E402
 
 
 def _bundle_dir():
@@ -191,6 +196,18 @@ GPU정밀도 = float16
 [자막]
 ; 말자막 넣기: 예 / 아니오
 사용 = 예
+; ── v1.5.5 음성 엔진 — whisper(기본) / cohere / cohere-nano
+;   whisper = 지금까지의 faster-whisper(윈도우·리눅스) · MLX(애플 실리콘 맥). 기본값.
+;   cohere  = Cohere Transcribe 2.0 (2B · 고정밀 · GPU VRAM 약 4~5GB 권장)
+;   cohere-nano = Cohere Transcribe 2.0 Nano (450M · 경량 · 저사양 GPU/CPU)
+;   Cohere 는 torch 가 필요해 프로그램에 묶지 않았습니다. 화면의 [환경 설치] 또는
+;   `python bootstrap.py --cohere-env` 로 ~/.shortmaker_cohere_venv 에 한 번 설치합니다.
+;   Cohere 는 기사 힌트 프롬프트(initial_prompt)와 beam 조절을 지원하지 않습니다.
+음성엔진 = whisper
+; Cohere 가 실패했을 때 Whisper 로 이어서 인식: 예 / 아니오 (아니오 = 자막 없이 계속)
+음성엔진폴백 = 예
+; Cohere 에 한 번에 넣는 소리 길이(초, 30~600) — 긴 영상에서 메모리를 아낍니다
+Cohere창초 = 120
 ; 음성 인식 모델: 자동(권장 — 이 PC 에 맞춰 고름) / small / medium / large-v3-turbo / large-v3
 ;   자동 = NVIDIA GPU · Apple Silicon 맥이면 large-v3-turbo, GPU 가 없는 PC 면 small(빠름)
 ;   직접 적으면 그대로 씁니다 — CPU 뿐인 PC 에서 large-v3-turbo 는 매우 느립니다.
@@ -527,6 +544,10 @@ def log(msg):
         print(line, flush=True)
 
 
+# v1.5.5 — Cohere 워커가 남기는 안내도 같은 진행 기록으로
+stt.set_log(log)
+
+
 # ---------------------------------------------------------------- 설정
 def _mode(value, default="자동"):
     """'자동' / 'gpu' / 'cpu' 로 정리"""
@@ -705,6 +726,10 @@ def load_settings():
         "박스색": s("자막", "박스색"),
         "테두리색": s("자막", "테두리색"),
         "자막": yes("자막", "사용"),
+        # v1.5.5 — 음성 엔진 (whisper / cohere / cohere-nano)
+        "음성엔진": stt.normalize(s("자막", "음성엔진")),
+        "음성엔진폴백": yes("자막", "음성엔진폴백") if s("자막", "음성엔진폴백") else True,
+        "Cohere창초": max(30.0, min(600.0, n("자막", "Cohere창초", float))),
         "모델": s("자막", "모델") or "large-v3-turbo",
         "언어": s("자막", "언어"),
         "글꼴파일": s("자막", "글꼴파일"),
@@ -824,6 +849,19 @@ def save_model_setting(name, path=None):
     p = Path(path or 설정파일)
     text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
     text = _ini_set_section(text, "자막", {"모델": str(name or "자동")})
+    p.write_text(text, encoding="utf-8")
+    invalidate_settings_cache()
+    return p
+
+
+def save_speech_engine(value, path=None):
+    """[자막] 음성엔진 = whisper / cohere / cohere-nano (v1.5.5)
+
+    화면에서 엔진을 고르면 바로 저장해 다음 실행에도 그 엔진을 씁니다.
+    """
+    p = Path(path or 설정파일)
+    text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
+    text = _ini_set_section(text, "자막", {"음성엔진": stt.normalize(value)})
     p.write_text(text, encoding="utf-8")
     invalidate_settings_cache()
     return p
@@ -1182,6 +1220,32 @@ def whisper_available():
     except ImportError:
         pass
     return IS_MAC and mlx_available()
+
+
+def speech_engine(S=None):
+    """지금 고른 음성 엔진의 상태 — Whisper 면 whisper_engine(), Cohere 면 cohere_stt (v1.5.5)"""
+    S = S or {}
+    if stt.is_cohere(S):
+        return stt.engine_note(S)
+    return whisper_engine(S)
+
+
+def speech_available(S=None):
+    """지금 고른 엔진으로 실제 인식이 되는지 — Whisper 라이브러리 또는 Cohere 환경"""
+    S = S or {}
+    if stt.is_cohere(S):
+        return stt.check_env()["ok"]
+    return whisper_available()
+
+
+def speech_note(S=None):
+    """진행 기록에 한 줄 — '음성 인식: 모델 · beam (GPU)' / '음성 인식: Cohere 2.0 Nano (CPU)'"""
+    S = S or {}
+    if stt.is_cohere(S):
+        eng = stt.engine_note(S)
+        return (f"음성 인식: {eng['label']} · {eng['model']} · {eng['beam_text']}"
+                + (f" — {eng['reason']}" if eng.get("reason") else ""))
+    return whisper_note(S)
 
 
 def gpu_names():
@@ -2804,7 +2868,24 @@ def transcribe(ffmpeg, video, start, dur, tmp, S, wav=None, fast=False):
     wav  : 미리 뽑아 둔 16kHz 모노 WAV. 주면 다시 디코딩하지 않고 그 안에서 잘라 씁니다.
            (긴 영상을 10분씩 나눠 받아쓸 때 같은 오디오를 여러 번 푸는 낭비를 없앱니다)
     fast : 자동 구간 찾기용 고속 옵션(beam 1 · 앞 문맥 잇기 끔 · VAD). (v1.4.2)
+
+    v1.5.5 — 설정.ini [자막] 음성엔진 이 cohere/cohere-nano 면 Cohere 로 먼저 받아씁니다.
+      · 환경이 없거나 인식이 실패하면 진행 기록에 이유를 남기고,
+        음성엔진폴백=예(기본)면 아래 Whisper 로 이어서 받아씁니다.
     """
+    if stt.is_cohere(S):
+        if not _whisper_note["done"]:
+            _whisper_note["done"] = True
+            log("  " + speech_note(S))
+        words, err = stt.transcribe_clip(ffmpeg, video, start, dur, tmp, S, wav=wav)
+        if words:
+            return words
+        if words == [] and not err:
+            return []                      # 알아들은 말이 없는 구간 (정상)
+        if not stt.fallback_ok(S):
+            log(f"  ※ 음성 인식(Cohere) 실패 — Whisper 폴백이 꺼져 있어 자막 없이 계속합니다: {err}")
+            return []
+        log(f"  ※ 음성 인식(Cohere)을 건너뜁니다 — Whisper 로 이어서 인식합니다: {err}")
     try:
         import faster_whisper  # noqa: F401
         have_fw = True

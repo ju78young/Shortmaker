@@ -38,10 +38,10 @@ def text_of(path):
 def test_version_docs():
     section("1) 버전 v1.4.6 · 문서 · 설치 목록")
     check("APP_VERSION = 1.4.6 이상", sm.APP_VERSION in ("1.4.6", "1.4.7", "1.4.8", "1.4.9", "1.5.0", "1.5.1",
-                                             "1.5.2", "1.5.3", "1.5.4", "1.6.0"), sm.APP_VERSION)
+                                             "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.6.0"), sm.APP_VERSION)
     import build_installer as bi
     check("빌드 버전 1.4.6 이상", bi.VERSION in ("1.4.6", "1.4.7", "1.4.8", "1.4.9", "1.5.0", "1.5.1",
-                                        "1.5.2", "1.5.3", "1.5.4", "1.6.0"), bi.VERSION)
+                                        "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.6.0"), bi.VERSION)
     check("README 에 v1.4.6", "v1.4.6" in text_of("README.md"))
     for name in ("layout_prefs.py", "layout_editor.py"):
         check(f"설치 목록에 {name}", name in bi.APP_FILES)

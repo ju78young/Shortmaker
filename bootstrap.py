@@ -263,3 +263,72 @@ def run(items, model, log):
             log(f"✖ {NAMES[key]} 설치 실패: {e}")
             failed.append(key)
     return failed
+
+
+# ---------------------------------------------------------------- v1.5.5 Cohere (선택)
+def has_cohere_env():
+    """Cohere Transcribe 2 를 돌릴 환경이 준비됐는지 (없어도 Whisper 로 쇼츠는 만듭니다)"""
+    try:
+        import cohere_stt
+        return bool(cohere_stt.check_env().get("ok"))
+    except Exception:
+        return False
+
+
+def cohere_state():
+    """Cohere 환경 한 줄 설명 + 준비 여부"""
+    try:
+        import cohere_stt
+        env = cohere_stt.check_env()
+    except Exception as e:
+        return False, f"cohere_stt 를 불러오지 못했습니다: {e}"
+    if env.get("ok"):
+        where = f"GPU · {env['device']}" if env.get("cuda") else "CPU"
+        return True, f"Cohere 환경 준비됨 — {where} · torch {env['torch']} · {env['python']}"
+    msg = f"Cohere 환경 없음 — {env['why']}"
+    if env.get("hint"):
+        msg += f" ({env['hint']})"
+    return False, msg
+
+
+def install_cohere(log):
+    """[Cohere 환경 설치] — torch·torchaudio·transformers(main) 를 venv 에 (약 2~3GB)
+
+    프로그램(.exe/.app) 안에는 묶지 않았으므로, 이 함수나 화면의 단추로 한 번만 설치합니다.
+    """
+    try:
+        import cohere_stt
+    except Exception as e:
+        log(f"✖ cohere_stt 를 불러오지 못했습니다: {e}")
+        return False
+    res = cohere_stt.install_env(say=log)
+    return bool(res.get("ok"))
+
+
+if __name__ == "__main__":
+    # 화면에서 안 될 때 직접 돌리는 길:
+    #   python bootstrap.py --check          (있는 것/없는 것)
+    #   python bootstrap.py --cohere-env     (Cohere 환경만 설치)
+    import argparse
+    import time as _time
+
+    ap = argparse.ArgumentParser(description="쇼츠 메이커 준비 점검")
+    ap.add_argument("--check", action="store_true", help="필요한 것·Cohere 환경 확인만")
+    ap.add_argument("--cohere-env", action="store_true", help="Cohere 음성 인식 환경 설치")
+    ap.add_argument("--model", default="large-v3-turbo", help="Whisper 모델 (기본 large-v3-turbo)")
+    args = ap.parse_args()
+
+    def _say(m):
+        print(_time.strftime("[%H:%M:%S] ") + str(m), flush=True)
+
+    if args.cohere_env:
+        ok = install_cohere(_say)
+        _say("✔ 완료" if ok else "✖ 설치하지 못했습니다 — 위 기록을 보세요")
+        raise SystemExit(0 if ok else 1)
+    lack = missing(args.model)
+    _say(f"없는 것: {', '.join(lack) if lack else '없음 (바로 쓸 수 있습니다)'}")
+    _say(cohere_state()[1])
+    if not lack:
+        raise SystemExit(0)
+    failed = run(lack, args.model, _say)
+    raise SystemExit(0 if not failed else 1)

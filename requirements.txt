@@ -33,6 +33,9 @@ google-auth-httplib2
 #   accelerate
 #   safetensors
 #   torch
+# v1.5.5 — Cohere Transcribe 2.0(torch·transformers)은 여기 넣지 않습니다.
+#   설치 파일이 몇 GB 가 되므로, 화면의 [Cohere 환경 설치] 또는
+#   `python bootstrap.py --cohere-env` 로 ~/.shortmaker_cohere_venv 에 따로 받습니다.
 
 # .exe 만들기 (build_exe.bat 이 자동 설치하므로 직접 쓰는 경우만)
 # pyinstaller

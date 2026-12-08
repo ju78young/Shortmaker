@@ -36,7 +36,7 @@ for pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers", "huggingface_hu
         print(f"[spec] {pkg}: 묶지 못했습니다 ({e})")
 
 hiddenimports += [
-    "license_manager", "license_ui", "bootstrap", "youtube_uploader",
+    "license_manager", "license_ui", "bootstrap", "youtube_uploader", "cohere_stt",
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
     "net_ssl", "scroll_util", "certifi",
@@ -61,7 +61,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "IPython", "matplotlib", "scipy", "pandas"],
+    # v1.5.5 — Cohere(torch·transformers)는 프로그램에 묶지 않습니다 (cohere_stt 워커가 따로)
+    excludes=["pytest", "IPython", "matplotlib", "scipy", "pandas",
+              "torch", "torchaudio", "transformers", "accelerate", "soundfile", "librosa"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
