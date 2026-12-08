@@ -18,6 +18,7 @@
 import os
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 
@@ -800,6 +801,269 @@ def test_video_name():
             pass
 
 
+# ================================================================ 8b) 유튜브 자동발행 단추
+def test_auto_publish_toggle():
+    section("8b) [유튜브 자동발행 ON/OFF] 단추 — 제작 시작 옆 · 한 값으로 동기화")
+    src = text_of("ShortsMaker.pyw")
+    for need, why in (("b_autopub", "단추"), ("def toggle_auto_publish", "켜고 끄기"),
+                      ("def _paint_autopub", "ON/OFF 색·글자"),
+                      ("유튜브 자동발행: ON", "ON 글자"), ("유튜브 자동발행: OFF", "OFF 글자")):
+        check(f"ShortsMaker — {why}", need in src, need)
+    mui = text_of("mode_ui.py")
+    check("16:9 탭이 앱의 자동발행 값을 함께 씀", 'self._app_var("v_yt"' in mui)
+    check("16:9 시작이 올릴 수 있는지 먼저 확인", "ensure_youtube_ready" in mui)
+    check("수동 제작도 낮은 신뢰도는 보류", "수동 제작이어도" in mui)
+
+    if not os.environ.get("DISPLAY"):
+        print("  (DISPLAY 가 없어 자동발행 단추 화면 검사는 건너뜀)")
+        return
+    import tkinter as tk
+    root = None
+    try:
+        mod = t149._load_app()
+        tmp = Path(tempfile.mkdtemp(prefix="sm151_ap_"))
+        mod.STATE_FILE = tmp / "창설정.json"
+        mod.STATE_FILE.write_text('{"tab": "shorts", "layout": "2"}', encoding="utf-8")
+        root = tk.Tk()
+        app = mod.App(root)
+        root.geometry("1280x800+0+0")
+        t149._pump(root, 60)
+        check("쇼츠 탭 — 시작 옆 자동발행 단추", getattr(app, "b_autopub", None) is not None)
+        b = app.b_autopub
+        check("단추가 시작 단추 바로 옆(오른쪽)", b.winfo_x() > app.b_go.winfo_x(),
+              (app.b_go.winfo_x(), b.winfo_x()))
+        check("단추가 눈에 띄는 크기", b.winfo_width() >= 150 and b.winfo_height() >= 26,
+              (b.winfo_width(), b.winfo_height()))
+        app.v_yt.set(False)
+        t149._pump(root, 10)
+        off_text, off_bg = str(b.cget("text")), str(b.cget("bg"))
+        check("OFF 글자", "OFF" in off_text, off_text)
+        app.v_yt.set(True)
+        t149._pump(root, 10)
+        on_text, on_bg = str(b.cget("text")), str(b.cget("bg"))
+        check("ON 글자", "ON" in on_text, on_text)
+        check("ON 은 다른 색(진한 초록)", on_bg.lower() != off_bg.lower(), (off_bg, on_bg))
+        check("글씨는 흰색", str(b.cget("fg")).lower() in ("#ffffff", "white"), b.cget("fg"))
+
+        # 단추를 누르면 값이 뒤집히고 유튜브 탭 체크도 함께 바뀜
+        before = bool(app.v_yt.get())
+        app.toggle_auto_publish()
+        t149._pump(root, 10)
+        check("누르면 켜짐/꺼짐이 뒤집힘", bool(app.v_yt.get()) != before, app.v_yt.get())
+        app.toggle_auto_publish()
+        t149._pump(root, 10)
+        check("두 번 누르면 제자리", bool(app.v_yt.get()) == before)
+
+        # 16:9 탭 — 같은 값
+        app.set_mode("land")
+        t149._pump(root, 60)
+        lp = app.land_panel
+        check("16:9 탭도 자동발행 단추", getattr(app, "b_autopub", None) is not None)
+        check("16:9 탭의 체크와 같은 값", lp.v["yt"] is app.v_yt, (id(lp.v["yt"]), id(app.v_yt)))
+        app.v_yt.set(True)
+        t149._pump(root, 10)
+        check("유튜브 탭에서 켜면 16:9 도 ON", bool(lp.v["yt"].get()) is True)
+        lp.v["yt"].set(False)
+        t149._pump(root, 10)
+        check("16:9 에서 끄면 앱 값도 OFF", bool(app.v_yt.get()) is False)
+
+        # 유튜브 연결 탭의 체크박스가 같은 변수를 쓰는지
+        app.set_mode("yt")
+        t149._pump(root, 60)
+        chk = getattr(app, "chk_upload", None)
+        same = bool(chk is not None and getattr(chk, "_var", None) is app.v_yt)
+        check("유튜브 탭 체크박스가 같은 값", same,
+              (chk, getattr(chk, "_var", None), app.v_yt))
+    except Exception as e:
+        import traceback
+        check("자동발행 단추 화면", False, repr(e) + " :: " + traceback.format_exc()[-400:])
+    finally:
+        try:
+            if root is not None:
+                root.destroy()
+        except Exception:
+            pass
+
+
+# ================================================================ 8c) 폴더 감시(Auto)
+def test_watcher():
+    section("8c) 폴더 감시 — 대소문자·새 파일 구분·복사 완료 대기·폴더 오류")
+    import shutil
+    import threading
+    import watcher
+
+    tmp = Path(tempfile.mkdtemp(prefix="sm151_w_"))
+    check("영상 확장자 목록에 .mp4", ".mp4" in watcher.VIDEO_EXT)
+    (tmp / "a.MP4").write_bytes(b"x" * 2048)
+    (tmp / "b.MOV").write_bytes(b"x" * 2048)
+    (tmp / "c.txt").write_text("no", encoding="utf-8")
+    (tmp / ".hidden.mp4").write_bytes(b"x" * 2048)
+    (tmp / "~temp.mp4").write_bytes(b"x" * 2048)
+    got = {p.name for p in watcher.scan(tmp)}
+    check("대문자 .MP4 도 찾음", "a.MP4" in got, got)
+    check("대문자 .MOV 도 찾음", "b.MOV" in got, got)
+    check("영상이 아닌 파일은 뺌", "c.txt" not in got, got)
+    check("숨김·임시 파일은 뺌", ".hidden.mp4" not in got and "~temp.mp4" not in got, got)
+
+    seen = {}
+    watcher.mark_seen(seen, tmp / "a.MP4")
+    check("처리한 파일은 기억", watcher.is_seen(seen, tmp / "a.MP4"))
+    check("처리한 파일은 다시 안 잡음", "a.MP4" not in {p.name for p in watcher.scan(tmp, seen)})
+    watcher.save_seen(seen, tmp)
+    check("감시기록.json 으로 남김", (tmp / "감시기록.json").is_file())
+    check("다시 읽으면 같은 기록", bool(watcher.load_seen(tmp)))
+
+    # 복사가 끝난 파일만 (크기가 변하는 동안은 False)
+    big = tmp / "grow.mp4"
+    big.write_bytes(b"x" * 100)
+    stop_ev = threading.Event()
+
+    def grow():
+        for _ in range(6):
+            if stop_ev.is_set():
+                return
+            with open(big, "ab") as f:
+                f.write(b"y" * 800)
+            time.sleep(0.2)
+    th = threading.Thread(target=grow, daemon=True)
+    th.start()
+    stable_while_writing = watcher.is_stable(big, wait=0.6)
+    stop_ev.set()
+    th.join(timeout=2)
+    check("쓰는 중인 파일은 아직 아님", stable_while_writing is False)
+    check("다 쓰인 파일은 통과", watcher.is_stable(big, wait=0.4) is True)
+
+    # 폴더가 없으면 조용히 넘어가지 않고 알림
+    errs = []
+    watcher.scan(tmp / "없는폴더", on_error=errs.append)
+    check("없는 폴더는 오류로 알림", bool(errs), errs)
+
+    # 실제 감시 스레드 — 새 파일 하나에만 반응하고 다시 잡지 않음
+    folder = tmp / "watch"
+    folder.mkdir()
+    calls, states, logs = [], [], []
+    fw = watcher.FolderWatcher(folder, on_file=lambda p: calls.append(p.name),
+                               log=logs.append, wait=0.3, poll=0.2, seen={},
+                               on_state=states.append,
+                               tick=lambda n, at: states.append({"stage": "대기", "at": at}))
+    th2 = threading.Thread(target=fw.run, daemon=True)
+    th2.start()
+    time.sleep(0.4)
+    shutil.copy2(tmp / "a.MP4", folder / "새영상.mp4")
+    deadline = time.time() + 6
+    while time.time() < deadline and not calls:
+        time.sleep(0.1)
+    time.sleep(1.2)
+    check("새 파일을 잡음", calls == ["새영상.mp4"], calls)
+    check("한 번만 잡음(다시 안 잡음)", len(calls) == 1, calls)
+    check("'새 파일 감지' 상태를 알림", any(d.get("stage") == "감지" for d in states),
+          states[:4])
+    check("'처리 중' 상태를 알림", any(d.get("stage") == "처리 중" for d in states), states[:6])
+    check("마지막 확인 시각을 알림", any(d.get("at") for d in states), states[-3:])
+    check("진행 기록에 시작을 남김", any("새 영상" in str(m) for m in logs), logs[-3:])
+
+
+def test_auto_mode_ui():
+    section("8d) AUTO 모드 상태 표시 — 대기·감지·처리 중 · 원본 영상 자동 선택")
+    src = text_of("ShortsMaker.pyw")
+    for need, why in (("def set_auto_status", "상태 바꾸기"),
+                      ("def auto_status_text", "상태 문구"),
+                      ("AUTO 감시 중", "대기 문구"), ("새 파일 감지", "감지 문구"),
+                      ("AUTO 처리 중", "처리 문구"), ("마지막 확인", "마지막 확인 시각"),
+                      ("def apply_auto_state", "감시 스레드 상태 반영"),
+                      ("def restart_watch", "폴더를 바꾸면 다시 감시")):
+        check(f"ShortsMaker — {why}", need in src, need)
+    wsrc = text_of("watcher.py")
+    check("감시 — 상태 알림(on_state)", "on_state" in wsrc)
+    check("감시 — 살펴본 시각 알림(tick)", "tick" in wsrc)
+    check("감시 — 폴더 오류를 알림", "감시 폴더를 읽지 못했습니다" in wsrc)
+    check("감시 — 실패하면 처리 표시를 남기지 않음", "다음 차례에 다시 해 봅니다" in wsrc)
+    mui = text_of("mode_ui.py")
+    check("AUTO 바가 앱 상태를 그대로 씀", "self.app.auto_status_text()" in mui)
+    check("폴더를 바꾸면 감시 재시작", "restart_watch" in mui)
+
+    if not os.environ.get("DISPLAY"):
+        print("  (DISPLAY 가 없어 AUTO 화면 검사는 건너뜀)")
+        return
+    import shutil
+    import tkinter as tk
+    import watcher
+    root = None
+    real_wait, real_poll = watcher.DEFAULT_WAIT, watcher.DEFAULT_POLL
+    try:
+        watcher.DEFAULT_WAIT, watcher.DEFAULT_POLL = 0.3, 0.3     # 검사는 빠르게
+        mod = t149._load_app()
+        tmp = Path(tempfile.mkdtemp(prefix="sm151_auto_"))
+        mod.STATE_FILE = tmp / "창설정.json"
+        mod.STATE_FILE.write_text('{"tab": "land", "layout": "2"}', encoding="utf-8")
+        root = tk.Tk()
+        app = mod.App(root)
+        root.geometry("1280x800+0+0")
+        t149._pump(root, 50)
+        app.set_mode("land")
+        t149._pump(root, 50)
+        folder = tmp / "감시"
+        folder.mkdir()
+        app.v_watch_dir.set(str(folder))
+        app.v_watch.set(True)
+        app.toggle_watch()
+        t149._pump(root, 20)
+        check("AUTO 켜면 '감시 중' 문구", "AUTO 감시 중" in app.v_watch_state.get(),
+              app.v_watch_state.get())
+        check("폴더 이름이 보임", "감시" in app.v_watch_state.get(), app.v_watch_state.get())
+        check("하단 상태 줄에도 AUTO 문구", "AUTO 감시 중" in app.v_status.get(),
+              (app.v_status.get(), app.v_watch_state.get()))
+        bar = getattr(app.land_panel, "l_auto_state", None)
+        check("AUTO 바에도 같은 문구", bar is not None
+              and "AUTO 감시 중" in str(bar.cget("text")), bar and bar.cget("text"))
+
+        # 마지막 확인 시각이 갱신되는지 (감시 스레드가 도는 동안)
+        t0 = time.time()
+        while time.time() - t0 < 5 and "마지막 확인" not in app.v_watch_state.get():
+            t149._pump(root, 5)
+        check("'마지막 확인 HH:MM:SS'가 보임", "마지막 확인" in app.v_watch_state.get(),
+              app.v_watch_state.get())
+
+        # 새 파일 → 자동 선택 + 처리 상태 (제작은 하지 않게 시작만 가로챔)
+        started = []
+        app._launch = lambda *a, **k: started.append("launch")
+        try:
+            app.land_panel.start = lambda *a, **k: started.append("land_start")
+        except Exception:
+            pass
+        src = folder / "20261208_저녁뉴스.mp4"
+        shutil.copy2(HERE / "아이콘.png", src)
+        t0 = time.time()
+        while time.time() - t0 < 12 and "처리 중" not in app.v_watch_state.get():
+            t149._pump(root, 5)
+        check("새 파일을 AUTO 상태에 표시", app.v_auto_file.get() == src.name,
+              app.v_auto_file.get())
+        check("상태가 '처리 중'", "처리 중" in app.v_watch_state.get(), app.v_watch_state.get())
+        check("원본 영상 칸에 자동 선택", app.v_video.get() == str(src), app.v_video.get())
+        check("16:9 탭 원본 영상 칸에도 선택",
+              app.land_panel.v["video"].get() == str(src), app.land_panel.v["video"].get())
+        check("파일 이름이 카드에 보임", src.name in str(app.land_panel.b_name.cget("text")),
+              app.land_panel.b_name.cget("text"))
+        check("제작이 이어짐", bool(started), started)
+        logs = app.logbox.get("1.0", "end")
+        check("진행 기록에 감지", "새 파일 감지" in logs or "새 영상" in logs, logs[-200:])
+
+        app.v_watch.set(False)      # toggle_watch 는 값에 따라 켜고/끄기만 합니다
+        app.toggle_watch()
+        t149._pump(root, 20)
+        check("끄면 상태 문구가 사라짐", app.v_watch_state.get() == "", app.v_watch_state.get())
+    except Exception as e:
+        import traceback
+        check("AUTO 화면", False, repr(e) + " :: " + traceback.format_exc()[-500:])
+    finally:
+        watcher.DEFAULT_WAIT, watcher.DEFAULT_POLL = real_wait, real_poll
+        try:
+            if root is not None:
+                root.destroy()
+        except Exception:
+            pass
+
+
 # ================================================================ 9) 화면 사진
 def test_shots():
     section("9) 화면 사진 (Xvfb)")
@@ -828,6 +1092,9 @@ def main():
     test_opening_ui()
     test_thumbnail()
     test_video_name()
+    test_auto_publish_toggle()
+    test_watcher()
+    test_auto_mode_ui()
     test_shots()
     print()
     print(f"통과 {len(OK)} · 실패 {len(FAIL)}")

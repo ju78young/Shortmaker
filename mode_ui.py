@@ -149,6 +149,17 @@ class LandscapePanel(tk.Frame):
     """16:9 가로 영상 편집 탭"""
     POSITIONS = lm.POSITIONS
 
+    def _app_var(self, name, var_type, default):
+        """앱이 쓰는 값을 그대로 빌려 씁니다 (없으면 여기서 만듦) — v1.5.1 유튜브 자동발행 공유"""
+        var = getattr(self.app, name, None)
+        if var is None:
+            var = var_type(value=default)
+            try:
+                setattr(self.app, name, var)
+            except Exception:
+                pass
+        return var
+
     def __init__(self, master, app, state=None, mid=None, conf=None, deferred=False):
         super().__init__(master, bg=BG)
         self.app = app
@@ -205,7 +216,10 @@ class LandscapePanel(tk.Frame):
         self.v["gap"] = sv("gap", f"{S['자막여백']:g}")
         self.v["react"] = bv("react", S["반응형"])
         self.v["maxchars"] = sv("maxchars", S["최대글자"])
-        self.v["yt"] = bv("yt", bool(st.get("yt", False)))
+        # v1.5.1 — 유튜브 자동발행은 **한 값**입니다. 유튜브 탭의 '자동 업로드' 체크,
+        #   두 탭의 [유튜브 자동발행] 단추, 16:9 제작 뒤 업로드가 모두 같은 변수를 봅니다.
+        #   (예전에는 이 탭에만 있는 숨은 값이라, 유튜브 탭에서 켜 둬도 16:9 는 올리지 않았습니다)
+        self.v["yt"] = self._app_var("v_yt", tk.BooleanVar, bool(st.get("yt", False)))
         self.v["privacy"] = tk.StringVar(value=PRIVACY_LABELS.get(st.get("privacy", S["유튜브공개"]),
                                                                   PRIVACY_LABELS["private"]))
         self.v["desc"] = sv("desc", st.get("desc", S["유튜브설명"]))
@@ -377,17 +391,6 @@ class LandscapePanel(tk.Frame):
     AUTO_ON_BG, AUTO_ON_LINE = "#DC2626", "#8f1414"
     AUTO_OFF_BG, AUTO_OFF_LINE = "#454c57", "#2c3139"
 
-    def _app_var(self, name, var_type, default):
-        """앱이 쓰는 값을 그대로 빌려 씁니다 (없으면 여기서 만듦)"""
-        var = getattr(self.app, name, None)
-        if var is None:
-            var = var_type(value=default)
-            try:
-                setattr(self.app, name, var)
-            except Exception:
-                pass
-        return var
-
     def _build_auto_bar(self, host=None):
         self.v["watch"] = self._app_var("v_watch", tk.BooleanVar, False)
         self.v["watch_dir"] = self._app_var("v_watch_dir", tk.StringVar, str(sm.입력))
@@ -442,10 +445,19 @@ class LandscapePanel(tk.Frame):
     AUTO_STAGES = ("감시 중", "기사 매칭 중", "구간 자르기 중", "업로드 중")
 
     def set_auto_stage(self, stage=None, detail=None):
-        """AUTO 진행 단계 — 감시 중 → 기사 매칭 중 → 구간 자르기 중 → 업로드 중 (v1.4.2)"""
+        """AUTO 진행 단계 — 감시 중 → 기사 매칭 중 → 구간 자르기 중 → 업로드 중 (v1.4.2)
+
+        v1.5.1 — AUTO 모드가 켜져 있으면 앱의 상태 줄·진행 기록에도 같은 단계를 남깁니다.
+        """
         self._auto_stage = stage
         if detail is not None:
             self._auto_detail = str(detail)
+        try:
+            if bool(self.v["watch"].get()) and hasattr(self.app, "set_auto_status"):
+                self.app.set_auto_status(stage or "처리 중", detail or "")
+                return
+        except Exception:
+            pass
         try:
             self.refresh_auto_bar()
         except Exception:
@@ -483,9 +495,20 @@ class LandscapePanel(tk.Frame):
                 pass
         stage = getattr(self, "_auto_stage", None)
         try:
-            self.l_auto.configure(
-                text=(f"🤖 AUTO 모드 — {stage or '감시 중'}" if on else "🤖 AUTO 모드 꺼짐"),
-                bg=bg, fg="#ffffff")
+            app_stage = ""
+            try:
+                app_stage = self.app.v_auto_stage.get()
+            except Exception:
+                app_stage = ""
+            stage = app_stage or stage
+            try:
+                name = self.app.v_auto_file.get()
+            except Exception:
+                name = ""
+            # 이름은 아래 상태 줄에 이미 나오므로 머리에는 단계만 (단추가 밀리지 않게)
+            head = f"🤖 AUTO 모드 — {stage or '감시 중'}"
+            self.l_auto.configure(text=(head if on else "🤖 AUTO 모드 꺼짐"),
+                                  bg=bg, fg="#ffffff")
         except Exception:
             pass
         try:
@@ -507,8 +530,15 @@ class LandscapePanel(tk.Frame):
             folder = self.v["watch_dir"].get().strip() or str(sm.입력)
             detail = getattr(self, "_auto_detail", "")
             if on:
-                text = (f"● {stage or '감시 중'}" + (f" — {detail}" if detail else "")
-                        + f"   ·   감시 폴더 {folder}")
+                # v1.5.1 — 앱이 들고 있는 AUTO 상태(폴더·대기·감지·처리 중·마지막 확인)를 그대로
+                text = ""
+                try:
+                    text = self.app.auto_status_text()
+                except Exception:
+                    text = ""
+                if not text:
+                    text = (f"● {stage or '감시 중'}" + (f" — {detail}" if detail else "")
+                            + f"   ·   감시 폴더 {folder}")
             else:
                 text = "새 녹화를 자동으로 자르려면 위 [Auto 모드 켜기]를 누르세요"
             self.l_auto_state.configure(text=text)
@@ -519,6 +549,12 @@ class LandscapePanel(tk.Frame):
         p = filedialog.askdirectory(title="감시 폴더", initialdir=self.v["watch_dir"].get() or None)
         if p:
             self.v["watch_dir"].set(p)
+            # v1.5.1 — 켜 둔 채 폴더를 바꾸면 **새 폴더로 감시를 다시 시작** (예전엔 옛 폴더를 계속 봄)
+            try:
+                if bool(self.v["watch"].get()) and hasattr(self.app, "restart_watch"):
+                    self.app.restart_watch()
+            except Exception as e:
+                self.app.log(f"※ 감시 폴더를 바꾸지 못했습니다: {e}")
             self.refresh_auto_bar()
 
     def toggle_auto(self):
@@ -2979,6 +3015,16 @@ class LandscapePanel(tk.Frame):
         if not segs:
             messagebox.showwarning("가로 영상", "자를 구간이 없습니다.\n구간을 하나 이상 켜고 시작·끝을 적어 주세요.")
             return
+        # v1.5.1 — [유튜브 자동발행] 이 켜져 있으면 시작 전에 올릴 수 있는 상태인지 확인
+        #   (쇼츠 탭과 같은 안내: 올릴 수 없으면 '자동발행을 끄고 파일만 저장'을 물어봅니다)
+        auto_pub = bool(self.v["yt"].get())
+        if auto_pub and hasattr(self.app, "ensure_youtube_ready"):
+            try:
+                if not self.app.ensure_youtube_ready():
+                    return
+            except Exception as e:
+                self.app.log(f"※ 유튜브 상태를 확인하지 못했습니다: {e}")
+            auto_pub = bool(self.v["yt"].get())     # 안내에서 끄셨으면 다시 읽음
         try:
             lm.save_land_settings(S)
         except Exception as e:
@@ -2986,7 +3032,7 @@ class LandscapePanel(tk.Frame):
         out_dir = Path(self.v["out"].get().strip() or sm.완성)
         out_dir.mkdir(parents=True, exist_ok=True)
         self.app.stop_flag.clear()
-        self.app.set_busy(True, "16:9 제작 중…")
+        self.app.set_busy(True, "16:9 제작 · 유튜브 업로드 중…" if auto_pub else "16:9 제작 중…")
         self.status.set(f"제작 중… (구간 {len(segs)}개)")
         self.app.log(f"━━ 16:9 제작 시작: {video.name} · 구간 {len(segs)}개 → {out_dir}")
         self.set_auto_stage("구간 자르기 중", f"{video.name} · 구간 {len(segs)}개")
@@ -3002,10 +3048,10 @@ class LandscapePanel(tk.Frame):
                     self.app.q.put(("call", lambda: self.done([], [])))
                     return
                 self.ensure_thumbnails(made)
-                if self.v["yt"].get():
+                if auto_pub:            # 화면 변수는 여기서 읽지 않습니다 (시작할 때 값을 담아 둠)
                     self.app.q.put(("call", lambda: self.set_auto_stage("업로드 중",
                                                                        f"구간 {len(made)}개")))
-                ups = self.upload_made(made, S) if self.v["yt"].get() else []
+                ups = self.upload_made(made, S) if auto_pub else []
                 self.app.q.put(("call", lambda: self.done(made, ups)))
             except Exception as e:
                 self.app.q.put(f"✖ 실패: {e}")
@@ -3119,7 +3165,9 @@ class LandscapePanel(tk.Frame):
     def upload_made(self, made, S):
         """만든 구간들을 유튜브에 차례로 — 한 구간이 실패해도 나머지 구간은 계속 올립니다
 
-        v1.5.0 — 신뢰도가 낮은 구간은 Auto 모드에서 올리지 않고 '검토 필요' 목록으로 넘깁니다.
+        v1.5.0 — 신뢰도가 낮은 구간은 올리지 않고 '검토 필요' 목록으로 넘깁니다.
+        v1.5.1 — Auto 모드뿐 아니라 **[제작 시작]을 눌러 만든 경우에도** 기사로 찾은 구간의
+                 신뢰도가 낮으면 검토 목록으로 넘깁니다(통과 구간·직접 적은 시각은 바로 올림).
         """
         ups = []
         flags = self._auto_flags()
@@ -3137,13 +3185,13 @@ class LandscapePanel(tk.Frame):
                 no = None
             ok_conf, why = flags.get(no, (True, []))
             if flags and not ok_conf and not allow_low:
+                # v1.5.1 — 기사로 찾은 구간의 신뢰도가 낮으면 **수동 제작이어도** 검토 목록으로.
+                #   (통과한 구간·직접 적은 시각·쇼츠는 그대로 올립니다)
                 reason = " · ".join(why) or "신뢰도가 낮습니다"
-                if gate:
-                    held.append(self._hold_for_review(item, why, S))
-                    self.app.q.put(f"  ⏸ 구간 {no}: 자동 업로드 보류 — {reason} "
-                                   f"(파일은 완성 폴더에 있고, 유튜브 탭에서 확인 후 올릴 수 있습니다)")
-                    continue
-                self.app.q.put(f"  ⚠ 구간 {no}: {reason} — 제작은 그대로 하고 확인을 권합니다")
+                held.append(self._hold_for_review(item, why, S))
+                self.app.q.put(f"  ⏸ 구간 {no}: 자동 업로드 보류 — {reason} "
+                               f"(파일은 완성 폴더에 있고, 유튜브 탭에서 확인 후 올릴 수 있습니다)")
+                continue
             self.app.q.put(f"  ▶ 유튜브 업로드 중… {item['path'].name} (#Shorts 태그 없이)")
             try:
                 res = yu.upload_video(str(item["path"]), title=title,
@@ -3166,6 +3214,19 @@ class LandscapePanel(tk.Frame):
         return ups
 
     def done(self, made, uploads):
+        # v1.5.1 — AUTO 모드면 결과를 AUTO 바·상태 줄·진행 기록에 남기고 다시 대기로
+        try:
+            if bool(self.v["watch"].get()):
+                ok = sum(1 for u in (uploads or []) if u.get("ok"))
+                bad = len(uploads or []) - ok
+                tail = (f"저장 {len(made or [])}개" if made else "저장된 파일 없음")
+                if uploads:
+                    tail += f" · 업로드 성공 {ok} · 실패 {bad}"
+                self.app.set_auto_status("완료" if made else "오류", tail)
+                self.app.set_busy(False)
+                return
+        except Exception:
+            pass
         self.set_auto_stage("감시 중", "")
         self.app.set_busy(False)
         made = list(made or [])

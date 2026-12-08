@@ -427,7 +427,7 @@ def _upload_panel(tmp, gate=True, flags=None, allow_low=False):
 
 
 def test_upload_gate():
-    section("7) 자동 업로드 안전장치 — Auto 는 보류, 수동은 경고")
+    section("7) 자동 업로드 안전장치 — 신뢰도 낮은 기사 구간은 보류(v1.5.1 수동도)")
     tmp = Path(tempfile.mkdtemp(prefix="sm150_up_"))
     real_base, real_upload = sm.BASE, yu.upload_video
     uploaded = []
@@ -464,18 +464,20 @@ def test_upload_gate():
         check("'낮아도 올리기'면 둘 다 올림", len(uploaded) == 2, uploaded)
         check("그때는 검토 목록에 안 남김", lm.load_review() == [])
 
-        # 수동 제작 — 지금과 같게 올리고 경고만
+        # 수동 제작 — v1.5.1 부터 기사 신뢰도 낮은 구간은 수동이어도 검토 목록으로
         uploaded.clear()
+        lm.save_review([])
         p = _upload_panel(tmp, gate=False, flags=flags)
         p.upload_made(made, {})
-        check("수동 — 둘 다 올림", len(uploaded) == 2, uploaded)
+        check("수동 — 확실한 구간만 올림(v1.5.1)", [u[0] for u in uploaded] == ["1.mp4"], uploaded)
         qs = []
         while not p.app.q.empty():
             msg = p.app.q.get()
             qs.append(msg if isinstance(msg, str) else " ".join(str(x) for x in msg))
         logs = " ".join(qs)
-        check("수동 — 낮은 일치율을 경고", "끝 앵커 일치율 41%" in logs, logs[-200:])
-        check("수동 — 검토 목록에는 안 남김", lm.load_review() == [])
+        check("수동 — 낮은 일치율을 보류로 알림", "끝 앵커 일치율 41%" in logs, logs[-200:])
+        rev2 = lm.load_review()
+        check("수동 — 검토 목록에 남김(v1.5.1)", len(rev2) == 1 and rev2[0]["no"] == 2, rev2)
 
         # 판정 정보가 없는 구간(직접 적은 시각)은 예전처럼 올림
         uploaded.clear()

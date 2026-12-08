@@ -222,7 +222,7 @@ VIEW_ATTRS = (
     "pv_pane", "pv_hold", "pv_label", "pv_hint", "rp", "mp",
     "pv_w", "pv_h", "preview_img",
     "land_panel", "thumb_panel", "yt_panel",
-    "b_go", "b_stop", "pb", "b_publish", "b_publish2", "b_play",
+    "b_go", "b_stop", "pb", "b_publish", "b_publish2", "b_play", "b_autopub", "l_status",
     "b_s_start", "b_s_end", "b_model_dl", "b_model_cancel", "b_ytdl",
     "e_start", "e_end", "e_slen", "e_url", "e_title", "e_tags",
     "v_s_start", "v_s_end", "v_s_len",
@@ -645,6 +645,11 @@ class App:
         self.v_srt = tk.BooleanVar(value=st.get("save_srt", S["srt저장"]))
         self.v_watch = tk.BooleanVar(value=bool(st.get("watch", False)))
         self.v_watch_state = tk.StringVar(value="")
+        # v1.5.1 — AUTO 모드가 지금 무엇을 하는지 (상단 AUTO 바·상태 줄·진행 기록)
+        self.v_auto_stage = tk.StringVar(value="")      # 대기 / 감지 / 처리 중 / 완료 / 오류
+        self.v_auto_detail = tk.StringVar(value="")
+        self.v_auto_file = tk.StringVar(value="")
+        self.v_auto_seen_at = tk.StringVar(value="")     # 마지막으로 폴더를 살펴본 시각
         self.v_watch_dir = tk.StringVar(value=str(st.get("watch_dir", sm.입력)))
         self.v_open_done = tk.BooleanVar(value=bool(st.get("open_done", True)))
         self.v_react = tk.BooleanVar(value=st.get("reactive", S["반응형"]))
@@ -669,6 +674,7 @@ class App:
         # 유튜브 자동 업로드 (창설정.json > 설정.ini 순서로 기억한 값)
         yt = sm.youtube_options(S)
         self.v_yt = tk.BooleanVar(value=bool(st.get("yt_auto", yt["자동"])))
+        self.v_yt.trace_add("write", lambda *_a: self._paint_autopub())
         self.v_privacy = tk.StringVar(value=privacy_label(st.get("yt_privacy", yt["공개"])))
         self.v_hashtag = tk.BooleanVar(value=bool(st.get("yt_shorts_tag", yt["쇼츠태그"])))
         self.v_tags = tk.StringVar(value=str(st.get("yt_tags", yt["태그"])))
@@ -1098,6 +1104,10 @@ class App:
             self._load_view(view)             # 두 번째부터는 참조만 갈아 끼운다
         self._show_host(mode)
         self._sync_log_to_view(view)
+        try:                                  # v1.5.1 — 탭마다 [유튜브 자동발행] 단추 모양을 다시
+            self._paint_autopub()
+        except Exception:
+            pass
         # v1.4.8 — 유튜브 탭은 저장해 둔 연결 상태를 배지·안내에 다시 보여 준다
         if mode == "yt":
             try:
@@ -2760,6 +2770,45 @@ class App:
             except Exception:
                 break
 
+    # ------------------------------------------------------------ 유튜브 자동발행 (v1.5.1)
+    def _paint_autopub(self):
+        """[유튜브 자동발행: ON/OFF] 단추 색·글자 — ON 은 진한 초록, OFF 는 회색"""
+        b = getattr(self, "b_autopub", None)
+        if b is None:
+            return
+        try:
+            on = bool(self.v_yt.get())
+        except Exception:
+            on = False
+        try:
+            b.configure(text=("📺 유튜브 자동발행: ON" if on else "📺 유튜브 자동발행: OFF"),
+                        bg=("#0b7a3b" if on else "#7d8794"), fg="#ffffff",
+                        activebackground=("#096a33" if on else "#6d7683"),
+                        activeforeground="#ffffff")
+        except Exception:
+            pass
+
+    def toggle_auto_publish(self):
+        """제작 시작 옆 단추 — 유튜브 자동발행을 켜고 끕니다 (유튜브 탭과 같은 값)"""
+        on = not bool(self.v_yt.get())
+        self.v_yt.set(on)
+        try:
+            self.on_upload_toggle(quiet=True)
+        except Exception:
+            pass
+        try:                              # 16:9 탭도 같은 변수를 쓰지만, 혹시 따로 있으면 함께
+            if getattr(self, "land_panel", None) is not None:
+                self.land_panel.v["yt"].set(on)
+        except Exception:
+            pass
+        self._paint_autopub()
+        self.log("📺 유튜브 자동발행 ON — [제작 시작]을 누르면 끝난 뒤 바로 올립니다"
+                 if on else "📺 유튜브 자동발행 OFF — 파일만 저장합니다")
+        try:
+            self.save_state()
+        except Exception:
+            pass
+
     def _card_files(self, host=None):
         body = self.card(host if host is not None else self.left, "파일")
         self.path_row(body, 0, "원본 영상", self.v_video, self.pick_video)
@@ -3683,6 +3732,14 @@ class App:
         else:
             self.b_go = ttk.Button(bar, text="▶  제작 시작", style="Go.TButton", command=self.start)
         self.b_go.pack(side="left")
+        # v1.5.1 — 제작 시작 단추 바로 옆에 [유튜브 자동발행 ON/OFF] — 유튜브 탭 체크와 같은 값
+        self.b_autopub = None
+        if self.mode in ("shorts", "land"):
+            self.b_autopub = tk.Button(
+                bar, text="", font=(FONT_NAME, 12, "bold"), bd=0, relief="flat",
+                padx=14, pady=8, cursor="hand2", command=self.toggle_auto_publish)
+            self.b_autopub.pack(side="left", padx=(10, 0))
+            self._paint_autopub()
         if self.mode == "thumb":
             self.b_stop = ttk.Button(bar, text="📺 유튜브 썸네일로 지정",
                                      command=self._thumb_for_upload)
@@ -3694,17 +3751,15 @@ class App:
         else:
             self.b_stop = ttk.Button(bar, text="■ 중지", command=self.stop, state="disabled")
             self.b_stop.pack(side="left", padx=(10, 0))
-        tk.Label(bar, textvariable=self.v_status, bg=BG, fg=MUTED, font=F_BOLD).pack(side="left", padx=(14, 10))
-        self.pb = ttk.Progressbar(bar, mode="indeterminate", length=150)
-        self.pb.pack(side="left")
         right = [("📁 완성 폴더", self.open_output_folder),
                  ("가이드", lambda: self.open_path(sm.배경폴더 / "가이드_1080x1920.png")),
                  ("설정.ini", lambda: self.open_path(sm.설정파일)),
                  ("사용법", lambda: self.open_path(sm.res_path("사용법.txt"))),
                  ("프리셋", lambda: self.open_path(sm.프리셋폴더))]
         if self.mode == "shorts":
-            right.insert(0, ("📺 자동 업로드 " + ("ON" if self.v_yt.get() else "OFF"),
-                             lambda: self.set_mode("yt")))
+            # v1.5.1 — ON/OFF 는 제작 시작 옆 큰 [유튜브 자동발행] 단추가 보여 줍니다.
+            #   여기(오른쪽)는 유튜브 탭으로 가는 길만 남겨 서로 다른 말이 보이지 않게 합니다.
+            right.insert(0, ("📺 유튜브 연결 탭", lambda: self.set_mode("yt")))
         if self.mode == "land":
             right = [("🖼 썸네일 만들기", self.goto_thumb), ("📁 완성 폴더", self.open_output_folder),
                      ("설정.ini", lambda: self.open_path(sm.설정파일)),
@@ -3719,8 +3774,14 @@ class App:
                      ("🎬 쇼츠로", lambda: self.set_mode("shorts")),
                      ("설정.ini", lambda: self.open_path(sm.설정파일)),
                      ("사용법", lambda: self.open_path(sm.res_path("사용법.txt")))]
+        # v1.5.1 — 오른쪽 단추 자리를 먼저 잡고, 남는 곳에 상태 줄·진행 막대를 (긴 AUTO 문구에 밀리지 않게)
         for text, cmd in right:
             ttk.Button(bar, text=text, command=cmd).pack(side="right", padx=3)
+        self.l_status = tk.Label(bar, textvariable=self.v_status, bg=BG, fg=MUTED,
+                                 font=F_BOLD, anchor="w")
+        self.l_status.pack(side="left", padx=(14, 10))
+        self.pb = ttk.Progressbar(bar, mode="indeterminate", length=150)
+        self.pb.pack(side="left")
 
     # ------------------------------------------------------------ 탭별 바로가기
     def goto_thumb(self):
@@ -4123,6 +4184,12 @@ class App:
 
             def prog(pct, note=""):
                 self.q.put(note or f"  유튜브 업로드 {pct}%")
+                try:
+                    if self.v_watch.get():
+                        self.q.put(("autostate", {"stage": "처리 중",
+                                                  "detail": f"유튜브 업로드 {pct}%"}))
+                except Exception:
+                    pass
             res = yu.upload_video(str(path), title, description=opts["설명"], tags=opts["태그"],
                                   privacy=opts["공개"], category=opts["카테고리"],
                                   add_shorts=opts["쇼츠태그"], base=sm.BASE, progress=prog,
@@ -5417,10 +5484,114 @@ class App:
             self.v_watch_dir.set(p)
             self.save_state()
             if self.v_watch.get():          # 켜 둔 채 폴더를 바꾸면 새 폴더로 다시 시작
-                self.v_watch.set(False)
-                self.watch_flag.set()
-                self.v_watch.set(True)
-                self.toggle_watch()
+                self.restart_watch()
+            else:
+                self.refresh_auto_bar_all()
+
+    def restart_watch(self):
+        """감시 폴더가 바뀌었을 때 — 예전 스레드를 멈추고 새 폴더로 다시 지켜봅니다 (v1.5.1)
+
+        예전에는 폴더를 바꿔도 감시 스레드가 **예전 폴더**를 계속 보았습니다(새 파일 감지 안 됨).
+        """
+        was_on = bool(self.v_watch.get())
+        self.watch_flag.set()               # 예전 스레드에 멈추라고
+        time.sleep(0.4)                     # 한 바퀴 돌 시간
+        self.watch_flag.clear()
+        if was_on:
+            self.toggle_watch()
+        else:
+            self.refresh_auto_bar_all()
+
+    # ------------------------------------------------------------ AUTO 상태 표시 (v1.5.1)
+    def auto_status_text(self, short=False):
+        """AUTO 바·상태 줄에 보여 줄 한 줄 — 지금 무엇을 하는지 실시간으로
+
+        short=True 이면 하단 상태 줄용 짧은 글(폴더 이름은 AUTO 바에만).
+        """
+        try:
+            on = bool(self.v_watch.get())
+        except Exception:
+            on = False
+        if not on:
+            return ""
+        stage = (self.v_auto_stage.get() or "대기").strip()
+        detail = (self.v_auto_detail.get() or "").strip()
+        name = (self.v_auto_file.get() or "").strip()
+        if short and len(name) > 18:
+            name = name[:16] + "…"
+        try:
+            folder = Path(self.v_watch_dir.get().strip() or sm.입력)
+        except Exception:
+            folder = Path(str(sm.입력))
+        folder_name = folder.name or str(folder)
+        at = self.v_auto_seen_at.get().strip()
+        folder_bit = "" if short else f" · 폴더: {folder_name}"
+        if stage in ("대기", "감시 중"):
+            return (f"🔴 AUTO 감시 중{folder_bit} · 새 파일 대기 중"
+                    + (f" (마지막 확인 {at})" if at else ""))
+        if stage == "감지":
+            return f"🔴 AUTO · 새 파일 감지: {name} · 복사 완료 대기 중…"
+        if stage == "대기 중":
+            return f"🔴 AUTO 대기: {name} — {detail or '다른 작업이 끝나기를 기다립니다'}"
+        if stage == "처리 중":
+            return f"🔴 AUTO 처리 중: {name} — {detail or '작업 중'}"
+        if stage == "완료":
+            return f"🔴 AUTO 완료: {name}" + (f" — {detail}" if detail else "")
+        if stage == "오류":
+            return f"🔴 AUTO 오류: {name or folder_name}" + (f" — {detail}" if detail else "")
+        return f"🔴 AUTO · {stage}" + (f" — {detail}" if detail else "")
+
+    def set_auto_status(self, stage, detail="", file=""):
+        """AUTO 상태를 바꾸고 화면(상태 줄·AUTO 바·진행 기록)에 바로 보이게 (v1.5.1)"""
+        try:
+            self.v_auto_stage.set(str(stage or ""))
+            if detail is not None:
+                self.v_auto_detail.set(str(detail or ""))
+            if file is not None and str(file):
+                self.v_auto_file.set(str(file))
+            text = self.auto_status_text()
+            changed = (text != self.v_watch_state.get())
+            self.v_watch_state.set(text)
+            if text:
+                short_text = self.auto_status_text(short=True)
+                if len(short_text) > 44:
+                    short_text = short_text[:43] + "…"
+                self.v_status.set(short_text)
+        except Exception:
+            return
+        # 같은 문구를 여러 번 찍지 않습니다 (감시가 2초마다 도는 것을 기록이 뒤덮지 않게)
+        if changed and text:
+            self.log(f"  {text}")
+        self.refresh_auto_bar_all()
+
+    def refresh_auto_bar_all(self):
+        """보이는 탭의 AUTO 바를 다시 그립니다 (없으면 조용히 넘어감)"""
+        for name in ("land_panel",):
+            panel = getattr(self, name, None)
+            if panel is None:
+                continue
+            try:
+                panel.refresh_auto_bar()
+            except Exception:
+                pass
+
+    def apply_auto_state(self, d):
+        """감시 스레드가 보낸 상태 — 화면 스레드에서 반영 (v1.5.1)"""
+        d = d or {}
+        stage = str(d.get("stage") or "")
+        if d.get("at"):
+            self.v_auto_seen_at.set(str(d["at"]))
+        if stage == "대기":
+            # 살펴보기만 한 경우 — 이미 처리 중이면 그 표시를 지우지 않습니다
+            if (self.v_auto_stage.get() or "") in ("", "대기", "감시 중", "완료"):
+                self.set_auto_status("대기", "")
+            else:
+                try:
+                    self.v_watch_state.set(self.auto_status_text())
+                except Exception:
+                    pass
+            return
+        self.set_auto_status(stage, d.get("detail") or "", d.get("file") or "")
 
     def toggle_watch(self):
         """폴더 감시 켜기/끄기 — 새 녹화가 '다 쓰이면' 지금 탭의 작업을 자동 시작"""
@@ -5450,45 +5621,78 @@ class App:
                 except Exception:
                     pass
             self.log(f"Auto 모드 시작: {folder} — 새 영상이 다 쓰이면 자동으로 시작합니다")
+            self.v_auto_file.set("")
+            self.set_auto_status("대기", "")
             threading.Thread(target=self._watch_loop, args=(folder,), daemon=True).start()
         else:
             self.watch_flag.set()
+            self.v_auto_stage.set("")
+            self.v_auto_detail.set("")
+            self.v_watch_state.set("")
+            self.refresh_auto_bar_all()
             self.log("Auto 모드를 끕니다 — 폴더 감시를 멈춥니다.")
 
     def _watch_loop(self, folder):
         """감시 스레드 — 파일이 안정되면 화면 스레드에 넘깁니다"""
-        w = watcher.FolderWatcher(folder, on_file=self._watch_file_seen,
-                                  log=lambda m: self.q.put(m), stop=self.watch_flag.is_set)
+        w = watcher.FolderWatcher(
+            folder, on_file=self._watch_file_seen,
+            log=lambda m: self.q.put(m), stop=self.watch_flag.is_set,
+            tick=lambda n, at: self.q.put(("autostate", {"stage": "대기", "at": at})),
+            on_state=lambda d: self.q.put(("autostate", d)))
         w.run()
 
     def _watch_file_seen(self, path):
-        """감시 스레드에서 호출 — 지금 작업이 끝나기를 기다렸다가 시작을 예약"""
-        waited = 0.0
-        while self.busy and waited < 1800:
-            time.sleep(2.0)
-            waited += 2.0
-        if self.busy:
-            self.q.put(f"  ※ {path.name}: 다른 작업이 오래 걸려 이번 파일은 건너뜁니다")
-            return
+        """감시 스레드에서 호출 — **바로** 화면 스레드에 넘깁니다 (여기서 기다리지 않음)
+
+        v1.5.1 — 예전에는 이 함수가 감시 스레드 안에서 `while self.busy` 로 최대 30분을
+        기다렸습니다. 그동안 감시가 멈춘 데다 화면에는 아무 말도 없어 '감감무소식'이었습니다.
+        """
+        path = Path(path)
+        # 감시 스레드가 이미 '새 파일 감지'를 알렸습니다 — 여기서는 시작만 예약합니다
         self.q.put(("call", lambda p=path: self._watch_begin(p)))
 
-    def _watch_begin(self, path):
-        """새 영상으로 지금 탭의 작업을 시작 (16:9 탭이면 기사 매칭부터)"""
+    def _watch_begin(self, path, waited=0.0):
+        """새 영상으로 지금 탭의 작업을 시작 (16:9 탭이면 기사 매칭부터) — v1.5.1 상태 표시"""
         path = Path(path)
+        if self.busy:                       # 다른 제작이 끝나기를 기다렸다가 다시 (화면은 멈추지 않음)
+            if waited >= 1800:
+                self.log(f"  ※ {path.name}: 다른 작업이 오래 걸려 이번 파일은 건너뜁니다")
+                self.set_auto_status("오류", "다른 작업이 길어 건너뜀", path.name)
+                return
+            self.set_auto_status("대기 중", "다른 작업이 끝나기를 기다립니다", path.name)
+            try:
+                self.root.after(3000, lambda: self._watch_begin(path, waited + 3.0))
+            except Exception:
+                pass
+            return
+        self.set_auto_status("처리 중", "원본 영상으로 잡는 중", path.name)
         self.v_video.set(str(path))
         self.show_duration()
-        has_articles = bool(self.land_panel is not None and self.land_panel.articles())
+        try:
+            has_articles = bool(self.land_panel is not None and self.land_panel.articles())
+        except Exception as e:
+            self.log(f"※ 기사 원고를 읽지 못했습니다: {e}")
+            has_articles = False
         if self.land_panel is not None and (self.mode == "land" or has_articles):
             if has_articles and self.mode != "land":
                 self.set_mode("land")            # Auto 모드 — 기사가 있으면 16:9 기사 흐름
-            self.land_panel.set_video(path)
+            self.land_panel.set_video(path)      # 원본 영상 칸에 이 파일을 잡습니다
+            self.show_duration()
             action = watcher.plan_action("land", has_articles)
             self.log(f"  · Auto 모드: {path.name} — "
                      + ("기사로 구간 찾기" if action == "land_articles" else "16:9 제작"))
-            if action == "land_articles":
-                self.land_panel.find_by_articles(auto_start=True)
-            else:
-                self.land_panel.start()
+            self.set_auto_status(
+                "처리 중",
+                "기사로 구간 찾는 중" if action == "land_articles" else "16:9 제작 중",
+                path.name)
+            try:
+                if action == "land_articles":
+                    self.land_panel.find_by_articles(auto_start=True)
+                else:
+                    self.land_panel.start()
+            except Exception as e:
+                self.log(f"  ✖ Auto 모드: {path.name} — 시작하지 못했습니다: {e}")
+                self.set_auto_status("오류", f"시작하지 못했습니다 ({e})", path.name)
             return
         if self.mode != "shorts":
             self.set_mode("shorts")          # 썸네일 탭이면 쇼츠 제작으로
@@ -5500,8 +5704,10 @@ class App:
             self.log(f"  · 제작 목록이 비어 있어 처음 {S['기본길이']:g}초를 만듭니다")
         images = self.current_images(quiet=True)
         if images is None:
+            self.set_auto_status("오류", "배경 그림을 읽지 못했습니다", path.name)
             return
         self.log(f"  · 감시 자동 시작: {path.name} ({len(jobs)}개)")
+        self.set_auto_status("처리 중", f"쇼츠 제작 중 ({len(jobs)}개)", path.name)
         self._launch(path, jobs, S, images)
 
     def show_duration(self):
@@ -5716,6 +5922,12 @@ class App:
                     elif kind == "done":
                         self.set_busy(False)
                         self.refresh_finished()
+                        try:
+                            if bool(self.v_watch.get()):        # v1.5.1 — AUTO 결과 표시
+                                self.set_auto_status("완료" if val else "오류",
+                                                     f"저장 {len(val)}개" if val else "저장된 파일 없음")
+                        except Exception:
+                            pass
                         if val:
                             self.v_status.set(f"완료 · {len(val)}개 저장")
                             self.log(f"━━ 완료: {len(val)}개 저장됨")
@@ -5724,6 +5936,8 @@ class App:
                                 self.log(f"완성 폴더를 열었습니다: {self.v_out.get() or sm.완성}")
                         else:
                             self.v_status.set("끝났습니다 (저장된 파일 없음)")
+                    elif kind == "autostate":
+                        self.apply_auto_state(val)
                     elif kind == "call":
                         try:
                             val()

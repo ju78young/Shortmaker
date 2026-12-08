@@ -153,7 +153,7 @@ def main():
         saved.append(shot(name))
         if layout == "3":
             try:
-                scroll_to(p.seg_host)
+                scroll_to(getattr(p, "e_open_min", p.seg_host))
                 saved.append(shot("2b_규칙_3단_확대.png"))
             except Exception as e:
                 print("scroll3 fail", e)
@@ -239,6 +239,73 @@ def main():
     except Exception as e:
         print("shorts card shot fail", e)
     saved.append(shot("6_쇼츠_파일명.png"))
+
+    # 7) 유튜브 자동발행 단추 — 쇼츠 탭(ON) · 16:9 탭(OFF)
+    app.set_mode("shorts")
+    pump(root, 80)
+    try:
+        app.v_yt.set(True)
+        app._paint_autopub()
+    except Exception as e:
+        print("autopub on fail", e)
+    pump(root, 20)
+    try:
+        bar = app.bottombar
+        saved.append(shot_widget(bar, "7_자동발행_단추_쇼츠.png"))
+    except Exception as e:
+        print("autopub shot fail", e)
+    saved.append(shot("7_자동발행_ON_쇼츠.png"))
+    app.set_mode("land")
+    pump(root, 80)
+    try:
+        app.v_yt.set(False)
+        app._paint_autopub()
+    except Exception as e:
+        print("autopub off fail", e)
+    pump(root, 20)
+    try:
+        saved.append(shot_widget(app.bottombar, "7b_자동발행_단추_16-9_OFF.png"))
+    except Exception as e:
+        print("autopub off shot fail", e)
+    saved.append(shot("7c_자동발행_OFF_16-9.png"))
+
+    # 8) AUTO 모드 상태 — 감시 중 → 새 파일 감지 → 처리 중
+    import shutil
+    import watcher as _w
+    real_wait, real_poll = _w.DEFAULT_WAIT, _w.DEFAULT_POLL
+    try:
+        _w.DEFAULT_WAIT, _w.DEFAULT_POLL = 0.4, 0.3
+        wd = OUT / "state" / "감시"
+        wd.mkdir(parents=True, exist_ok=True)
+        for f in wd.glob("*"):
+            if f.is_file():
+                f.unlink()
+        app.v_watch_dir.set(str(wd))
+        app.v_watch.set(True)
+        app.toggle_watch()
+        pump(root, 30)
+        saved.append(shot_widget(app.land_panel.auto_bar, "8a_AUTO_감시중.png"))
+        saved.append(shot("8_AUTO_감시중.png"))
+        try:
+            app.land_panel.start = lambda *a, **k: app.log("  · (사진용) 16:9 제작은 시작하지 않았습니다")
+        except Exception:
+            pass
+        shutil.copy2(HERE / "아이콘.png", wd / "20261208_저녁뉴스_본방송.mp4")
+        for _ in range(120):
+            root.update()
+            _t.sleep(0.1)
+            if "처리 중" in app.v_watch_state.get():
+                break
+        pump(root, 20)
+        saved.append(shot_widget(app.land_panel.auto_bar, "8b_AUTO_처리중.png"))
+        saved.append(shot("8c_AUTO_처리중.png"))
+        app.v_watch.set(False)
+        app.toggle_watch()
+        pump(root, 10)
+    except Exception as e:
+        print("auto shot fail", e)
+    finally:
+        _w.DEFAULT_WAIT, _w.DEFAULT_POLL = real_wait, real_poll
 
     root.destroy()
     print("done", len(saved))

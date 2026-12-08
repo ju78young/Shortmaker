@@ -124,14 +124,20 @@ def is_seen(seen, path):
     return bool(key and key in (seen or {}))
 
 
-def scan(folder, seen=None, exts=None, min_bytes=1):
-    """폴더의 새 영상 목록 — 처리한 것·임시 파일·너무 작은 파일은 뺍니다 (이름 순)"""
+def scan(folder, seen=None, exts=None, min_bytes=1, on_error=None):
+    """폴더의 새 영상 목록 — 처리한 것·임시 파일·너무 작은 파일은 뺍니다 (이름 순)
+
+    v1.5.1 — 폴더를 읽지 못했을 때(맥에서 문서 폴더 접근이 막힌 경우 등) 조용히 빈 목록만
+    돌려주던 것을 on_error(예외) 로 알립니다 — '감감무소식'의 원인이었습니다.
+    """
     folder = Path(folder)
     exts = exts or VIDEO_EXT
     out = []
     try:
         entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
-    except OSError:
+    except OSError as e:
+        if on_error:
+            on_error(e)
         return out
     for p in entries:
         if not p.is_file() or p.suffix.lower() not in exts:
@@ -163,7 +169,7 @@ class FolderWatcher(threading.Thread):
     """폴더를 지켜보다 새 영상이 '다 쓰이면' on_file(path) 을 부르는 스레드"""
 
     def __init__(self, folder, on_file, log=None, stop=None, wait=DEFAULT_WAIT,
-                 poll=DEFAULT_POLL, seen=None):
+                 poll=DEFAULT_POLL, seen=None, tick=None, on_state=None):
         super().__init__(daemon=True)
         self.folder = Path(folder)
         self.on_file = on_file
@@ -172,26 +178,59 @@ class FolderWatcher(threading.Thread):
         self.wait = float(wait)
         self.poll = float(poll)
         self.seen = seen if seen is not None else load_seen(self.folder)
+        self.tick = tick                    # 새 파일을 살펴본 뒤 (몇 개, 시각) — 화면 갱신용
+        self.on_state = on_state            # {'stage','file','detail'} — 화면 상태 표시용
         self._warned = set()
+        self._error_at = 0.0
+
+    def _state(self, stage, file="", detail=""):
+        if self.on_state:
+            try:
+                self.on_state({"stage": stage, "file": file, "detail": detail})
+            except Exception:
+                pass
+
+    def _folder_error(self, e):
+        """폴더를 못 읽음 — 30초에 한 번만 알립니다 (맥 권한·경로 문제)"""
+        now = time.time()
+        if now - self._error_at < 30:
+            return
+        self._error_at = now
+        self.log(f"  ※ 감시 폴더를 읽지 못했습니다: {self.folder} ({e}) — "
+                 "폴더가 있는지·접근 권한이 있는지 확인해 주세요")
+        self._state("오류", "", f"폴더를 읽지 못함 ({e})")
 
     def run(self):
         self.log(f"폴더 감시 시작: {self.folder} (새 영상이 다 쓰이면 자동으로 시작합니다)")
+        if not self.folder.is_dir():
+            self.log(f"  ※ 감시 폴더가 아직 없습니다: {self.folder} — 폴더가 생기면 이어서 봅니다")
         while not self.stop():
-            for path in scan(self.folder, self.seen):
+            found = scan(self.folder, self.seen, on_error=self._folder_error)
+            for path in found:
                 if self.stop():
                     break
+                self._state("감지", path.name, "복사가 끝났는지 확인 중")
                 if not is_stable(path, wait=self.wait, stop=self.stop):
                     if path not in self._warned:
                         self._warned.add(path)
                         self.log(f"  … {path.name} 은 아직 쓰는 중입니다 — 끝나면 다시 봅니다")
                     continue
-                mark_seen(self.seen, path)
-                save_seen(self.seen, self.folder)
+                self._warned.discard(path)
                 self.log(f"  ▶ 새 영상: {path.name} — 작업을 시작합니다")
+                self._state("처리 중", path.name, "작업을 시작합니다")
                 try:
                     self.on_file(path)
                 except Exception as e:
-                    self.log(f"  ※ 자동 시작 실패: {e}")
+                    self.log(f"  ※ 자동 시작 실패: {e} — 다음 차례에 다시 해 봅니다")
+                    self._state("오류", path.name, f"자동 시작 실패 ({e})")
+                    continue                    # 처리 표시를 남기지 않고 다시 시도
+                mark_seen(self.seen, path)
+                save_seen(self.seen, self.folder)
+            if self.tick:
+                try:
+                    self.tick(len(found), time.strftime("%H:%M:%S"))
+                except Exception:
+                    pass
             for _ in range(int(max(1, self.poll * 2))):
                 if self.stop():
                     return
