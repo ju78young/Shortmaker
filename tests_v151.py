@@ -443,6 +443,12 @@ def test_opening_engine():
     check("이미 뒤면 그대로 둠", op2.get("적용") is False
           and abs(float(rows2[0]["start"]) - 90.0) < 1e-6, op2)
 
+    # 1번이 없으면 2번을 당기지 않음
+    rows4, op4 = art.apply_opening_rule(
+        [{"no": 2, "찾음": True, "start": 80.0, "end": 110.0}], words)
+    check("1번이 없으면 적용 안 함", op4.get("적용") is False
+          and abs(float(rows4[0]["start"]) - 80.0) < 1e-6, op4)
+
     # 규칙 자리가 구간 끝보다 뒤면 적용 안 함
     rows3, op3 = art.apply_opening_rule(
         [{"no": 1, "찾음": True, "start": 60.0, "end": 69.0}], words)

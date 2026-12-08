@@ -1112,9 +1112,15 @@ def apply_opening_rule(found, words, cue=OPENING_CUE, greet=OPENING_GREET,
     if not ok:
         got["이유"] = got.get("이유") or "찾은 구간이 없습니다"
         return rows, got
+    # 이 규칙은 **영상의 첫 구간(1번)** 만을 위한 것입니다 —
+    #   1번을 못 찾았는데 2번을 1:05 로 당겨 오면 엉뚱한 영상이 됩니다.
+    first = [f for f in rows if f.get("찾음") and int(f.get("no") or 0) == 1]
+    if not first:
+        got["이유"] = "1번 구간을 찾지 못해 그대로 두었습니다"
+        return rows, got
     if not got.get("찾음") or got.get("start") is None:
         return rows, got
-    f = ok[0]
+    f = first[0]
     old = float(f.get("start") or 0.0)
     end = float(f.get("end") or 0.0)
     new_start = float(got["start"])
