@@ -310,6 +310,16 @@ class LandscapePanel(tk.Frame):
         self.v["리포트최소"] = sv("리포트최소", f"{_rep_min:g}")
         self.v["리포트최대"] = sv("리포트최대", f"{_rep_max:g}")
         self.v["정밀재인식"] = bv("정밀재인식", lm._b(S.get("리포트정밀재인식"), True))
+        # v1.5.6 — 스튜디오(앵커) 화면 경계 보정 (값은 설정.ini [가로영상] 에 저장)
+        try:
+            _stu = float(S.get("스튜디오비중") or 50)
+        except (TypeError, ValueError):
+            _stu = 50.0
+        self.v["스튜디오보정"] = bv("스튜디오보정", lm._b(S.get("스튜디오보정"), True))
+        self.v["스튜디오비중"] = sv("스튜디오비중", f"{_stu:g}")
+        self.v["스튜디오시작포함"] = bv("스튜디오시작포함",
+                                       lm._b(S.get("스튜디오시작포함"), True))
+        self._stu_save_job = None
         self._rep_save_job = None
         self._found_all = []
         self._words = None
@@ -451,6 +461,13 @@ class LandscapePanel(tk.Frame):
             pass
         # v1.5.2 — 단계 표시기: 지금 단계는 노란 배지(▶), 지난 단계는 ✓, 남은 단계는 흐리게
         #   좁은 칸(3단)에서는 배지가 아래 줄로 흘러내려 잘리지 않게 FlowRow 로
+        # v1.5.6 — 녹화 중 실시간 받아쓰기 켜기/끄기 (AUTO 켜져 있을 때만 보입니다)
+        self.auto_live_row = _flow(bar, gap=6)
+        self.v["live"] = self._app_var("v_live", tk.BooleanVar, True)
+        self.cb_live = uw.BigCheck(self.auto_live_row, text="녹화 중 실시간 받아쓰기",
+                                   variable=self.v["live"], bg=self.AUTO_ON_BG, fg="#ffffff",
+                                   font=F_SMALL, pady=1)
+        self.auto_live_row.add(self.cb_live)
         self.auto_steps = _flow(bar, gap=5)
         self._auto_step_lb = []
         for n in self.AUTO_STAGES:
@@ -473,13 +490,15 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
         show = on or not self._compact
-        for w in (self.auto_frow, self.l_auto_state, self.l_auto_steps, self.auto_steps):
+        for w in (self.auto_frow, self.auto_live_row, self.l_auto_state, self.l_auto_steps,
+                  self.auto_steps):
             try:
                 w.pack_forget()
             except Exception:
                 pass
         if show:
             self.auto_frow.pack(fill="x", padx=10, pady=(0, 4 if self._compact else 8))
+            self.auto_live_row.pack(fill="x", padx=11, pady=(0, 2))
             self.l_auto_state.pack(fill="x", padx=11, pady=(0, 2))
             self.auto_steps.pack(fill="x", padx=11, pady=(0, 6 if self._compact else 8))
 
@@ -505,6 +524,8 @@ class LandscapePanel(tk.Frame):
             return 1
         if "자르기" in s or "제작" in s or "처리" in s:
             return 2
+        if "검증" in s or "분석" in s or "스튜디오" in s:
+            return 1
         if "업로드" in s or "올리" in s:
             return 3
         return 0
@@ -517,6 +538,9 @@ class LandscapePanel(tk.Frame):
             except Exception:
                 on = False
         if not on:
+            s0 = str(stage or "").strip()
+            if s0 and s0 not in ("대기", "감시 중", "감시"):
+                return f"🤖 AUTO 모드 꺼짐 — {s0}"
             return "🤖 AUTO 모드 꺼짐"
         s = str(stage or "").strip()
         idx = self._stage_index(s)
@@ -527,6 +551,10 @@ class LandscapePanel(tk.Frame):
         if idx < 0:
             return f"{head} — {s or '오류'} ✕"
         if s in ("감지", "대기 중", "처리 중", "오류"):     # 단계 사이의 상태
+            return f"{head} — {s}"
+        if "녹화" in s:                                      # v1.5.6 — 녹화 중 실시간 받아쓰기
+            return f"{head} — 🔴 녹화 중"
+        if s and s not in self.AUTO_STAGES:                  # v1.5.6 — '2차 검증 중'처럼 세분화된 단계
             return f"{head} — {s}"
         return f"{head} — {self.AUTO_STAGES[idx]}"
 
@@ -595,7 +623,8 @@ class LandscapePanel(tk.Frame):
         bg, line = ((self.AUTO_ON_BG, self.AUTO_ON_LINE) if on
                     else (self.AUTO_OFF_BG, self.AUTO_OFF_LINE))
         for w in (getattr(self, "auto_bar", None), getattr(self, "auto_row", None),
-                  getattr(self, "auto_frow", None), getattr(self, "auto_steps", None)):
+                  getattr(self, "auto_frow", None), getattr(self, "auto_steps", None),
+                  getattr(self, "auto_live_row", None)):
             try:
                 w.configure(bg=bg)
             except Exception:
@@ -871,6 +900,7 @@ class LandscapePanel(tk.Frame):
         tools.add(uw.BigCheck(tools, text="범위 지정 인식", variable=self.v["범위지정"],
                               bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
         self._build_report_verify(b)
+        self._build_studio_boundary(b)
         self._build_opening_rule(b)
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left").grid(row=3, column=0, sticky="ew", pady=(3, 0))
@@ -996,6 +1026,103 @@ class LandscapePanel(tk.Frame):
             else:
                 msg += " (정밀 재인식은 꺼져 있습니다)."
             self.l_rep_hint.configure(text=msg)
+        except Exception:
+            pass
+
+    def _build_studio_boundary(self, parent):
+        """[✓] 스튜디오 화면 경계 보정 — 앵커 화면을 알아보고 기사 끝·시작을 화면에 맞춥니다 (v1.5.6)
+
+        뉴스는 리포트가 끝나면 늘 스튜디오 앵커 화면으로 돌아옵니다.
+            · 기사 끝  → “○○ 뉴스 ○○○입니다” 뒤 **스튜디오로 바뀌는 순간 직전**
+            · 다음 기사 → 앵커가 소개하는 **스튜디오 화면이 시작되는 순간**부터
+        음성으로 잡은 시작·끝을 화면 전환에 맞춰 몇 초씩 다듬습니다.
+        값은 바꾸는 즉시 설정.ini [가로영상] 에 저장됩니다.
+        """
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=8, column=0, sticky="ew", pady=(3, 0))
+        row = _flow(box, gap=6)
+        row.pack(fill="x")
+        self.cb_studio = uw.BigCheck(row, text="스튜디오 화면 경계 보정",
+                                    variable=self.v["스튜디오보정"],
+                                    bg=CARD, fg=TEXT, font=F_SMALL, pady=1)
+        row.add(self.cb_studio)
+        row.add(tk.Label(row, text="사람 비중", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_stu_share = ttk.Entry(row, textvariable=self.v["스튜디오비중"], width=4,
+                                     font=F_SMALL, justify="center")
+        row.add(self.e_stu_share)
+        row.add(tk.Label(row, text="% 이상", bg=CARD, fg=MUTED, font=F_SMALL))
+        row2 = _flow(box, gap=6)
+        row2.pack(fill="x", pady=(1, 0))
+        self.cb_stu_start = uw.BigCheck(row2, text="시작도 스튜디오 화면부터",
+                                       variable=self.v["스튜디오시작포함"],
+                                       bg=CARD, fg=TEXT, font=F_SMALL, pady=1)
+        row2.add(self.cb_stu_start)
+        self.l_stu_hint = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                                   justify="left")
+        self.l_stu_hint.pack(fill="x", pady=(2, 0))
+        try:
+            uw.bind_wrap(self.l_stu_hint, margin=40, lo=200)
+        except Exception:
+            pass
+        for key in ("스튜디오보정", "스튜디오비중", "스튜디오시작포함"):
+            self.v[key].trace_add("write", lambda *_a: self._on_studio_opt_change())
+        self._sync_studio_boundary()
+
+    def studio_options(self):
+        """화면의 스튜디오 경계 보정 값 → {'사용','비중','시작포함'} (범위 안으로 다듬어서)"""
+        try:
+            share = float(str(self.v["스튜디오비중"].get()).strip().replace("%", ""))
+        except (TypeError, ValueError):
+            share = 50.0
+        share = max(30.0, min(90.0, share))
+        return {"사용": bool(self.v["스튜디오보정"].get()), "비중": share,
+                "시작포함": bool(self.v["스튜디오시작포함"].get())}
+
+    def _on_studio_opt_change(self):
+        """값을 바꾸면 안내 줄을 갱신하고 0.7초 뒤 설정.ini 에 저장 (v1.5.6)"""
+        self._sync_studio_boundary()
+        try:
+            if self._stu_save_job is not None:
+                self.after_cancel(self._stu_save_job)
+            self._stu_save_job = self.after(700, self._save_studio_opts)
+        except Exception:
+            self._save_studio_opts()
+
+    def _save_studio_opts(self):
+        self._stu_save_job = None
+        opt = self.studio_options()
+        try:
+            lm.save_land_settings({"스튜디오보정": opt["사용"],
+                                   "스튜디오비중": opt["비중"],
+                                   "스튜디오시작포함": opt["시작포함"]})
+        except Exception as e:
+            try:
+                self.app.log(f"※ 스튜디오 경계 보정 설정을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+
+    def _sync_studio_boundary(self):
+        """켜고 끈 상태·값을 안내 줄에 반영 (v1.5.6)"""
+        try:
+            on = bool(self.v["스튜디오보정"].get())
+            opt = self.studio_options()
+            for w in (getattr(self, "cb_studio", None), getattr(self, "cb_stu_start", None)):
+                try:
+                    w.configure(fg=(TEXT if on else "#a8b2bf"))
+                except Exception:
+                    pass
+            try:
+                self.e_stu_share.configure(state=("normal" if on else "disabled"))
+            except Exception:
+                pass
+            if not on:
+                self.l_stu_hint.configure(text="스튜디오 화면 경계 보정을 끄면 음성으로 찾은 시작·끝을 그대로 씁니다.")
+                return
+            msg = (f"앵커 화면(사람이 화면 높이의 {opt['비중']:g}% 이상)을 알아보고, 기사 끝은 "
+                   "스튜디오로 바뀌는 순간 직전, "
+                   + ("다음 기사 시작은 스튜디오 화면부터" if opt["시작포함"]
+                      else "다음 기사 시작은 리포트 화면부터") + " 맞춥니다.")
+            self.l_stu_hint.configure(text=msg)
         except Exception:
             pass
 
@@ -3093,7 +3220,8 @@ class LandscapePanel(tk.Frame):
         self.v["video"].set(str(path))
         self.on_video_changed()
 
-    def find_by_articles(self, auto_start=False):
+    def find_by_articles(self, auto_start=False, prewords=None):
+        """기사 원고로 구간 찾기 — v1.5.6부터 녹화 중 미리 받아쓴 낱말(prewords)을 넘길 수 있음"""
         video = self.video_path()
         if video is None:
             messagebox.showwarning("가로 영상", "먼저 원본 영상을 고르세요.")
@@ -3141,12 +3269,19 @@ class LandscapePanel(tk.Frame):
         self.app.log(f"━━ 기사로 구간 찾기: {video.name} (기사 {len(articles)}개)")
 
         def work():
+            def stage(name, detail=""):
+                # v1.5.6 — AUTO 바에 지금 단계(기사 분석 → 2차 검증 → 스튜디오 경계)를 보입니다
+                try:
+                    self.app.q.put(("autostate", {"stage": name, "detail": detail}))
+                except Exception:
+                    pass
             try:
                 segs = lm.find_articles(
                     self.app.ffmpeg, video, S, articles,
                     progress=lambda m: self.app.q.put(f"  {m}"),
                     should_stop=self.app.stop_flag.is_set,
-                    ranges=scope, hit_ratio=self._hit_ratio, on_words=self._keep_words)
+                    ranges=scope, hit_ratio=self._hit_ratio, on_words=self._keep_words,
+                    prewords=prewords, on_stage=stage)
                 self.app.q.put(("call", lambda: self.apply_articles(segs)))
             except Exception as e:
                 self.app.q.put(f"✖ 기사 구간 찾기 실패: {e}")
@@ -3368,6 +3503,11 @@ class LandscapePanel(tk.Frame):
         S["리포트최소길이"] = rep["최소"]
         S["리포트최대길이"] = rep["최대"]
         S["리포트정밀재인식"] = bool(rep["정밀"])
+        # v1.5.6 — 스튜디오(앵커) 화면 경계 보정
+        stu = self.studio_options()
+        S["스튜디오보정"] = bool(stu["사용"])
+        S["스튜디오비중"] = stu["비중"]
+        S["스튜디오시작포함"] = bool(stu["시작포함"])
         # v1.4.0 — 쇼츠 탭의 [편집] 옵션(무음 컷·음량·출력 검증)을 함께 넘깁니다
         try:
             main = self.app.settings() if hasattr(self.app, "settings") else {}

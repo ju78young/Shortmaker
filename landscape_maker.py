@@ -76,6 +76,10 @@ DEFAULT = {
     "리포트검증사용": True,
     "리포트최소길이": 80.0, "리포트최대길이": 300.0,
     "리포트정밀재인식": True,
+    # v1.5.6 — 스튜디오(앵커) 화면 경계 보정 — 기사 끝은 스튜디오 전환 직전, 시작은 스튜디오부터
+    "스튜디오보정": True, "스튜디오비중": 50.0, "스튜디오시작포함": True,
+    # v1.5.6 — AUTO(폴더 감시)에서 녹화 중 실시간 받아쓰기
+    "실시간받아쓰기": True,
 }
 
 SECTION = "가로영상"
@@ -184,6 +188,12 @@ def load_land_settings(path=None, base=None):
     S["리포트최대길이"] = max(30.0, min(1800.0, S["리포트최대길이"] or DEFAULT["리포트최대길이"]))
     if S["리포트최대길이"] < S["리포트최소길이"]:
         S["리포트최대길이"] = S["리포트최소길이"]
+    # v1.5.6 — 스튜디오(앵커) 화면 경계 보정
+    S["스튜디오보정"] = _b(S.get("스튜디오보정"), DEFAULT["스튜디오보정"])
+    S["스튜디오비중"] = max(30.0, min(90.0, _f(S.get("스튜디오비중"), DEFAULT["스튜디오비중"])))
+    S["스튜디오시작포함"] = _b(S.get("스튜디오시작포함"), DEFAULT["스튜디오시작포함"])
+    # v1.5.6 — 녹화 중 실시간 받아쓰기 (AUTO)
+    S["실시간받아쓰기"] = _b(S.get("실시간받아쓰기"), DEFAULT["실시간받아쓰기"])
     # 구간 1~8 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
     for i in range(1, MAX_SEGMENTS + 1):
         S[f"구간{i}사용"] = _b(S.get(f"구간{i}사용"), DEFAULT[f"구간{i}사용"])
@@ -855,8 +865,61 @@ def recheck_report_segments(ffmpeg, video, S, words, found, total=None, progress
     return found, words, wins
 
 
+def _preword_settings(S, prompt=""):
+    """_transcribe_for_analysis 와 같은 음성 설정 묶음 (v1.5.6 — 미리 받아쓴 낱말을 쓸 때)"""
+    S = S or {}
+    return {"모델": S.get("모델") or "", "언어": S.get("언어") or "ko",
+            "부호제거": True, "최대글자": 24, "가속": S.get("가속") or "자동",
+            "초기프롬프트": prompt or "",
+            "음성엔진": S.get("음성엔진") or "whisper",
+            "음성엔진폴백": S.get("음성엔진폴백", True),
+            "Cohere창초": S.get("Cohere창초") or ""}
+
+
+def _transcribe_with_prewords(ffmpeg, video, S, prewords, prompt="", progress=None,
+                              should_stop=None):
+    """녹화 중 미리 받아쓴 낱말 + 비어 있는 끝부분만 마저 받아쓰기 (v1.5.6)
+
+    돌려주는 값 : (words, engine, times, total, False) — _transcribe_for_analysis 와 같은 모양
+    녹화가 끝나는 순간 이미 대부분 받아져 있으므로 **음성 인식 대기 시간이 거의 0** 입니다.
+    """
+    times = {"소리 추출": 0.0, "받아쓰기": 0.0, "1단계": 0.0, "2단계": 0.0, "미리받아쓰기": 0.0}
+    total = _video_seconds(ffmpeg, video) or None
+    sub = _preword_settings(S, prompt)
+    engine = sm.speech_engine(dict(sub))
+    words = []
+    for w in prewords or []:
+        try:
+            words.append((float(w[0]), float(w[1]), str(w[2])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    words.sort(key=lambda w: w[0])
+    if progress:
+        progress(f"미리 받아쓴 내용을 씁니다 — 낱말 {len(words)}개 "
+                 f"({engine['label']} · {engine['model']})")
+    t0 = time.time()
+    tail_end = max((w[1] for w in words), default=0.0)
+    if total and tail_end < float(total) - 3.0 and not (should_stop and should_stop()):
+        pad = 2.0
+        start = max(0.0, tail_end - pad)
+        if progress:
+            progress(f"마지막 남은 {fmt_clock(max(0.0, float(total) - start))}만 마저 받아씁니다 "
+                     f"(이미 {fmt_clock(tail_end)}까지 받아 둠)")
+        with tempfile.TemporaryDirectory(prefix="pre_") as td:
+            tmp = Path(td)
+            extra = _transcribe_windows(ffmpeg, video, [(start, float(total))], tmp, sub,
+                                        None, progress, should_stop, fast=True, tag="마무리 ")
+        if extra:
+            words = merge_words(words, extra, [(start, float(total))])
+        times["받아쓰기"] = time.time() - t0
+    else:
+        times["미리받아쓰기"] = 0.0
+    return words, engine, times, total, False
+
+
 def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
-                  ranges=None, hit_ratio=None, on_words=None):
+                  ranges=None, hit_ratio=None, on_words=None, prewords=None,
+                  on_stage=None):
     """기사 원고로 구간을 찾습니다 (v1.4.4 — 실제 엔진 표시 · 캐시 · 진행률/남은 시간 · 단계별 소요)
 
     articles : [(번호, 글)] — 번호는 구간 번호
@@ -873,6 +936,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     v1.5.4 — 1차 매칭·경계 맞춤 뒤 **2차 검증**으로 모든 구간의 시작·끝을 리포트 길이 기준
              (기본 80~300초)으로 다시 따지고, 그래도 부족하면 그 대역만 정밀 모델로
              다시 읽어(`recheck_report_segments`) 한 번 더 보정합니다.
+    v1.5.6 — `prewords` 를 주면 녹화 중 미리 받아쓴 낱말을 그대로 써서 음성 인식 대기 없이
+             바로 기사 대조로 넘어갑니다. 마지막에 **스튜디오(앵커) 화면 경계 보정**을 더합니다.
     """
     from article_segments import match_articles, prompt_for, tidy_found
     import article_segments as art
@@ -885,9 +950,20 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     if not sm.speech_available(S):
         raise RuntimeError(_no_engine_message(S, "기사 구간을 찾을 수 없습니다"))
     t_all = time.time()
-    words, engine, times, total, _cached = _transcribe_for_analysis(
-        ffmpeg, video, S, prompt=prompt_for(articles), progress=progress,
-        should_stop=should_stop, articles=articles, ranges=ranges, on_words=on_words)
+    if on_stage:
+        try:
+            on_stage("📄 기사 분석 중", f"{Path(video).name} · 기사 {len(articles)}개")
+        except Exception:
+            pass
+    if prewords:
+        # v1.5.6 — 녹화 중 실시간으로 받아 둔 낱말 (음성 인식 대기 거의 0)
+        words, engine, times, total, _cached = _transcribe_with_prewords(
+            ffmpeg, video, S, prewords, prompt=prompt_for(articles), progress=progress,
+            should_stop=should_stop)
+    else:
+        words, engine, times, total, _cached = _transcribe_for_analysis(
+            ffmpeg, video, S, prompt=prompt_for(articles), progress=progress,
+            should_stop=should_stop, articles=articles, ranges=ranges, on_words=on_words)
     # 캐시로 끝난 분석이면 정밀 재인식은 건너뜁니다 — 같은 낱말로 또 읽어 봐야 결과가 같고,
     #   '같은 영상은 즉시' 라는 캐시 약속만 깨집니다 (v1.5.4).
     _was_cached = bool(_cached)
@@ -937,6 +1013,12 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     min_rep = cfg["리포트최소"] if cfg["리포트검증"] else 0.0
     max_rep = cfg["리포트최대"] if cfg["리포트검증"] else 0.0
     if min_rep > 0 and not (should_stop and should_stop()):
+        if on_stage:
+            try:
+                on_stage("🔍 2차 검증 중",
+                         f"리포트 {min_rep:.0f}~{max_rep:.0f}초 기준으로 시작·끝 다시 확인")
+            except Exception:
+                pass
         t0 = time.time()
         found = art.verify_and_refine_segments(
             found, words, total=total, min_report_sec=min_rep, max_report_sec=max_rep,
@@ -966,6 +1048,31 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
             for line in art.verify_report_lines(found, min_report_sec=min_rep,
                                                 max_report_sec=max_rep):
                 progress(line)
+    # 3d) 스튜디오(앵커) 화면 경계 보정 (v1.5.6)
+    #   리포트가 끝나면 늘 스튜디오 화면으로 돌아옵니다. 기사 끝은 **스튜디오로 바뀍는 순간 직전**,
+    #   다음 기사 시작은 **앵커가 소개하는 스튜디오 화면부터** 맞춥니다.
+    if cfg["스튜디오보정"] and any(f.get("찾음") for f in found) \
+            and not (should_stop and should_stop()):
+        if on_stage:
+            try:
+                on_stage("🎬 스튜디오 경계 보정 중", "화면 전환에 시작·끝을 맞추는 중")
+            except Exception:
+                pass
+        t0 = time.time()
+        try:
+            import studio_detect as sd
+            found, studio_lines = sd.refine_segments(
+                found, ffmpeg, video, total=total, min_share=cfg["스튜디오비중"],
+                include_start=cfg["스튜디오시작포함"], min_len=cfg["최소길이"],
+                progress=progress, should_stop=should_stop)
+            times["스튜디오"] = time.time() - t0
+            if progress:
+                progress(sd.summary_line(found))
+        except Exception as e:
+            times["스튜디오"] = time.time() - t0
+            if progress:
+                progress(f"스튜디오 화면 경계 보정을 건너뜁니다: {e}")
+        ok = [f for f in found if f.get("찾음")]
     # 4) 신뢰도 판정 — 자동 업로드를 해도 되는 구간인지 (v1.5.0)
     found, reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
                                      max_len=cfg["최대길이"], video=video,
@@ -990,7 +1097,7 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                 cut=(f" (전체 {fmt_clock(total)} 중 {fmt_clock(times['_재인식길이'])} 재인식)"
                      if times.get("_재인식길이") else ""))
         progress("단계별 소요: [1. 음성추출 {a:.1f}초] [2. 음성인식({who}) {b:.1f}초] "
-                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] [5. 2차검증 {e:.1f}초] · "
+                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] [5. 2차검증 {e:.1f}초]{st} · "
                  "합계 {tot:.1f}초{two}".format(
                      a=float(times.get("소리 추출") or 0.0),
                      who=engine_detail(engine),
@@ -998,6 +1105,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                      c=float(times.get("기사 대조") or 0.0),
                      d=float(times.get("경계 맞춤") or 0.0),
                      e=float(times.get("2차 검증") or 0.0),
+                     st=(f" [6. 스튜디오 {float(times['스튜디오']):.1f}초]"
+                         if times.get("스튜디오") else ""),
                      tot=time.time() - t_all, two=two_step))
     return found
 
@@ -1340,7 +1449,11 @@ def analysis_config(S=None):
             "리포트최소": num("리포트최소길이", _art.REPORT_MIN_LEN, 5.0, 600.0),
             "리포트최대": max(num("리포트최소길이", _art.REPORT_MIN_LEN, 5.0, 600.0),
                              num("리포트최대길이", _art.REPORT_MAX_LEN, 30.0, 1800.0)),
-            "리포트정밀": _b(S.get("리포트정밀재인식"), True)}
+            "리포트정밀": _b(S.get("리포트정밀재인식"), True),
+            # v1.5.6 — 스튜디오(앵커) 화면 경계 보정
+            "스튜디오보정": _b(S.get("스튜디오보정"), True),
+            "스튜디오비중": num("스튜디오비중", 50.0, 30.0, 90.0) / 100.0,
+            "스튜디오시작포함": _b(S.get("스튜디오시작포함"), True)}
 
 
 def two_stage_plan(S=None, engine=None):

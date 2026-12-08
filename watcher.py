@@ -166,10 +166,16 @@ def plan_action(mode, has_articles=False, has_jobs=False):
 
 
 class FolderWatcher(threading.Thread):
-    """폴더를 지켜보다 새 영상이 '다 쓰이면' on_file(path) 을 부르는 스레드"""
+    """폴더를 지켜보다 새 영상이 '다 쓰이면' on_file(path) 을 부르는 스레드
+
+    v1.5.6 — OBS 가 **녹화 중**인 파일(크기가 커지는 중)을 알아보고 on_growing(path) 을
+             한 번 부릅니다. 앱은 그 신호로 실시간 받아쓰기를 시작해, 녹화가 끝나는
+             순간 바로 기사 분석 → 구간 자르기로 넘어갑니다.
+    """
 
     def __init__(self, folder, on_file, log=None, stop=None, wait=DEFAULT_WAIT,
-                 poll=DEFAULT_POLL, seen=None, tick=None, on_state=None):
+                 poll=DEFAULT_POLL, seen=None, tick=None, on_state=None,
+                 on_growing=None):
         super().__init__(daemon=True)
         self.folder = Path(folder)
         self.on_file = on_file
@@ -180,7 +186,9 @@ class FolderWatcher(threading.Thread):
         self.seen = seen if seen is not None else load_seen(self.folder)
         self.tick = tick                    # 새 파일을 살펴본 뒤 (몇 개, 시각) — 화면 갱신용
         self.on_state = on_state            # {'stage','file','detail'} — 화면 상태 표시용
+        self.on_growing = on_growing        # 크기가 커지는 파일(녹화 중) — 한 번만 부름
         self._warned = set()
+        self._growing = set()               # 이미 알린 '녹화 중' 파일
         self._error_at = 0.0
 
     def _state(self, stage, file="", detail=""):
@@ -211,10 +219,22 @@ class FolderWatcher(threading.Thread):
                     break
                 self._state("감지", path.name, "복사가 끝났는지 확인 중")
                 if not is_stable(path, wait=self.wait, stop=self.stop):
+                    sig = file_signature(path) or (0, 0)
+                    if self.on_growing and path not in self._growing and sig[0] > 0:
+                        self._growing.add(path)
+                        self.log(f"  ● {path.name} — 녹화 중입니다 (파일이 커지는 중) "
+                                 "· 실시간 받아쓰기를 시작합니다")
+                        self._state("녹화 중", path.name, "녹화 중 — 실시간 받아쓰기")
+                        try:
+                            self.on_growing(path)
+                        except Exception as e:
+                            self.log(f"  ※ 실시간 받아쓰기를 시작하지 못했습니다: {e}")
+                        continue
                     if path not in self._warned:
                         self._warned.add(path)
                         self.log(f"  … {path.name} 은 아직 쓰는 중입니다 — 끝나면 다시 봅니다")
                     continue
+                self._growing.discard(path)
                 self._warned.discard(path)
                 self.log(f"  ▶ 새 영상: {path.name} — 작업을 시작합니다")
                 self._state("처리 중", path.name, "작업을 시작합니다")

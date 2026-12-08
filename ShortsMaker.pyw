@@ -649,6 +649,15 @@ class App:
         self.v_edit = tk.BooleanVar(value=st.get("edit_subs", True))
         self.v_srt = tk.BooleanVar(value=st.get("save_srt", S["srt저장"]))
         self.v_watch = tk.BooleanVar(value=bool(st.get("watch", False)))
+        # v1.5.6 — AUTO: OBS 가 녹화하는 동안 미리 받아쓰기 (실시간 분석) · 지금 도는 세션
+        try:
+            import landscape_maker as _lm_live
+            _live_default = bool(_lm_live.load_land_settings().get("실시간받아쓰기", True))
+        except Exception:
+            _live_default = True
+        self.v_live = tk.BooleanVar(value=bool(st.get("live_stt", _live_default)))
+        self._lives = {}                 # 경로 문자열 → live_stt.LiveTranscriber
+        self._begun = set()              # 이미 분석을 시작한 파일 (실시간 세션 중복 방지)
         self.v_watch_state = tk.StringVar(value="")
         # v1.5.1 — AUTO 모드가 지금 무엇을 하는지 (상단 AUTO 바·상태 줄·진행 기록)
         self.v_auto_stage = tk.StringVar(value="")      # 대기 / 감지 / 처리 중 / 완료 / 오류
@@ -5731,6 +5740,9 @@ class App:
         if stage in ("대기", "감시 중"):
             return (f"🔴 AUTO 감시 중{folder_bit} · 새 파일 대기 중"
                     + (f" (마지막 확인 {at})" if at else ""))
+        if stage == "녹화 중":
+            return (f"🔴 AUTO 녹화 중: {name or folder_name} — "
+                    f"{detail or '실시간 받아적기'}")
         if stage == "감지":
             return f"🔴 AUTO · 새 파일 감지: {name} · 복사 완료 대기 중…"
         if stage == "대기 중":
@@ -5810,7 +5822,13 @@ class App:
                 messagebox.showerror("쇼츠 메이커", f"감시 폴더를 만들 수 없습니다:\n{folder}\n{e}")
                 return
             self.watch_flag.clear()
+            self._begun.clear()
             self.save_state()
+            try:                       # v1.5.6 — 실시간 받아쓰기 켜기/끄기를 설정.ini 에도 저장
+                import landscape_maker as _lm_w
+                _lm_w.save_land_settings({"실시간받아쓰기": bool(self.v_live.get())})
+            except Exception:
+                pass
             # v1.4.0 — Auto 모드: 유튜브에 올릴 수 있으면 구간별 자동 업로드까지, 아니면 자르기만
             self._auto_upload = self.auto_youtube_ready()
             if self._auto_upload:
@@ -5840,8 +5858,79 @@ class App:
             folder, on_file=self._watch_file_seen,
             log=lambda m: self.q.put(m), stop=self.watch_flag.is_set,
             tick=lambda n, at: self.q.put(("autostate", {"stage": "대기", "at": at})),
-            on_state=lambda d: self.q.put(("autostate", d)))
+            on_state=lambda d: self.q.put(("autostate", d)),
+            on_growing=self._watch_growing)
         w.run()
+
+    def _watch_growing(self, path):
+        """감시 스레드에서 호출 — 녹화 중인 파일을 알아봤을 때 (v1.5.6)
+
+        여기서는 직접 일하지 않고 화면 스레드로 넘깁니다 (설정·화면 값은 화면 스레드에서).
+        """
+        path = Path(path)
+        self.q.put(("call", lambda p=path: self._start_live(p)))
+
+    def _live_settings(self):
+        """실시간 받아쓰기에 쓸 음성 설정 — 지금 16:9 탭(기사) 설정 그대로 (v1.5.6)"""
+        try:
+            if self.land_panel is not None:
+                S = self.land_panel.settings()
+            else:
+                S = self.settings()
+        except Exception:
+            try:
+                S = dict(self.settings())
+            except Exception:
+                S = {}
+        S["초기프롬프트"] = ""       # 녹화 중에는 기사 힌트를 넣지 않습니다 (기사가 아직 없을 수 있음)
+        return S
+
+    def _start_live(self, path):
+        """녹화 중인 파일의 실시간 받아쓰기 시작 — 화면 스레드 (v1.5.6)"""
+        path = Path(path)
+        key = str(path)
+        try:
+            live_on = bool(self.v_live.get())
+        except Exception:
+            live_on = True
+        if not live_on:
+            self.log("  · 실시간 받아쓰기가 꺼져 있어, 녹화가 끝난 뒤에 분석합니다")
+            return
+        old = self._lives.get(key)
+        if old is not None and not old.done():
+            return
+        if key in self._begun:           # 이미 녹화가 끝나 분석을 시작한 파일
+            return
+        if not self.ffmpeg:
+            self.log("  ※ ffmpeg 가 없어 실시간 받아쓰기를 시작하지 못했습니다")
+            return
+        try:
+            import live_stt
+            lt = live_stt.LiveTranscriber(
+                path, self.ffmpeg, self._live_settings(), ffprobe=self.ffprobe,
+                on_progress=lambda d, nm=path.name: self.q.put(
+                    ("autostate", {"stage": "녹화 중", "file": nm,
+                                   "detail": f"실시간 받아적기 ({self._live_text(d)})"})),
+                log=lambda m: self.q.put(m),
+                stop=self.watch_flag.is_set)
+            self._lives[key] = lt
+            self.set_auto_status("녹화 중", "녹화 중 — 실시간 받아적기 시작", path.name)
+            lt.start()
+        except Exception as e:
+            self.log(f"  ※ 실시간 받아쓰기를 시작하지 못했습니다: {e} — 녹화가 끝난 뒤 분석합니다")
+
+    @staticmethod
+    def _live_text(state):
+        """실시간 받아쓰기 상태 → '04:30까지 · 누적 512단어' (v1.5.6)"""
+        d = state or {}
+        try:
+            if "pos" not in d and "words" not in d:
+                return "받아적는 중"
+            pos = float(d.get("pos") or 0.0)
+            words = int(d.get("words") or 0)
+            return f"{sm.fmt_time(pos)}까지 · 누적 {words}단어"
+        except Exception:
+            return "받아적는 중"
 
     def _watch_file_seen(self, path):
         """감시 스레드에서 호출 — **바로** 화면 스레드에 넘깁니다 (여기서 기다리지 않음)
@@ -5854,8 +5943,35 @@ class App:
         self.q.put(("call", lambda p=path: self._watch_begin(p)))
 
     def _watch_begin(self, path, waited=0.0):
-        """새 영상으로 지금 탭의 작업을 시작 (16:9 탭이면 기사 매칭부터) — v1.5.1 상태 표시"""
+        """새 영상으로 지금 탭의 작업을 시작 (16:9 탭이면 기사 매칭부터) — v1.5.1 상태 표시
+
+        v1.5.6 — 녹화 중에 미리 받아쓴 낱말이 있으면 그대로 기사 분석에 넘깁니다
+                 (음성 인식 대기 없이 바로 기사 대조 → 자르기 → 검증).
+        """
         path = Path(path)
+        # v1.5.6 — 미리 받아쓰기가 아직 끝마무리 중이면 조금만 기다렸다가 시작
+        lt = self._lives.get(str(path))
+        if lt is not None and not lt.done() and waited < 300:
+            self.set_auto_status("녹화 중",
+                                 f"녹화 끝 — 마지막 구간 마저 받아쓰는 중 "
+                                 f"({self._live_text(lt.state())})", path.name)
+            try:
+                self.root.after(700, lambda: self._watch_begin(path, waited + 0.7))
+            except Exception:
+                pass
+            return
+        self._begun.add(str(path))
+        prewords = None
+        if lt is not None:
+            prewords = lt.words_now() or None
+            self._lives.pop(str(path), None)
+            if prewords:
+                tail = (f" · 영상 밖 {lt.state().get('audio', 0):.0f}초까지 확인"
+                        if lt.state().get("audio") else "")
+                self.log(f"  · 미리 받아쓴 낱말 {len(prewords)}개를 그대로 씁니다 "
+                         f"— 음성 인식 대기 없이 바로 기사 분석{tail}")
+            else:
+                self.log("  · 미리 받아쓴 낱말이 없습니다 — 평소처럼 처음부터 받아씁니다")
         if self.busy:                       # 다른 제작이 끝나기를 기다렸다가 다시 (화면은 멈추지 않음)
             if waited >= 1800:
                 self.log(f"  ※ {path.name}: 다른 작업이 오래 걸려 이번 파일은 건너뜁니다")
@@ -5889,7 +6005,7 @@ class App:
                 path.name)
             try:
                 if action == "land_articles":
-                    self.land_panel.find_by_articles(auto_start=True)
+                    self.land_panel.find_by_articles(auto_start=True, prewords=prewords)
                 else:
                     self.land_panel.start()
             except Exception as e:
@@ -6227,6 +6343,7 @@ class App:
             "log_ratio": round(float(getattr(self, "_log_ratio", 0.72)), 4),
             "land_yt": bool(self.v_land_yt.get()),
             "watch": bool(self.v_watch.get()),
+            "live_stt": bool(self.v_live.get()),
             "log_ratio": round(float(self._log_ratio), 3),
             "log_sash_v": int(getattr(self, "_log_sash_v", 2)),
             "yt_url": self.v_url.get().strip(),

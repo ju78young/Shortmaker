@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.5.5"
+VERSION = "1.5.6"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -70,7 +70,7 @@ APP_FILES = [
     "landscape_maker.py", "cohere_stt.py",
     "edit_tools.py", "nle_export.py", "article_segments.py",
     "pattern_segments.py", "article_match.py",
-    "watcher.py",
+    "watcher.py", "live_stt.py", "studio_detect.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
     "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",
     "layout_prefs.py", "layout_editor.py", "net_ssl.py", "scroll_util.py",
@@ -660,6 +660,7 @@ def verify(exe: Path) -> bool:
             "python/Lib/site-packages/pip/__init__.py",
             "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "youtube_panel.py",
             "landscape_maker.py", "cohere_stt.py",
+            "live_stt.py", "studio_detect.py",
             "thumbnail_maker.py", "bootstrap.py", "license_config.json",
             "ui_widgets.py", "license_manager.py", "license_ui.py",
             "youtube_uploader.py", "updater.py",
