@@ -2830,7 +2830,7 @@ class LandscapePanel(tk.Frame):
         self._found_i = 0
         self.found_text.set("")
         self._refresh_found_button()
-        self.seg_hint.set("영상 음성을 받아써 기사의 첫 문장·마지막 문장과 대조하는 중… "
+        self.seg_hint.set("영상 음성을 받아써 기사의 시작 문장·끝 문장(또는 첫·마지막 문장)과 대조하는 중… "
                           "(영상 길이에 따라 몇 분 걸립니다"
                           + (" · 범위 지정 인식" if scope else "") + ")")
         self.status.set("기사로 구간을 찾는 중…")
@@ -4585,12 +4585,16 @@ class ModelDialog(tk.Toplevel):
         threading.Thread(target=work, daemon=True).start()
 
 
-# ================================================================ 기사 넣기 창 (v1.4.2)
+# ================================================================ 기사 넣기 창 (v1.5.3)
 class ArticleDialog:
-    """구간 기사 — 붙여넣기(우선) 또는 .txt 파일, 한 창에서 (v1.4.2)
+    """구간 기사 — 제목·시작 문장·끝 문장·본문을 칸으로 나눠 받습니다 (v1.5.3)
 
-    사용자가 말한 대로 '기사 아이콘만 만들고 누르면 둘 중 선택'하게 했습니다.
-    붙여넣기가 더 빠르므로 위에 크게 두고, 파일은 아래에 보조로 둡니다.
+    왜 나눴나
+      v1.5.2 까지는 큰 글칸 하나였고 '첫 줄 = 유튜브 제목, 나머지 = 본문' 규칙이었습니다.
+      그래서 아나운서 첫 멘트 + 끝 멘트 **두 줄만** 넣으면 첫 줄이 제목으로 빠져
+      끝 멘트 한 줄만 남았고, 그 한 문장이 말해진 3초만 구간으로 잡혔습니다.
+      이제 칸이 따로 있어 프로그램이 '어디가 시작이고 어디가 끝인지' 헷갈리지 않습니다.
+      (v1.5.3 이전 글은 첫 줄은 유튜브 제목으로도 쓰입니다 — 창을 열 때 그 규칙으로 나눕니다)
     """
 
     def __init__(self, panel, i):
@@ -4602,64 +4606,135 @@ class ArticleDialog:
         win.title(f"구간 {i} · 기사 넣기")
         win.configure(bg=CARD)
         win.transient(parent)
-        # v1.4.9 — 창이 화면보다 커지거나 아래가 잘려 [저장]·[취소] 가 숨던 문제.
-        #   grid 로 놓아 **단추 줄(마지막 줄)은 늘 창 안에** 있고, 글이 길면 글 칸만
-        #   줄어듭니다. 창 높이도 작업 영역 안으로 맞춰 열자마자 다 보입니다.
         body = tk.Frame(win, bg=CARD)
         body.grid(row=0, column=0, sticky="nsew", padx=16, pady=14)
         win.grid_rowconfigure(0, weight=1)
         win.grid_columnconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=1)
-        body.grid_rowconfigure(3, weight=1)
+        body.grid_rowconfigure(6, weight=1)
 
         tk.Label(body, text=f"구간 {i} 기사", bg=CARD, fg=HEAD,
                  font=(FONT_NAME, 15, "bold"), anchor="w").grid(
             row=0, column=0, sticky="ew")
-        tk.Label(body, text=("① 기사를 복사해 아래 칸에 붙여넣기(Ctrl+V)하고 [저장]을 누르세요.\n"
-                             "    첫 줄은 유튜브 제목으로도 쓰입니다.  (권장)\n"
-                             "② 기사가 .txt 파일에 있으면 [.txt 파일]로 불러올 수 있습니다.\n"
-                             "③ 기사 전문 또는 '첫 멘트 + 끝 멘트' 2줄만 넣어도 시작·끝 구간을 찾습니다."),
-                 bg=CARD, fg=MUTED, font=F_SMALL, justify="left", anchor="w").grid(
+        tk.Label(body, text=(
+            "① [시작 문장]·[끝 문장]만 넣어도 시작~끝을 정확히 잡습니다 (2줄만 넣어도 됩니다).\n"
+            "② 기사 전문은 [기사 본문 전문]에 붙여넣으세요 — 시작·끝 칸은 비워두셔도 됩니다.\n"
+            "③ [유튜브 제목]을 비우면 본문 첫 문장(없으면 시작 문장)으로 채웁니다."),
+            bg=CARD, fg=MUTED, font=F_SMALL, justify="left", anchor="w").grid(
             row=1, column=0, sticky="ew", pady=(6, 8))
 
-        tools = tk.Frame(body, bg=CARD)
-        tools.grid(row=2, column=0, sticky="ew", pady=(0, 6))
-        ttk.Button(tools, text="📋 붙여넣기", command=self.paste).pack(side="left")
-        ttk.Button(tools, text="📄 .txt 파일", command=self.load_file).pack(side="left",
-                                                                           padx=(6, 0))
+        # ── [유튜브 제목] — 한 줄
+        top = tk.Frame(body, bg=CARD)
+        top.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        tk.Label(top, text="유튜브 제목", bg=CARD, fg=TEXT, font=F_BOLD,
+                 width=11, anchor="w").pack(side="left")
+        self.title_var = tk.StringVar(value="")
+        self.title_entry = ttk.Entry(top, textvariable=self.title_var, font=F_BODY)
+        self.title_entry.pack(side="left", fill="x", expand=True)
+        tk.Label(top, text="비워도 됨", bg=CARD, fg=MUTED,
+                 font=F_SMALL).pack(side="left", padx=(6, 0))
+
+        self.start_box = self._sentence_row(body, 3, "시작 문장",
+                                            "예: 여러분 안녕하십니까 — 이 자리를 시작으로 잡습니다")
+        self.end_box = self._sentence_row(body, 4, "끝 문장",
+                                          "예: ○○○뉴스 홍길동입니다 — 이 자리 끝까지 자릅니다")
+
+        # ── [기사 본문 전문] — 여러 줄
+        head = tk.Frame(body, bg=CARD)
+        head.grid(row=5, column=0, sticky="ew", pady=(8, 4))
+        tk.Label(head, text="기사 본문 전문", bg=CARD, fg=TEXT,
+                 font=F_BOLD).pack(side="left")
+        tk.Label(head, text="긴 원고를 통째로 — 비워도 됨", bg=CARD, fg=MUTED,
+                 font=F_SMALL).pack(side="left", padx=(6, 0))
         self.count = tk.StringVar(value="")
-        tk.Label(tools, textvariable=self.count, bg=CARD, fg=MUTED,
-                 font=F_SMALL).pack(side="left", padx=(10, 0))
+        tk.Label(head, textvariable=self.count, bg=CARD, fg=MUTED,
+                 font=F_SMALL).pack(side="right")
 
         box = tk.Frame(body, bg=CARD)
-        box.grid(row=3, column=0, sticky="nsew")
+        box.grid(row=6, column=0, sticky="nsew")
         box.grid_rowconfigure(0, weight=1)
         box.grid_columnconfigure(0, weight=1)
-        self.txt = tk.Text(box, width=62, height=10, font=F_BODY, wrap="word",
-                           undo=True, relief="solid", bd=1, bg="#ffffff", fg=TEXT,
-                           insertbackground=TEXT, padx=8, pady=6)
-        bar = ttk.Scrollbar(box, orient="vertical", command=self.txt.yview)
-        self.txt.configure(yscrollcommand=bar.set)
-        self.txt.grid(row=0, column=0, sticky="nsew")
+        self.body_box = tk.Text(box, width=64, height=8, font=F_BODY, wrap="word",
+                                undo=True, relief="solid", bd=1, bg="#ffffff", fg=TEXT,
+                                insertbackground=TEXT, padx=8, pady=6)
+        bar = ttk.Scrollbar(box, orient="vertical", command=self.body_box.yview)
+        self.body_box.configure(yscrollcommand=bar.set)
+        self.body_box.grid(row=0, column=0, sticky="nsew")
         bar.grid(row=0, column=1, sticky="ns")
-        self.txt.insert("1.0", (panel._articles.get(i) or ""))
-        self.txt.bind("<<Modified>>", self._on_change)
-        self.txt.bind("<Control-Return>", lambda _e: (self.save(), "break")[1])
+        self.txt = self.body_box              # 예전 이름 — 다른 코드·검사 호환
+
+        tools = tk.Frame(body, bg=CARD)
+        tools.grid(row=7, column=0, sticky="ew", pady=(8, 0))
+        ttk.Button(tools, text="📋 붙여넣기",
+                   command=self.paste).pack(side="left")
+        ttk.Button(tools, text="📄 .txt 파일",
+                   command=self.load_file).pack(side="left", padx=(6, 0))
+        tk.Label(tools, text="붙여넣기는 커서가 있는 칸에 들어갑니다", bg=CARD, fg=MUTED,
+                 font=F_SMALL).pack(side="left", padx=(10, 0))
 
         foot = tk.Frame(body, bg=CARD)
-        foot.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        foot.grid(row=8, column=0, sticky="ew", pady=(10, 0))
         ttk.Button(foot, text="저장", command=self.save).pack(side="right")
         ttk.Button(foot, text="취소", command=win.destroy).pack(side="right", padx=(0, 6))
         ttk.Button(foot, text="지우기", command=self.clear).pack(side="left")
         self.foot = foot
         win.bind("<Escape>", lambda _e: win.destroy())
+
+        # 지금 값 채우기 — 예전에 한 칸으로 저장한 글은 첫 줄=제목 규칙으로 나눠 넣습니다
+        f = art.article_fields(panel._articles.get(i) or "")
+        self.title_var.set(f.get("제목") or "")
+        self._set_box(self.start_box, f.get("시작") or "")
+        self._set_box(self.end_box, f.get("끝") or "")
+        self._set_box(self.body_box, f.get("본문") or "")
+        for w in (self.title_entry, self.start_box, self.end_box, self.body_box):
+            w.bind("<FocusIn>", lambda e, ww=w: setattr(self, "_last_focus", ww))
+        self._last_focus = self.body_box
+        for w in (self.start_box, self.end_box, self.body_box):
+            w.bind("<<Modified>>", self._on_change)
+        self.body_box.bind("<Control-Return>", lambda _e: (self.save(), "break")[1])
         self._on_change()
         self._fit_on_screen(parent)
         try:
             win.grab_set()
         except Exception:
             pass
-        self.txt.focus_set()
+        self.start_box.focus_set()
+
+    # ---------------------------------------------------------------- 칸 만들기·읽기
+    def _sentence_row(self, body, row, label, hint):
+        """시작·끝 문장 — 두 줄까지 보이는 작은 글칸 (v1.5.3)"""
+        host = tk.Frame(body, bg=CARD)
+        host.grid(row=row, column=0, sticky="ew", pady=(0, 6))
+        host.grid_columnconfigure(1, weight=1)
+        tk.Label(host, text=label, bg=CARD, fg=TEXT, font=F_BOLD,
+                 width=11, anchor="nw").grid(row=0, column=0, sticky="nw")
+        box = tk.Text(host, width=52, height=2, font=F_BODY, wrap="word", undo=True,
+                      relief="solid", bd=1, bg="#ffffff", fg=TEXT,
+                      insertbackground=TEXT, padx=6, pady=3)
+        box.grid(row=0, column=1, sticky="ew")
+        tk.Label(host, text=hint, bg=CARD, fg=MUTED, font=F_SMALL,
+                 anchor="w", justify="left").grid(row=1, column=1, sticky="w",
+                                                  pady=(2, 0))
+        return box
+
+    @staticmethod
+    def _set_box(box, text):
+        box.delete("1.0", "end")
+        if text:
+            box.insert("1.0", text)
+
+    @staticmethod
+    def _box_text(box):
+        return box.get("1.0", "end").strip()
+
+    def values(self):
+        """화면의 네 칸 → (제목, 시작, 끝, 본문) (v1.5.3)"""
+        return (self.title_var.get().strip(), self._box_text(self.start_box),
+                self._box_text(self.end_box), self._box_text(self.body_box))
+
+    def rendered(self):
+        """저장될 글 — 표로 어느 칸인지 남깁니다 (v1.5.3)"""
+        return art.format_article_text(*self.values())
 
     def _fit_on_screen(self, parent=None):
         """창을 화면 작업 영역 안에 맞춰 연다 — 아래 단추가 잘리지 않게 (v1.4.9)
@@ -4675,8 +4750,8 @@ class ArticleDialog:
             pass
         u = ui_scale(win)
         wa_w, wa_h = screen_workarea(win)
-        w = int(min(max(520 * u, win.winfo_reqwidth()), wa_w * 0.94))
-        h = int(min(max(360 * u, win.winfo_reqheight()), wa_h * 0.86))
+        w = int(min(max(560 * u, win.winfo_reqwidth()), wa_w * 0.94))
+        h = int(min(max(520 * u, win.winfo_reqheight()), wa_h * 0.86))
         x = y = None
         try:
             if parent is not None:
@@ -4694,7 +4769,7 @@ class ArticleDialog:
         y = max(0, min(int(y), wa_h - h))
         win.geometry(f"{w}x{h}+{x}+{y}")
         try:
-            win.minsize(min(w, int(420 * u)), min(h, int(280 * u)))
+            win.minsize(min(w, int(440 * u)), min(h, int(320 * u)))
         except Exception:
             pass
         return w, h
@@ -4709,27 +4784,38 @@ class ArticleDialog:
         except Exception:
             return False
 
-    def _text(self):
-        return self.txt.get("1.0", "end").strip()
-
     def _on_change(self, _e=None):
-        try:
-            self.txt.edit_modified(False)
-        except Exception:
-            pass
-        n = len(self._text())
-        self.count.set(f"{n:,}자" if n else "비어 있음")
+        for box in (self.start_box, self.end_box, self.body_box):
+            try:
+                box.edit_modified(False)
+            except Exception:
+                pass
+        n = len(self.body_box.get("1.0", "end").strip())
+        parts = []
+        if self._box_text(self.start_box):
+            parts.append("시작")
+        if self._box_text(self.end_box):
+            parts.append("끝")
+        if n:
+            parts.append(f"본문 {n:,}자")
+        self.count.set(" · ".join(parts) if parts else "비어 있음")
 
     def paste(self):
+        """커서가 있던 칸에 붙여넣기 — 시작·끝·본문 어디든"""
         try:
             data = self.win.clipboard_get()
         except Exception:
             data = ""
-        if not data.strip():
+        if not str(data or "").strip():
             messagebox.showinfo("기사 넣기", "클립보드에 글이 없습니다. 기사를 복사한 뒤 다시 눌러 주세요.",
                                 parent=self.win)
             return
-        self.txt.insert("insert", data)
+        w = getattr(self, "_last_focus", None) or self.body_box
+        try:
+            w.focus_set()
+            w.insert("insert", data)
+        except Exception:
+            self.body_box.insert("insert", data)
         self._on_change()
 
     def load_file(self):
@@ -4746,16 +4832,21 @@ class ArticleDialog:
         if not text:
             messagebox.showwarning("기사 원고", "빈 파일입니다.", parent=self.win)
             return
-        self.txt.delete("1.0", "end")
-        self.txt.insert("1.0", text)
+        f = art.article_fields(text)
+        self.title_var.set(f.get("제목") or "")
+        self._set_box(self.start_box, f.get("시작") or "")
+        self._set_box(self.end_box, f.get("끝") or "")
+        self._set_box(self.body_box, f.get("본문") or "")
         self._on_change()
 
     def clear(self):
-        self.txt.delete("1.0", "end")
+        self.title_var.set("")
+        for box in (self.start_box, self.end_box, self.body_box):
+            self._set_box(box, "")
         self._on_change()
 
     def save(self):
-        self.panel.set_article(self.i, self._text())
+        self.panel.set_article(self.i, self.rendered())
         try:
             self.panel.app.save_state()
         except Exception:

@@ -1260,20 +1260,56 @@ def range_windows(ranges, pad=2.0, total=None):
     return merge_ranges(out, total)
 
 
-def plan_windows(articles, words, pad=45.0, total=None, art_max_len=300.0, hit_ratio=None):
+def missing_bands(windows, total=None, min_band=10.0, max_frac=0.9):
+    """아직 정밀 인식하지 않은 대역 — 골라 낸 창 사이의 빈 구간 (v1.5.3)
+
+    1단계(빠른 모델)에서 어떤 기사의 후보를 못 찾았을 때, 그 기사가 있을 "남은 영상"을
+    2단계 정밀 모델로 더 읽기 위해 씁니다. 영상의 max_frac(기본 90%)까지만 넣습니다.
+    """
+    try:
+        total = float(total or 0.0)
+    except (TypeError, ValueError):
+        total = 0.0
+    if total <= 0.0:
+        return []
+    rows = merge_ranges(windows or [], total)
+    bands, pos = [], 0.0
+    for a, b in rows:
+        if float(a) - pos >= float(min_band):
+            bands.append((round(pos, 2), round(float(a), 2)))
+        pos = max(pos, float(b))
+    if total - pos >= float(min_band):
+        bands.append((round(pos, 2), round(total, 2)))
+    bands.sort(key=lambda r: -(r[1] - r[0]))
+    out, used = [], 0.0
+    for a, b in bands:
+        if used + (b - a) > total * float(max_frac):
+            continue
+        out.append((a, b))
+        used += (b - a)
+    out.sort()
+    return out
+
+
+def plan_windows(articles, words, pad=45.0, total=None, art_max_len=300.0, hit_ratio=None,
+                 missing=True, missed_out=None):
     """1단계(빠른 모델) 결과에서 **다시 받아쓸 자리**만 골라 냅니다 (v1.5.0)
 
     · 기사마다 앵커(첫 멘트·끝 멘트)가 들린 시각과 후보 시각을 찾고,
     · 그 시각 앞뒤 pad 초만 남깁니다 (구간 전체를 다시 읽지 않습니다).
     · 1단계에서 아무 후보도 못 찾으면 빈 목록 — 부르는 쪽이 전체 인식으로 넘어갑니다.
+    v1.5.3 — 일부 기사만 못 찾았으면, 남은 대역(missing_bands)도 함께 넣어
+             2번 이후 구간이 통째로 빠지지 않게 합니다.
     """
     from article_segments import plan_article
 
-    covers = []
+    covers, missed = [], []
     for _no, text in articles or []:
         try:
             plan = plan_article(str(text or ""), words, max_len=art_max_len, hit_ratio=hit_ratio)
         except Exception:
+            if missed_out is not None:
+                missed_out.append(_no)
             continue
         points = []
         try:
@@ -1288,9 +1324,21 @@ def plan_windows(articles, words, pad=45.0, total=None, art_max_len=300.0, hit_r
                 points.append(float(c.get("start")))
             except (TypeError, ValueError):
                 continue
+        if not plan.get("찾음"):
+            missed.append(_no)
+            if missed_out is not None:
+                missed_out.append(_no)
         for t in points:
             covers.append((t - float(pad), t + float(pad)))
-    return merge_ranges(covers, total)
+    wins = merge_ranges(covers, total)
+    if not wins:
+        return []
+    if missing and missed:
+        # 기사는 1→2→3 차례대로 찾으므로, 첫 후보보다 **앞**은 다시 보지 않습니다
+        bands = [b for b in missing_bands(wins, total) if float(b[0]) > 0.0]
+        if bands:
+            wins = merge_ranges(wins + bands, total)
+    return wins
 
 
 def merge_words(base, extra, windows):
@@ -1419,13 +1467,19 @@ def _transcribe_for_analysis(ffmpeg, video, S, prompt="", progress=None, should_
                     times["1단계"] = time.time() - t0
                     if w1 and s1_path:
                         save_analysis_cache(s1_path, video, fast_sub, w1, engine)
+                # v1.5.3 — 1단계가 못 찾은 기사가 있으면 남은 대역도 정밀 모델로 더 읽습니다
+                misses = []
                 wins = plan_windows(articles, w1 or [], pad=cfg["여유"], total=total,
-                                    hit_ratio=cfg["판정하한"])
+                                    hit_ratio=cfg["판정하한"], missed_out=misses)
                 covered = sum(b - a for a, b in wins)
                 if wins and covered < float(total) * 0.9:
                     if progress:
                         progress(f"1단계에서 후보 {len(wins)}곳을 찾았습니다 — 전체 "
                                  f"{fmt_clock(total)} 중 {fmt_clock(covered)}만 다시 받아씁니다")
+                        if misses:
+                            progress(f"1단계에서 구간 {', '.join(str(m) for m in misses)}를 "
+                                     f"찾지 못해 남은 대역도 함께 정밀 인식합니다"
+                                     f" (2번 이후 구간 누락 방지)")
                     t0 = time.time()
                     w2 = _transcribe_windows(ffmpeg, video, wins, tmp, sub, wav_arg, progress,
                                              should_stop, fast=False, tag="2단계 ")

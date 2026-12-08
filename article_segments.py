@@ -38,6 +38,9 @@ MIN_RATIO = 0.5                # 문장이 이만큼은 맞아야 '찾았다'로
 HIT_RATIO = 0.34
 HIT_RATIO_MIN = 0.15
 HIT_RATIO_MAX = 0.85
+# v1.5.3 — 다음 기사를 찾을 때 직전 구간 끝에서 이만큼(초)까지 물러나 검색합니다.
+#   1번 끝이 몇 초 늦게 잡혀도 2번 첫 문장이 검색 범위에서 빠지지 않습니다.
+FLOOR_BACKUP = 15.0
 
 
 def frame_pad_seconds(fps=None, frames=FRAME_PAD):
@@ -74,8 +77,95 @@ def article_lines(text):
     return lines[0], "\n".join(lines[1:])
 
 
+# ================================================================ 기사 칸 나누기 (v1.5.3)
+# 왜 나눴나
+#   v1.5.2 까지는 기사 입력이 큰 글칸 하나였고 '첫 줄 = 유튜브 제목, 나머지 = 본문'
+#   규칙이었습니다. 그래서 아나운서 첫 멘트 + 끝 멘트 **두 줄만** 넣으면 첫 줄이
+#   제목으로 빠져 끝 멘트 한 줄만 남았고, 그 한 문장이 말해진 3초만 구간으로 잡혔습니다.
+#   이제 화면에서 칸을 나누고, 저장하는 글에도 표를 붙여 어느 줄이 무엇인지 남깁니다.
+TITLE_TAG = "[유튜브 제목]"
+START_TAG = "[시작 문장]"
+END_TAG = "[끝 문장]"
+BODY_TAG = "[기사 본문]"
+
+_ATAG = re.compile(r"^\s*[\[【]\s*(유튜브\s*제목|제목|시작\s*문장|첫\s*멘트|시작|"
+                   r"끝\s*문장|마지막\s*멘트|끝|기사\s*본문|본문)\s*[\]】]\s*(.*)$")
+_ATAG_KEY = {"유튜브제목": "제목", "제목": "제목", "시작문장": "시작", "첫멘트": "시작",
+             "시작": "시작", "끝문장": "끝", "마지막멘트": "끝", "끝": "끝",
+             "기사본문": "본문", "본문": "본문"}
+
+
+def article_fields(text):
+    """기사 글 → {'제목','시작','끝','본문','구조'} (v1.5.3)
+
+    · 화면에서 저장한 글은 `[유튜브 제목]`·`[시작 문장]`·`[끝 문장]`·`[기사 본문]` 표로
+      어느 칸의 글인지 남깁니다 — 프로그램이 다시 읽을 때 헷갈리지 않습니다.
+    · 표가 없는 예전 글은 지금까지의 규칙 그대로(첫 줄 = 제목, 나머지 = 본문) 읽습니다.
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return {"제목": "", "시작": "", "끝": "", "본문": "", "구조": False}
+    parts = {"제목": [], "시작": [], "끝": [], "본문": []}
+    cur, seen = None, False
+    for line in raw.split("\n"):
+        m = _ATAG.match(line)
+        if m:
+            cur, seen = _ATAG_KEY[re.sub(r"\s+", "", m.group(1))], True
+            if m.group(2).strip():
+                parts[cur].append(m.group(2).strip())
+            continue
+        if cur is None:
+            continue                    # 표 앞에 붙은 줄은 무시 (제목·머리말)
+        parts[cur].append(line.rstrip())
+    if not seen:
+        title, body = article_lines(raw)
+        return {"제목": title, "시작": "", "끝": "", "본문": body, "구조": False}
+    out = {}
+    for k, rows in parts.items():
+        if k == "본문":
+            out[k] = "\n".join(rows).strip()
+        else:
+            out[k] = " ".join(x.strip() for x in rows if x.strip())
+    out["구조"] = True
+    return out
+
+
+def format_article_text(title="", start="", end="", body=""):
+    """나뉜 칸 → 저장할 글 (v1.5.3) — 빈 칸은 표를 만들지 않습니다."""
+    def flat(v):
+        return " ".join(str(v or "").split())
+    rows = []
+    if flat(title):
+        rows.append(f"{TITLE_TAG} {flat(title)}")
+    if flat(start):
+        rows.append(f"{START_TAG} {flat(start)}")
+    if flat(end):
+        rows.append(f"{END_TAG} {flat(end)}")
+    body = str(body or "").strip()
+    if body:
+        rows.append(BODY_TAG)
+        rows.append(body)
+    return "\n".join(rows)
+
+
+# 기사 칸의 옛 이름 — 화면(mode_ui)이 같은 이름으로 읽고 씁니다
+def split_fields(text):
+    """기사 글 → (제목, 시작, 끝, 본문) — 화면이 칸을 채울 때 (v1.5.3)"""
+    f = article_fields(text)
+    return f["제목"], f["시작"], f["끝"], f["본문"]
+
+
 def article_title(text):
-    """제목 — 첫 줄. 대괄호 머리표([단독]·[속보])는 그대로 둡니다."""
+    """제목 — [유튜브 제목] 칸, 없으면 본문 첫 문장·시작 문장. 예전 글은 첫 줄."""
+    f = article_fields(text)
+    if f.get("구조"):
+        got = (f.get("제목") or "")
+        if not got and f.get("본문"):
+            ss = sentences(f["본문"])
+            got = ss[0] if ss else ""
+        if not got:
+            got = f.get("시작") or f.get("끝") or ""
+        return " ".join(got.split())[:100]
     title, _ = article_lines(text)
     if title:
         return title[:100]
@@ -106,7 +196,14 @@ def sentences(text):
 
 
 def _body(text):
-    """제목 줄(첫 줄)을 뺀 본문 — 제목은 영상에서 읽지 않으므로 대조하지 않습니다"""
+    """제목 줄(첫 줄)을 뺀 본문 — 제목은 영상에서 읽지 않으므로 대조하지 않습니다
+
+    v1.5.3 — 칸을 나눠 저장한 글은 [기사 본문] 칸만 씁니다(없으면 시작·끝 문장).
+    """
+    f = article_fields(text)
+    if f.get("구조"):
+        return (f.get("본문")
+                or " ".join(x for x in (f.get("시작"), f.get("끝")) if x))
     title, body = article_lines(text)
     return body or title or str(text or "")
 
@@ -420,7 +517,7 @@ def _anchor_plan(head, tail, words, floor=0.0, max_len=300.0, hit_ratio=HIT_RATI
 
 
 def _plan_chain(text, words, floor=0.0, min_len=8.0, max_len=300.0,
-                max_sents=6, candidates=4, hit_ratio=HIT_RATIO):
+                max_sents=6, candidates=4, hit_ratio=HIT_RATIO, sents=None):
     """기사 하나 → 가장 그럴듯한 (시작, 끝)과 후보 목록 (v1.4.7)
 
     문장마다 말해진 자리를 모두 찾아 두고(hits), **어느 문장이든** 닻으로 삼아
@@ -433,7 +530,7 @@ def _plan_chain(text, words, floor=0.0, min_len=8.0, max_len=300.0,
       {'찾음':bool, 'start','end','score', '첫문장찾음','끝문장찾음',
        '문장':[(번호, 시작, 끝, 비율)], '후보':[{'start','end','score','왜'}], '이유':str}
     """
-    sents = sentences(_body(text))[:max_sents]
+    sents = list(sents)[:max_sents] if sents else sentences(_body(text))[:max_sents]
     sents = [s for s in sents if len(normalize(s)) >= 4]
     if not sents:
         return {"찾음": False, "이유": "기사 본문이 너무 짧습니다", "후보": []}
@@ -548,10 +645,21 @@ def plan_article(text, words, floor=0.0, min_len=8.0, max_len=300.0,
     2) **문장 차례차례 방식**(v1.4.7) — 문장이 이어지는 자리를 따라갑니다.
        첫 문장을 통째로 놓친 영상처럼 앵커만으로는 약할 때를 받쳐 줍니다.
 
+    v1.5.3 — 화면에서 칸을 나눠 저장한 글(제목·시작·끝·본문)은 `_plan_structured` 로
+             먼저 잡습니다. 시작 칸과 끝 칸이 따로 있으면 첫 줄을 제목으로 날리지 않고
+             각각의 문장을 그대로 앵커로 씁니다.
+
     돌려주는 값은 v1.4.7 과 같습니다 — 찾음/start/end/score/첫문장찾음/끝문장찾음/후보/이유
     """
     hit_ratio = HIT_RATIO if hit_ratio is None else max(HIT_RATIO_MIN, min(HIT_RATIO_MAX,
                                                                           float(hit_ratio)))
+    fields = article_fields(text)
+    if fields.get("구조"):
+        got = _plan_structured(fields, words, floor=floor, min_len=min_len,
+                               max_len=max_len, max_sents=max_sents,
+                               candidates=candidates, hit_ratio=hit_ratio)
+        if got is not None:
+            return got
     anchor = _plan_anchors(text, words, floor=floor, max_len=max_len, hit_ratio=hit_ratio)
     chain = _plan_chain(text, words, floor=floor, min_len=min_len, max_len=max_len,
                         max_sents=max_sents, candidates=candidates, hit_ratio=hit_ratio)
@@ -559,6 +667,155 @@ def plan_article(text, words, floor=0.0, min_len=8.0, max_len=300.0,
                    anchor["score"] >= float(chain.get("score") or 0.0) - 0.06):
         return anchor
     return chain
+
+
+def _short_guard(min_len=8.0):
+    """이보다 짧은 구간은 확정하지 않습니다 — 끝 멘트 몇 초만 잘리는 것을 막는 하한
+
+    뉴스 리포트 한 꼭지는 보통 30초~3분입니다. 5초짜리 구간은 시작을 못 찾고 끝 문장만
+    잡힌 경우이므로, 구간으로 확정하지 않고 후보로 돌려 사용자가 고르게 합니다 (v1.5.3).
+    """
+    try:
+        return max(5.0, float(min_len) * 0.6)
+    except (TypeError, ValueError):
+        return 5.0
+
+
+def _fields_miss(why, head="", tail="", cands=(), start=None, end=None,
+                 score=0.0, hit=0.0):
+    """나뉜 기사 칸 → '못 찾음' 결과 (같은 모양) — 후보·이유를 함께"""
+    return {"찾음": False, "start": start, "end": end, "score": round(float(score), 3),
+            "첫문장찾음": False, "끝문장찾음": False, "문장": [],
+            "후보": list(cands or []), "문장수": 0, "전체문장": 0,
+            "앵커": "나뉜 입력(제목·시작·끝·본문)", "시작앵커": head, "끝앵커": tail,
+            "시작일치": round(float(hit), 3), "끝일치": 0.0, "경쟁": None,
+            "이유": why}
+
+
+def _end_only_candidates(tail, body, words, floor=0.0, hit_ratio=HIT_RATIO):
+    """끝 문장만 아는 자리 → 본문 길이만큼 앞을 잡은 후보 (3초짜리 대신)
+
+    시작 문장을 못 찾았을 때 쓰는 **후보**입니다. 구간으로 확정하지는 않습니다.
+    """
+    span = am.estimate_duration(body or tail, minimum=25.0, maximum=180.0)
+    out = []
+    for hs, he, hr in phrase_hits(tail, words, min_ratio=hit_ratio, limit=4):
+        if float(he) < float(floor) - 1.0:
+            continue
+        out.append({"start": round(max(float(floor), float(he) - span), 2),
+                    "end": round(float(he), 2), "score": round(float(hr), 3),
+                    "왜": (f"끝 문장 {int(round(float(hr) * 100))}% 일치 — 끝 자리만 찾았습니다"
+                           f"(시작은 본문 길이로 어림)")})
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _plan_structured(fields, words, floor=0.0, min_len=8.0, max_len=300.0,
+                     max_sents=6, candidates=4, hit_ratio=HIT_RATIO):
+    """나뉜 기사 칸(제목·시작·끝·본문) → 구간 (v1.5.3)
+
+    · [시작 문장]과 [끝 문장]을 **각각 따로** 찾아 [시작의 시작 ~ 끝의 끝] 로 잡습니다.
+      두 번째 줄을 제목으로 빼먹지 않습니다.
+    · [시작 문장]을 못 찾았으면 **끝 문장만으로 짧은 구간을 확정하지 않습니다.**
+      본문이 있으면 본문 문장이 차례대로 이어지는 자리만 대신 쓰고, 아니면 후보로 넘깁니다.
+    · [기사 본문]만 넣어도 되고, 본문 + 시작·끝을 함께 넣으면 시작·끝을 앵커로 씁니다.
+    돌려주는 값은 plan_article 과 같습니다. 쓸 칸이 아예 없으면 None(예전 방식으로).
+    """
+    body = str(fields.get("본문") or "").strip()
+    head = str(fields.get("시작") or "").strip()
+    tail = str(fields.get("끝") or "").strip()
+    ss = [s for s in sentences(body) if len(normalize(s)) >= 2] if body else []
+    if not head and ss:
+        head = ss[0] if len(ss) < 3 else " ".join(ss[:2])
+    if not tail and ss:
+        tail = ss[-1] if len(ss) < 3 else " ".join(ss[-2:])
+    if not normalize(head) and not normalize(tail):
+        return None                      # 아무 칸도 안 썼다 — 예전 방식으로
+    guard = _short_guard(min_len)
+    if not normalize(head):
+        # 시작 문장이 비었다 → 구간을 확정하지 않고 후보만 (끝 멘트 3초 구간 방지)
+        return _fields_miss("시작 문장이 없어 구간을 확정하지 않았습니다 — "
+                            "[시작 문장] 칸에 아나운서 첫 멘트를 넣어 주세요",
+                            head=head, tail=tail,
+                            cands=_end_only_candidates(tail, body, words, floor=floor,
+                                                       hit_ratio=hit_ratio))
+
+    got = _anchor_plan(head, tail or head, words, floor=floor, max_len=max_len,
+                       hit_ratio=hit_ratio)
+    chain = None
+    if len(ss) >= 2:
+        chain = _plan_chain(body, words, floor=floor, min_len=min_len, max_len=max_len,
+                            max_sents=max_sents, candidates=candidates,
+                            hit_ratio=hit_ratio, sents=ss)
+    hr = float(got.get("첫") or 0.0) if got else 0.0
+    tr = float(got.get("끝") or 0.0) if got else 0.0
+    tail_found = bool(got.get("끝문장")) if got else False
+
+    if got and hr >= 0.40:
+        start0 = max(float(floor), float(got["start"]) - 0.4) if floor else \
+            max(0.0, float(got["start"]) - 0.4)
+        end0 = float(got["end"])
+        if not tail_found:
+            # 시작만 찾았거나 시작=끝이면 본문 글자 수로 끝을 어림
+            est = am.estimate_duration(body or tail or head, minimum=15.0,
+                                      maximum=max_len)
+            end0 = max(end0, start0 + est)
+        if (not tail_found and chain and chain.get("찾음")
+                and chain.get("첫문장찾음") is not False
+                and abs(float(chain.get("start") or 0.0) - start0) <= 12.0
+                and float(chain.get("end") or 0.0) > end0):
+            end0 = float(chain["end"])          # 본문 문장이 이어지면 그 끝을 씁니다
+        if end0 - start0 < guard and not (tail_found and hr >= 0.55):
+            return _fields_miss(
+                f"구간이 {max(0.0, end0 - start0):.0f}초로 너무 짧게 잡혔습니다 — "
+                "시작·끝 문장을 확인하거나 기사 본문을 넣어 주세요",
+                head=head, tail=tail, cands=_end_only_candidates(tail or head, body, words,
+                                                                 floor=floor,
+                                                                 hit_ratio=hit_ratio),
+                start=round(start0, 2), end=round(end0, 2), hit=hr)
+        score = 0.55 * hr + 0.35 * tr + (0.10 if tail_found else 0.0)
+        rival = got.get("경쟁")
+        out = {"찾음": True, "start": round(start0, 2), "end": round(end0, 2),
+               "score": round(score, 3), "첫문장찾음": True, "끝문장찾음": tail_found,
+               "문장": [], "후보": [], "문장수": 0, "전체문장": len(ss),
+               "앵커": "나뉜 입력(제목·시작·끝·본문)", "시작앵커": head, "끝앵커": tail or head,
+               "시작일치": round(hr, 3), "끝일치": round(tr, 3) if tail_found else 0.0,
+               "경쟁": rival, "최소길이예외": bool(tail_found and hr >= 0.40)}
+        cands = []
+        for (hs, he, h2) in (got.get("모든시작") or []):
+            if any(abs(float(hs) - float(c["start"])) <= 3.0 for c in cands):
+                continue
+            cands.append({"start": round(float(hs), 2), "end": round(float(he), 2),
+                          "score": round(float(h2), 3),
+                          "왜": f"시작 문장 {int(round(float(h2) * 100))}% 일치"})
+            if len(cands) >= 3:
+                break
+        out["후보"] = cands
+        return out
+
+    # 시작 문장을 못 찾았거나 일치율이 낮다 — 본문 문장이 이어지는 자리만 대신 사용
+    if chain and chain.get("찾음") and int(chain.get("문장수") or 0) >= 2:
+        out = dict(chain)
+        out["앵커"] = "나뉜 입력 — 시작 문장을 못 찾아 본문 문장으로 잡음"
+        out["시작앵커"], out["끝앵커"] = head, tail or head
+        out["첫문장찾음"] = bool(chain.get("첫문장찾음"))
+        out["시작일치"] = round(float(chain.get("시작일치") or 0.0), 3)
+        out["끝일치"] = round(float(chain.get("끝일치") or 0.0), 3)
+        out.setdefault("이유", "")
+        return out
+    if got and (got.get("모든시작") or []):
+        cands = [{"start": round(float(a), 2), "end": round(float(b), 2),
+                  "score": round(float(c), 3),
+                  "왜": f"시작 문장 {int(round(float(c) * 100))}% 일치(약함)"}
+                 for a, b, c in (got.get("모든시작") or [])[:3]]
+        return _fields_miss("시작 문장의 일치율이 너무 낮습니다 — 문장을 실제 멘트와 "
+                            "비슷하게 고쳐 보세요", head=head, tail=tail, cands=cands,
+                            hit=hr)
+    return _fields_miss("시작 문장을 영상 음성에서 찾지 못했습니다 — 문장을 실제 멘트와 "
+                        "비슷하게 고쳐 보세요", head=head, tail=tail,
+                        cands=_end_only_candidates(tail or head, body, words, floor=floor,
+                                                   hit_ratio=hit_ratio), hit=hr)
 
 
 def _plan_anchors(text, words, floor=0.0, max_len=300.0, hit_ratio=HIT_RATIO):
@@ -588,7 +845,9 @@ def _plan_anchors(text, words, floor=0.0, max_len=300.0, hit_ratio=HIT_RATIO):
            "시작앵커": best.get("head") or "", "끝앵커": best.get("tail") or "",
            "시작일치": round(float(best["첫"]), 3),
            "끝일치": round(float(best["끝"]), 3) if best["끝문장"] else 0.0,
-           "경쟁": best.get("경쟁")}
+           "경쟁": best.get("경쟁"),
+           # v1.5.3 — 시작·끝 두 앵커를 모두 찾았으면 짧은 구간도 진짜 구간일 수 있음
+           "최소길이예외": bool(best["끝문장"] and float(best["첫"]) >= 0.40)}
     # v1.5.0 — 시작 앵커가 여러 곳에서 들리면 **자리마다** 후보로 보여 줍니다.
     #   (못 찾은 구간에서 사용자가 후보를 눌러 시작·끝을 채울 수 있게)
     cands = []
@@ -658,10 +917,20 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
     # v1.4.9 — search_from 은 '직전에 찾은 구간의 끝'만 따라갑니다.
     #   어떤 기사를 못 찾아도 search_from 을 그대로 두어, 다음 기사가
     #   after 제한 때문에 줄줄이 실패하지 않게 합니다.
-    found, floor, search_from, last_ok_end = [], 0.0, 0.0, 0.0
+    # v1.5.3 — 직전 끝에서 **15초 앞까지만** 물러나 찾습니다(예전에는 0.5초).
+    #   1번 끝이 2~3초 늦게 잡혀도 2번 첫 문장이 검색 범위에서 빠지지 않습니다.
+    #   그렇게도 못 찾으면 0.0(전체 영상)에서 한 번 더 찾고, 겹침은 tidy_found 가 정리합니다.
+    found, floor, search_from, last_ok_start = [], 0.0, 0.0, 0.0
     for no, text in rows:
         plan = plan_article(text, words, floor=search_from, min_len=min_len,
                             max_len=max_len, hit_ratio=hit_ratio)
+        retried = False
+        if not plan.get("찾음") and sequential and search_from > 0.5:
+            # 15초 여유에서도 못 찾았으면 놓친 구간을 전체 범위에서 한 번 더 찾습니다
+            alt = plan_article(text, words, floor=0.0, min_len=min_len,
+                               max_len=max_len, hit_ratio=hit_ratio)
+            if alt.get("찾음"):
+                plan, retried = alt, True
         if not plan.get("찾음"):
             cands = plan.get("후보") or []
             found.append({"no": no, "start": None, "end": None, "score": 0.0,
@@ -673,12 +942,30 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
             continue
         start = max(0.0, float(plan["start"]) - pad_start)
         end = float(plan["end"]) + pad_end
-        if sequential and start < search_from:
+        if sequential and not retried and start < search_from:
             start = search_from
+        if retried:
+            # 전체 재탐색 — 순서(앞 기사 → 뒤 기사)는 지키고, 겹침은 tidy_found 가 다듬습니다
+            start = max(start, max(0.0, last_ok_start))
         if end <= start + 1.0:
             end = start + am.estimate_duration(text)
         if end - start > max_len:
             end = start + max_len
+        if end - start < _short_guard(min_len) and not plan.get("최소길이예외"):
+            # 시작을 못 찾고 끝 문장 몇 초만 잡힌 구간은 확정하지 않습니다 (v1.5.3)
+            if int(plan.get("전체문장") or 0) <= 1:
+                why = ("기사가 한 문장뿐이라 구간을 확정하지 않았습니다 — "
+                       "[시작 문장]과 [끝 문장]을 나눠 넣어 주세요")
+            else:
+                why = (f"구간이 {max(0.0, end - start):.0f}초로 너무 짧게 잡혔습니다 — "
+                       "시작·끝 문장을 함께 넣어 주세요")
+            found.append({"no": no, "start": None, "end": None, "score": 0.0,
+                          "제목": article_title(text), "찾음": False,
+                          "이유": why,
+                          "후보": [{"start": c["start"], "end": c["end"],
+                                    "score": c["score"]} for c in (plan.get("후보") or [])],
+                          "후보이유": [c.get("왜") for c in (plan.get("후보") or [])]})
+            continue
         start, end, moved = am.snap_range(start, end, cuts, silences, tol=tol,
                                           min_gap=min_len)
         # v1.5.1 — 여유 프레임 없음(기본 0). pad_frames 를 직접 준 검사·옛 호출만 계산합니다
@@ -688,9 +975,9 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
             end = end + pad
         if total:
             end = min(float(total), end)
-        last_ok_end = float(end)
+        last_ok_start = float(start)
         if sequential:
-            floor = max(floor, end - 0.5)
+            floor = max(floor, end - FLOOR_BACKUP)
             search_from = max(search_from, floor)
         found.append({"no": no, "start": round(max(0.0, start), 2),
                       "end": round(max(0.0, end), 2), "score": round(plan["score"], 3),
@@ -702,6 +989,7 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
                       "앵커": plan.get("앵커") or "",
                       "시작앵커": plan.get("시작앵커") or "",
                       "끝앵커": plan.get("끝앵커") or "",
+                      "재탐색": bool(retried),
                       # v1.5.0 — 신뢰도 판정에 쓰는 값 (시작·끝 앵커 일치율 · 경쟁 후보)
                       "시작일치": float(plan.get("시작일치") or 0.0),
                       "끝일치": float(plan.get("끝일치") or 0.0),
@@ -855,9 +1143,19 @@ def judge_found(found, lower=REVIEW_LOWER, min_len=REVIEW_MIN_LEN,
 
 
 def prompt_for(articles, limit=MAX_PROMPT_CHARS):
-    """Whisper initial_prompt — 기사에 나온 고유명사를 미리 알려 오타를 줄입니다."""
-    text = " ".join(str(t or "") for _no, t in articles or [])
-    text = " ".join(text.split())
+    """Whisper initial_prompt — 기사에 나온 고유명사를 미리 알려 오타를 줄입니다.
+
+    v1.5.3 — 칸을 나눠 저장한 글은 표(`[유튜브 제목]`…)를 빼고 실제 읽는 글만 넘깁니다.
+    """
+    chunks = []
+    for _no, t in articles or []:
+        f = article_fields(t)
+        if f.get("구조"):
+            chunks.append(" ".join(x for x in (f.get("제목"), f.get("본문"),
+                                             f.get("시작"), f.get("끝")) if x))
+        else:
+            chunks.append(str(t or ""))
+    text = " ".join(" ".join(chunks).split())
     return text[:limit]
 
 
