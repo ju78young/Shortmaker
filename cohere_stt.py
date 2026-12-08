@@ -671,6 +671,7 @@ class _Worker:
         env2["PYTHONIOENCODING"] = "utf-8"
         env2["PYTHONUNBUFFERED"] = "1"
         env2["HF_HUB_DISABLE_TELEMETRY"] = "1"
+        env2["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"   # 진행 막대가 통신 줄을 채우지 않게
         self.proc = subprocess.Popen(
             [self.python, "-u", str(self.script)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -705,7 +706,7 @@ class _Worker:
                 if "%|" in line or "it/s]" in line or "b/s]" in line:   # 진행 막대
                     continue
                 if "error" in low or "warning" in low or "download" in low:
-                    log("  Cohere: " + line[:200])
+                    log("  Cohere: " + (line[-220:] if len(line) > 240 else line))
         except Exception:
             pass
 
@@ -1170,7 +1171,7 @@ def transcribe_clip(ffmpeg, video, start, dur, tmp, S=None, wav=None):
         t0 = time.time()
         try:
             w = _worker_for(env, model)
-            timeout = 3600.0 if w.ready is None else max(300.0, 900.0 + float(span or 0) * 6)
+            timeout = 7200.0 if w.ready is None else max(300.0, 900.0 + float(span or 0) * 6)
             msg = w.request({"audio": str(audio), "model": model,
                              "language": lang, "transcript_mode": mode}, timeout=timeout)
         except CohereError as e:
