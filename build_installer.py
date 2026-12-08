@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -73,7 +73,7 @@ APP_FILES = [
     "watcher.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
     "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",
-    "layout_prefs.py", "layout_editor.py",
+    "layout_prefs.py", "layout_editor.py", "net_ssl.py", "scroll_util.py",
     "license_config.json", "설정.ini", "사용법.txt", "맥_사용법.txt",
     "이용권_계약서.txt", "실행_맥.command",
     "THIRD_PARTY_LICENSES.txt", "README.md", "아이콘.ico", "아이콘.png", "후원_QR.png",

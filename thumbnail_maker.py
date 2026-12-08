@@ -481,16 +481,72 @@ def _as_rgb(c, fallback=(255, 255, 255)):
     return sm._rgb(str(c).strip().lstrip("#"), fallback)
 
 
+def split_title_lines(text, max_lines=2):
+    """긴 제목 → 사람이 읽기 좋은 두 줄 (v1.5.1)
+
+    화면에서 1줄·2줄을 직접 적는 것이 가장 좋지만, 자동 썸네일(구간 제목)처럼
+    한 줄로 들어오는 제목은 **가운데에 가까운 띄어쓰기**에서 나눠 두 줄로 만듭니다.
+    낱말 하나가 너무 길면 글자 중간에서 나눕니다.
+    """
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not t:
+        return []
+    if "\n" in str(text or ""):
+        rows = [r.strip() for r in str(text).splitlines() if r.strip()]
+        return rows[:max_lines]
+    if max_lines <= 1:
+        return [t]
+    half = len(t) / 2.0
+    best = None
+    for m in re.finditer(r"\s+", t):
+        d = abs(m.start() - half)
+        if best is None or d < best[0]:
+            best = (d, m.start())
+    if best is None:
+        if len(t) <= 12:                   # 띄어쓰기가 없어도 짧으면 한 줄 그대로
+            return [t]
+        cut = int(round(half))
+        return [t[:cut], t[cut:]][:max_lines]
+    cut = best[1]
+    return [t[:cut].strip(), t[cut:].strip()][:max_lines]
+
+
+def _fit_lines(draw, lines, path, max_w, size, min_size=22):
+    """정해진 줄들 → (font, lines, size) — 두 줄이 **모두** 폭 안에 들어오게 크기를 줄입니다
+
+    한 줄만 길어서 넘치는 일이 없게, 두 줄 중 가장 긴 줄을 기준으로 맞춥니다.
+    (v1.5.1 — 제목 1줄·2줄을 따로 적었을 때 그대로 두 줄로 그립니다)
+    """
+    rows = [str(x or "").strip() for x in lines or [] if str(x or "").strip()]
+    size = max(int(min_size), int(size))
+    while size > min_size:
+        f = _font(path, size)
+        if all(draw.textlength(ln, font=f) <= max_w for ln in rows):
+            return f, rows, size
+        size = int(size * 0.92)
+    f = _font(path, min_size)
+    rows = [_ellipsize(draw, ln, f, max_w) for ln in rows]
+    return f, rows, min_size
+
+
 def _title(draw, ctx, xy, max_w, size, color, anchor_left=True, max_lines=2,
            stroke=0, stroke_fill=(0, 0, 0), line_gap=1.12, color2=None):
     """제목 그리기 — 화면에서 고른 글자 색(1줄/2줄)·외곽선·크기가 그대로 반영됩니다.
-    ctx 에 c1 / c2 / stroke / stroke_fill / tscale 이 있으면 그 값이 우선입니다."""
+    ctx 에 c1 / c2 / stroke / stroke_fill / tscale 이 있으면 그 값이 우선입니다.
+
+    v1.5.1 — ctx['title_lines'] 가 있으면(화면에서 1줄·2줄을 따로 적은 경우) **그 줄 그대로**
+    그립니다. 글자가 넘치면 두 줄이 함께 작아지고, 그래도 넘치면 … 로 줄입니다.
+    """
     text = str(ctx.get("title") or "")
-    if not text.strip():
+    lines_in = [str(x).strip() for x in (ctx.get("title_lines") or []) if str(x or "").strip()]
+    if not text.strip() and not lines_in:
         return int(xy[1])
     scale = float(ctx.get("tscale") or 1.0)
     size = max(12, int(round(int(size) * scale)))
-    font, lines, size = _fit(draw, text, ctx.get("font"), max_w, size, max_lines)
+    if lines_in:
+        font, lines, size = _fit_lines(draw, lines_in[:max_lines], ctx.get("font"), max_w, size)
+    else:
+        font, lines, size = _fit(draw, text, ctx.get("font"), max_w, size, max_lines)
     c1 = ctx.get("c1") or _as_rgb(color)
     c2 = ctx.get("c2") or (_as_rgb(color2) if color2 else c1)
     sw = ctx.get("stroke")
@@ -1340,8 +1396,12 @@ def news_thumb_from_frame(frame, title, out=None, size=SIZE, logo=None, font_pat
            "c1": None, "c2": None, "stroke": None, "stroke_fill": None}
     text = ctx["title"] or "제목"
     ctx["title"] = text
+    # v1.5.1 — 제목을 두 줄로 **균형 있게** 나눠 그립니다(짧은 제목은 한 줄).
+    #   예전에는 폭에 맞춰 잘리는 자리에서 줄이 바뀌어 둘째 줄이 어색하게 짧았습니다.
+    lines_want = split_title_lines(text, 2) if len(text) > 12 else [text]
+    ctx["title_lines"] = lines_want
     base = 118 if W >= 1000 else max(40, int(118 * W / 1280))
-    font, lines, used = _fit(d, text, font_path, W - 104, base, 2)
+    font, lines, used = _fit_lines(d, lines_want, font_path, W - 104, base)
     lh = int(used * 1.06)
     y = H - 44 - lh * max(1, len(lines))
     _title(d, ctx, (52, y), W - 104, base, line1, max_lines=2, stroke=12,
@@ -1372,7 +1432,7 @@ def news_thumb_from_frame(frame, title, out=None, size=SIZE, logo=None, font_pat
 def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="",
            accent="FF2B2B", font_path=None, cutout=None, out=None, size=SIZE,
            title_color="", title_color2="", stroke_color="", stroke_width=None,
-           title_scale=100, pip=True, logos=None):
+           title_scale=100, pip=True, logos=None, title_lines=None):
     """썸네일 한 장 그리기 (PNG/JPG). out 을 주면 파일로 저장하고 경로를 돌려줍니다.
     템플릿은 1280x720 기준으로 그린 뒤, 다른 크기를 원하면 비율 그대로 줄입니다
     (작은 미리보기에서도 글자·여백 비율이 같게).
@@ -1380,7 +1440,8 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
     title_color / title_color2 — 1줄·2줄 글자 색('00F0FF' 또는 '#00F0FF', 빈 값 = 템플릿 기본)
     stroke_color — 제목 외곽선 색, stroke_width — 외곽선 두께(0 = 없음, None = 템플릿 기본)
     title_scale — 제목 크기 %(100 = 템플릿 기본), pip — 핫이슈 PIP형의 화면 상자 표시
-    logos — 로고 최대 2개 [{'on','path','scale','pos','dx','dy'}] (v1.2.1, 16:9와 같은 자리 규칙)"""
+    logos — 로고 최대 2개 [{'on','path','scale','pos','dx','dy'}] (v1.2.1, 16:9와 같은 자리 규칙)
+    title_lines — 제목을 1줄·2줄로 **직접 나눈 목록** (v1.5.1). 주면 title 보다 이 줄들을 씁니다."""
     from PIL import Image
     W, H = max(16, int(size[0])), max(16, int(size[1]))
     full_w, full_h = SIZE
@@ -1396,7 +1457,10 @@ def render(template=DEFAULT_TEMPLATE, image=None, title="", subtitle="", badge="
         except Exception as e:
             sm.log(f"  ※ 누끼 그림을 열지 못해 사진을 그대로 씁니다: {e}")
             cut = None
-    ctx = {"photo": photo, "cutout": cut, "title": str(title or ""), "subtitle": str(subtitle or ""),
+    tl = [str(x).strip() for x in (title_lines or []) if str(x or "").strip()]
+    base_title = " ".join(tl) if tl else str(title or "")
+    ctx = {"photo": photo, "cutout": cut, "title": base_title,
+           "title_lines": tl[:2], "subtitle": str(subtitle or ""),
            "badge": str(badge or ""), "accent": str(accent or "FF2B2B").lstrip("#"),
            "font": font_path, "accent_yellow": True, "pip": bool(pip),
            "tscale": max(0.4, min(2.5, float(_num(title_scale, 100)) / 100.0)),

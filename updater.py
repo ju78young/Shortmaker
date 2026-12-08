@@ -34,6 +34,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import net_ssl
 import shorts_maker as sm
 
 REPO = "ju78young/Shortmaker"
@@ -100,7 +101,7 @@ def latest(timeout=8.0):
     """GitHub 최신 릴리즈 — 실패하면 예외(창에서 안내)"""
     req = urllib.request.Request(API_LATEST, headers={
         "User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with net_ssl.urlopen(req, timeout=timeout) as r:
         payload = json.loads(r.read().decode("utf-8", "replace"))
     info = normalize(payload)
     if not info["version"]:
@@ -134,7 +135,7 @@ def sha256_file(path, chunk=1048576):
 def fetch_json(url, timeout=10.0):
     """작은 JSON 하나 받기 (확인 기록용)"""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with net_ssl.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
@@ -174,7 +175,7 @@ def verify_sidecar(path, assets=None, name=None, timeout=10.0):
         return True, "sha256 기록 없음"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with net_ssl.urlopen(req, timeout=timeout) as r:
             text = r.read(4096).decode("utf-8", "replace")
     except Exception as e:
         return True, f"sha256 기록을 읽지 못함 ({e})"
@@ -230,6 +231,20 @@ def verify_download(path, assets=None, installer_name=None, timeout=10.0):
     return True, "sha256 확인"
 
 
+def error_text(e):
+    """업데이트 실패 이유를 사람이 읽는 글로 — 인증서(SSL) 오류는 따로 안내 (v1.5.1)
+
+    맥에서 나던 `CERTIFICATE_VERIFY_FAILED ... unable to get local issuer certificate` 는
+    certifi CA 를 붙여 고쳤지만(net_ssl), 그래도 나는 경우를 위해 무슨 일인지 쉽게 적습니다.
+    """
+    msg = str(e or "")
+    hint = net_ssl.describe_error(e)
+    if hint:
+        tail = net_ssl.mac_hint()
+        return "\n".join(x for x in (hint, tail, f"(원래 오류: {msg})") if x)
+    return msg
+
+
 def human_size(n):
     try:
         n = float(n)
@@ -251,7 +266,7 @@ def download(url, dest, progress=None, should_stop=None, timeout=30.0):
     got = 0
     total = 0
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
+        with net_ssl.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
             while True:
                 if should_stop and should_stop():

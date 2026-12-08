@@ -47,12 +47,21 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.5.0"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "1.5.1"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
 import edit_tools as et         # noqa: E402
 import nle_export as nle        # noqa: E402
+
+# v1.5.1 — 맥에서 https 인증서 오류(CERTIFICATE_VERIFY_FAILED)가 나지 않게
+#   certifi 의 CA 를 찾아 SSL_CERT_FILE·REQUESTS_CA_BUNDLE 로도 알려 줍니다
+#   (업데이트 확인·모델 내려받기(huggingface_hub)·유튜브 받기가 같은 인증서를 씁니다)
+try:
+    import net_ssl as _net_ssl
+    _net_ssl.install_env()
+except Exception:
+    pass
 
 
 def _bundle_dir():
@@ -261,6 +270,21 @@ GPU정밀도 = float16
 검토낮아도올리기 = 아니오
 ; 구간을 못 찾았을 때 '후보'로 인정할 최소 일치율(%) — 화면의 [일치율 하한] 기본값 (15~85)
 후보일치하한 = 34
+; ── v1.5.1 첫 구간 오프닝 규칙 (조건 세 가지 — 켜 둔 조건을 모두 지켜 첫 구간을 자릅니다)
+; 첫 구간이 인사말 중간이나 5초쯤 늦게 시작할 때 켭니다.
+첫구간규칙 = 예
+; ① 최소 시작 시각 이후부터 찾기 (앞의 광고·예고 오인 방지) — 예 / 아니오
+첫구간최소사용 = 예
+;    예) 1:05 = 65초 이후. 0:50 처럼 적거나 65(초)로 적어도 됩니다.
+첫구간최소시각 = 1:05
+; ② 선행 문구(시보) 직후부터 — 예 / 아니오
+첫구간시보사용 = 예
+;    '현재시간을 알려드립니다'처럼 조금 다르게 읽어도 같은 문구로 봅니다.
+첫구간시보 = 현재시각을 알려드립니다
+; ③ 시작 인사 지점부터 — 예 / 아니오
+첫구간멘트사용 = 예
+;    인사를 못 알아들으면 선행 문구가 끝난 직후 첫 발화부터 자릅니다.
+첫구간멘트 = 여러분 안녕하십니까
 ; 예전 판과 호환 — 구간1 과 같은 뜻
 구간시작 = 0
 구간끝 = 0

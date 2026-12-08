@@ -37,6 +37,11 @@ from urllib import error as urlerror
 from urllib import parse as urlparse
 from urllib import request as urlrequest
 
+try:                        # v1.5.1 — 맥 https 인증서(certifi)
+    import net_ssl
+except Exception:           # 단독 실행 검사에서는 없을 수 있음
+    net_ssl = None
+
 APP_ID = "shorts-maker"
 APP_NAME = "쇼츠 메이커 v2"
 KEY_PREFIX = "JM"
@@ -331,7 +336,8 @@ def _http_post(url: str, data: dict, headers: dict | None = None, timeout: int =
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with urlrequest.urlopen(req, timeout=timeout) as resp:
+        opener = (net_ssl.urlopen if net_ssl else urlrequest.urlopen)
+        with opener(req, timeout=timeout) as resp:
             return int(getattr(resp, "status", 200)), resp.read().decode("utf-8", "replace")
     except urlerror.HTTPError as e:
         try:

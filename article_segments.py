@@ -27,7 +27,11 @@ _ENDING = re.compile(r"(습니다|입니다|했습니다|했습니다|됩니다|
                      r"전했습니다|말했습니다|보도했습니다|기자입니다|기잡니다)[\.\!\?。]?\s*$")
 
 MAX_PROMPT_CHARS = 150          # Whisper initial_prompt 길이 (v1.4.9 — 길면 잘리거나 환각이 생김)
-FRAME_PAD = 15                  # 기사 구간 앞뒤 여유 프레임 수 (v1.4.9)
+# v1.5.1 — 앞뒤 15프레임(±0.5초) 여유를 **없앴습니다**(기본 0프레임).
+#   여유를 주면 구간 끝 뒤에 다음 화면(다음 뉴스·CG)이 잠깐 비쳐 사용자가 빼 달라고 했습니다.
+#   이제 매칭된 첫 낱말·끝 낱말의 시각과 화면 전환 경계에 정확히 맞춰 자릅니다.
+#   (`frame_pad_seconds(fps, frames)` 는 다른 계산·검사 호환용으로 남겨 둡니다)
+FRAME_PAD = 0
 MIN_RATIO = 0.5                # 문장이 이만큼은 맞아야 '찾았다'로 봄
 # v1.5.0 — 앵커(문장) 후보로 인정할 최소 일치율. 화면의 '일치율 하한'으로 바꿔
 #   다시 판정할 수 있습니다(음성 인식은 다시 하지 않고 저장된 결과로만).
@@ -677,10 +681,11 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
             end = start + max_len
         start, end, moved = am.snap_range(start, end, cuts, silences, tol=tol,
                                           min_gap=min_len)
-        # v1.4.9 — 앞뒤 15프레임 여유: 시작은 앞당기고 끝은 늘립니다
-        pad = frame_pad_seconds(fps, pad_frames)
-        start = max(0.0, start - pad)
-        end = end + pad
+        # v1.5.1 — 여유 프레임 없음(기본 0). pad_frames 를 직접 준 검사·옛 호출만 계산합니다
+        pad = frame_pad_seconds(fps, pad_frames) if pad_frames else 0.0
+        if pad:
+            start = max(0.0, start - pad)
+            end = end + pad
         if total:
             end = min(float(total), end)
         last_ok_end = float(end)
@@ -887,3 +892,246 @@ def snippet_at(words, t, span=5.0, limit=60):
             break
     text = " ".join(out).strip()
     return (text[:limit] + "…") if len(text) > limit else text
+
+
+# ================================================================ 첫 구간 오프닝 규칙 (v1.5.1)
+# 왜 필요한가
+#   방송 뉴스는 늘 같은 차례로 시작합니다.
+#       (1) 광고·예고가 끝난 뒤  (2) "현재시각을 알려드립니다" 시보
+#       (3) "여러분 안녕하십니까" 앵커 첫 인사  →  (4) 첫 기사
+#   음성 인식이 첫 구간의 시작을 몇 초 늦게 잡거나 예고·헤드라인 자리를 잡으면,
+#   잘라 낸 영상이 인사말 중간부터 시작하거나 5초쯤 어긋납니다.
+#   그래서 **조건 세 가지**를 각각 켜고 끄며 첫 구간의 시작을 정합니다.
+#       ① 최소 시작 시각 이후부터 찾기   (기본 1:05 — 앞 1분 5초의 광고·예고를 건너뜀)
+#       ② 선행 문구 직후                 (기본 '현재시각을 알려드립니다' → '현재시간…' 도 같은 것으로)
+#       ③ 시작 인사 지점                 (기본 '여러분 안녕하십니까')
+#   켜진 조건을 **모두** 지켜 첫 구간의 시작을 잡습니다.
+#     · ②가 켜져 있고 문구를 찾음 → 그 문구가 끝난 직후(③도 켜져 있으면 ③ 문구 시작)부터
+#     · ②를 못 찾고 ③만 켜짐     → ③ 문구가 처음 나오는 자리(① 이후)부터
+#     · ①만 켜짐                 → 첫 구간이 ①보다 앞이면 ①로 밀어 줌
+OPENING_CUE = "현재시각을 알려드립니다"      # 시보·시각 고지 (거의 고정)
+OPENING_CUE_ALT = "현재시간을 알려드립니다"   # 방송사에 따라 '시간'으로 읽기도 함
+OPENING_GREET = "여러분 안녕하십니까"         # 앵커 첫 인사 (거의 고정)
+OPENING_MIN = 65.0                          # 기본 최소 시작 시각 1:05
+OPENING_WINDOW = 240.0                      # 최소 시각 이후 이만큼 안에서 시보를 찾습니다
+OPENING_GREET_SPAN = 40.0                   # 시보가 끝난 뒤 이만큼 안에서 인사를 찾습니다
+OPENING_LEAD = 0.25                         # 시작보다 조금 앞에서 자르기 (숨소리 여유)
+
+# 문구를 글자 그대로만 찾으면 방송사·받아쓰기 차이로 놓칩니다 — 흔한 차이를 바꿔 본 변형들
+_SWAPS = (("시각", "시간"), ("시간", "시각"), ("알려드립니다", "알려 드립니다"),
+          ("알려 드립니다", "알려드립니다"))
+
+
+def phrase_variants(phrase):
+    """한 문구 → 받아쓰기 차이를 흡수한 변형 목록 (중복 없이 · 원래 문구가 맨 앞)
+
+    '현재시각을 알려드립니다' ↔ '현재시간을 알려드립니다' 처럼 방송사마다 다르게 읽는
+    말을 같은 것으로 봅니다. (normalize 가 띄어쓰기는 이미 지웁니다)
+    """
+    out = []
+    base = str(phrase or "").strip()
+    if not base:
+        return out
+    cands = [base]
+    for a, b in _SWAPS:
+        for c in list(cands):
+            if a in c:
+                cands.append(c.replace(a, b))
+    for c in cands:
+        c = re.sub(r"\s+", " ", c).strip()
+        if c and normalize(c) and c not in out:
+            out.append(c)
+    return out[:6]
+
+
+def clock(sec):
+    """초 → '1:05' (진행 기록·검사용)"""
+    try:
+        t = max(0, int(round(float(sec))))
+    except (TypeError, ValueError):
+        return "0:00"
+    return f"{t // 60}:{t % 60:02d}"
+
+
+def parse_clock(text, default=0.0):
+    """'1:05' · '01:05' · '1:02:03' · '65' → 초. 읽을 수 없으면 default"""
+    raw = str(text or "").strip().replace("：", ":")
+    if not raw:
+        return float(default)
+    m = re.fullmatch(r"(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?", raw)
+    try:
+        if m:
+            a, b, c = int(m.group(1)), int(m.group(2)), m.group(3)
+            return float(a * 3600 + b * 60 + int(c)) if c is not None else float(a * 60 + b)
+        if re.fullmatch(r"\d+(\.\d+)?", raw):
+            return float(raw)
+    except (TypeError, ValueError):
+        pass
+    return float(default)
+
+
+def _dedupe_hits(hits, same=1.0):
+    """여러 변형에서 찾은 자리 → 시작이 가까운 것은 하나만 (일치율 높은 쪽)"""
+    out = []
+    for h in sorted(hits or [], key=lambda x: (-float(x[2]), float(x[0]))):
+        if all(abs(float(h[0]) - float(o[0])) > same for o in out):
+            out.append(h)
+    out.sort(key=lambda x: float(x[0]))
+    return out
+
+
+def _phrase_anywhere(phrases, words, floor=0.0, ceil=None, hit_ratio=HIT_RATIO, limit=8):
+    """여러 변형 중 하나라도 맞는 자리들 → [(시작, 끝, 일치율)] — floor~ceil 사이"""
+    hits = []
+    for ph in phrases or []:
+        for h in phrase_hits(ph, words, min_ratio=hit_ratio, limit=limit):
+            a = float(h[0])
+            if a < float(floor) - 1.0:
+                continue
+            if ceil is not None and a > float(ceil):
+                continue
+            hits.append(h)
+    return _dedupe_hits(hits)
+
+
+def _first_word_after(words, t, span=12.0):
+    """t 뒤에서 처음 들리는 낱말의 시작 시각 (없으면 None)"""
+    lo, hi = float(t) - 0.3, float(t) + float(span)
+    for w in words or []:
+        try:
+            a = float(w[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if lo <= a <= hi:
+            return a
+    return None
+
+
+def opening_conditions(cue=OPENING_CUE, greet=OPENING_GREET, use_cue=True, use_greet=True,
+                       min_start=OPENING_MIN, use_min=True):
+    """화면·설정.ini 값 → 조건 묶음 하나 (검사·진행 기록이 함께 씁니다)"""
+    return {"시보사용": bool(use_cue), "멘트사용": bool(use_greet), "최소사용": bool(use_min),
+            "시보": str(cue or "").strip() or OPENING_CUE,
+            "멘트": str(greet or "").strip() or OPENING_GREET,
+            "최소": max(0.0, float(parse_clock(min_start, OPENING_MIN)))}
+
+
+def find_opening(words, cue=OPENING_CUE, greet=OPENING_GREET, use_cue=True, use_greet=True,
+                 min_start=OPENING_MIN, use_min=True, window=OPENING_WINDOW,
+                 hit_ratio=HIT_RATIO, lead=OPENING_LEAD, start_hint=None):
+    """켜진 조건들로 첫 구간의 시작 시각을 찾습니다 (v1.5.1)
+
+    돌려주는 값
+        {'찾음': bool, 'start': float|None, '규칙': ['최소 1:05', '선행 문구', '시작 인사'],
+         '시보시작','시보끝','시보일치','멘트시작','멘트일치','최소', '어디': 설명, '이유': str}
+
+    · 조건을 하나도 안 켰으면 '찾음': False (아무것도 바꾸지 않음)
+    · ①(최소 시각)만 켰으면 start = 최소 시각 — 첫 구간이 그보다 앞일 때만 밀어 줍니다
+      (apply_opening_rule 이 start_hint 와 비교해 처리)
+    """
+    cond = opening_conditions(cue, greet, use_cue, use_greet, min_start, use_min)
+    floor = cond["최소"] if cond["최소사용"] else 0.0
+    out = {"찾음": False, "start": None, "규칙": [], "시보시작": None, "시보끝": None,
+           "시보일치": 0.0, "멘트시작": None, "멘트일치": 0.0, "최소": floor,
+           "어디": "", "이유": ""}
+    if not (cond["시보사용"] or cond["멘트사용"] or cond["최소사용"]):
+        out["이유"] = "켜 둔 조건이 없습니다"
+        return out
+    if cond["최소사용"]:
+        out["규칙"].append(f"최소 {clock(floor)} 이후")
+    if not words:
+        out["이유"] = "음성 인식 결과가 없습니다"
+        return out
+    lo = max(HIT_RATIO_MIN, min(HIT_RATIO_MAX, float(hit_ratio or HIT_RATIO)))
+
+    cue_hit = greet_hit = None
+    if cond["시보사용"]:
+        cues = _phrase_anywhere(phrase_variants(cond["시보"]), words, floor=floor,
+                                ceil=floor + float(window), hit_ratio=lo, limit=6)
+        if cues:
+            cue_hit = cues[0]
+            out["시보시작"], out["시보끝"] = round(float(cue_hit[0]), 2), round(float(cue_hit[1]), 2)
+            out["시보일치"] = round(float(cue_hit[2]), 3)
+            out["규칙"].append(f"선행 문구 '{cond['시보']}'")
+
+    after = float(cue_hit[1]) if cue_hit else floor
+    if cond["멘트사용"]:
+        greets = _phrase_anywhere(phrase_variants(cond["멘트"]), words, floor=after - 1.0,
+                                  ceil=(after + OPENING_GREET_SPAN if cue_hit else None),
+                                  hit_ratio=lo, limit=8)
+        if greets:
+            greet_hit = greets[0]
+            out["멘트시작"], out["멘트일치"] = round(float(greet_hit[0]), 2), round(float(greet_hit[2]), 3)
+            out["규칙"].append(f"시작 인사 '{cond['멘트']}'")
+
+    start, where = None, ""
+    if cue_hit and greet_hit:
+        start, where = float(greet_hit[0]), "선행 문구 다음 시작 인사"
+    elif cue_hit:
+        nxt = _first_word_after(words, float(cue_hit[1]), span=12.0)
+        if nxt is not None:
+            start, where = float(nxt), "선행 문구 직후 첫 발화"
+        else:
+            start, where = float(cue_hit[1]), "선행 문구가 끝난 자리"
+    elif greet_hit and not cue_hit:
+        start, where = float(greet_hit[0]), "시작 인사 지점"
+    elif cond["최소사용"] and not (cond["시보사용"] or cond["멘트사용"]):
+        start, where = floor, "최소 시작 시각"
+    if start is None:
+        miss = []
+        if cond["시보사용"] and not cue_hit:
+            miss.append(f"'{cond['시보']}'")
+        if cond["멘트사용"] and not greet_hit:
+            miss.append(f"'{cond['멘트']}'")
+        out["이유"] = ("조건 문구를 찾지 못했습니다 — " + " · ".join(miss)
+                       if miss else "조건에 맞는 자리를 찾지 못했습니다")
+        return out
+    out.update({"찾음": True, "start": round(max(0.0, start - max(0.0, float(lead))), 2),
+                "어디": where})
+    return out
+
+
+def apply_opening_rule(found, words, cue=OPENING_CUE, greet=OPENING_GREET,
+                       use_cue=True, use_greet=True, min_start=OPENING_MIN, use_min=True,
+                       window=OPENING_WINDOW, hit_ratio=HIT_RATIO, min_len=8.0,
+                       max_len=300.0, lead=OPENING_LEAD):
+    """첫 구간의 시작을 오프닝 규칙 자리로 맞춥니다 (v1.5.1)
+
+    · '찾음' 구간 중 번호가 가장 앞인 구간(보통 1번)의 start 만 바꿉니다.
+    · ①(최소 시각)만 켰으면 그보다 **앞일 때만** 밀어 줍니다(뒤로 당기지 않음).
+    · 새 시작이 구간 끝보다 2초 이상 앞일 때만 바꿉니다.
+    · 바꾼 결과는 f['첫구간규칙']·f['규칙전시작'] 에 남깁니다 — 진행 기록·검사가 읽습니다.
+    돌려주는 값: (found, 적용결과 dict)
+    """
+    rows = list(found or [])
+    got = find_opening(words, cue=cue, greet=greet, use_cue=use_cue, use_greet=use_greet,
+                       min_start=min_start, use_min=use_min, window=window,
+                       hit_ratio=hit_ratio, lead=lead)
+    got["적용"] = False
+    ok = sorted([f for f in rows if f.get("찾음")], key=lambda f: float(f.get("start") or 0.0))
+    if not ok:
+        got["이유"] = got.get("이유") or "찾은 구간이 없습니다"
+        return rows, got
+    if not got.get("찾음") or got.get("start") is None:
+        return rows, got
+    f = ok[0]
+    old = float(f.get("start") or 0.0)
+    end = float(f.get("end") or 0.0)
+    new_start = float(got["start"])
+    only_min = bool(got.get("최소") is not None and use_min and not (use_cue or use_greet))
+    if only_min and old >= new_start:
+        got["이유"] = f"첫 구간이 이미 {clock(old)} 부터라 그대로 두었습니다"
+        return rows, got
+    if not (0.0 <= new_start < end - 2.0):
+        got["이유"] = "오프닝 자리가 구간 끝보다 뒤라 그대로 두었습니다"
+        return rows, got
+    if end - new_start > float(max_len):
+        got["이유"] = f"구간이 {int(max_len)}초를 넘어 그대로 두었습니다"
+        return rows, got
+    f["start"] = round(new_start, 2)
+    f["첫구간규칙"] = got.get("어디") or "오프닝 규칙"
+    f["규칙전시작"] = round(old, 2)
+    got["적용"] = True
+    got["이전시작"] = round(old, 2)
+    got["구간"] = f.get("no")
+    return rows, got

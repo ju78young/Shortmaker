@@ -26,7 +26,7 @@ binaries, datas, hiddenimports = [], [], []
 # 프로그램 안에서 늦게(필요할 때) 불러오는 라이브러리들 — 정적 분석이 놓칠 수 있어 직접 모읍니다
 for pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers", "huggingface_hub",
             "onnxruntime", "numpy", "yt_dlp", "googleapiclient", "google_auth_oauthlib",
-            "google_auth_httplib2", "httplib2"):
+            "google_auth_httplib2", "httplib2", "certifi", "requests"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
@@ -39,6 +39,7 @@ hiddenimports += [
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
+    "net_ssl", "scroll_util", "certifi",
     "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",
     "tkinter.messagebox", "tkinter.colorchooser", "tkinter.simpledialog",
 ]

@@ -160,7 +160,7 @@ def install_ffmpeg(log):
                 if pct // 10 != last[0]:
                     last[0] = pct // 10
                     log(f"  ffmpeg {pct}%  ({blocks * bs // 1048576}MB / {total // 1048576}MB)")
-        urllib.request.urlretrieve(FFMPEG_URL, zpath, hook)
+        (net_ssl.urlretrieve if net_ssl else urllib.request.urlretrieve)(FFMPEG_URL, zpath, hook)
         FFMPEG_DIR.mkdir(exist_ok=True)
         with zipfile.ZipFile(zpath) as z:
             for info in z.infolist():

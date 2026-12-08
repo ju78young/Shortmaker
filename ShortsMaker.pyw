@@ -84,6 +84,7 @@ try:
     import ui_widgets as uw  # noqa: E402         v1.2.1 — 큰 체크·라디오 · 창 크기 맞춤
     import layout_prefs  # noqa: E402             v1.4.6 — 카드 배치 편집(layout.json)
     import layout_editor  # noqa: E402            v1.4.6 — [⚙ 배치 편집] 창
+    import scroll_util  # noqa: E402              v1.5.1 — 맥 휠/트랙패드 스크롤
 except Exception:
     _tb = _log_exc_text()
     try:
@@ -146,6 +147,8 @@ LEFT_MIN3, MID_MIN3, RIGHT_MIN3 = 350, 360, 330
 LAYOUT3_SCREEN = (1800, 950)     # 화면이 이보다 크면 처음부터 3단
 LOG_MIN_H = 190                  # 3단 오른쪽 '진행 기록' 몫(px) — 미리보기 크기 계산에서 뺀다
 SASH_W = 11               # 좌우 경계선(손잡이) 두께
+# v1.5.1 — 휠을 가로채지 않을 위젯(스스로 스크롤하는 것들)
+_WHEEL_SKIP = (ttk.Treeview, tk.Text, tk.Scrollbar, ttk.Scrollbar, ScrolledText)
 
 # 유튜브 자동 업로드 카드 (켜면 초록 테두리·바탕으로 바뀜)
 UB_BG_OFF = "#f4f6fa"
@@ -363,7 +366,11 @@ class SubtitleEditor(tk.Toplevel):
         self.canvas.configure(yscrollcommand=sb.set)
         self.canvas.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(int(-e.delta / 120), "units"))
+        # v1.5.1 — 맥은 delta 가 ±1 이라 int(-delta/120) 이 0 → 예전엔 안 내려갔습니다.
+        #   칸에 표시를 해 두면 창 전체에 걸린 WheelRouter 가 '마우스 아래' 칸을 찾습니다.
+        scroll_util.mark(self.canvas, self.canvas)
+        scroll_util.mark(self.inner, self.canvas)
+        scroll_util.bind_wheel(self.inner, self.canvas)
 
         self.rows = []
         for c in chunks:
@@ -451,6 +458,8 @@ class SubtitleEditor(tk.Toplevel):
 class App:
     def __init__(self, root):
         self.root = root
+        # v1.5.1 — 휠 한 번만 창 전체에 걸고 '마우스 아래' 칸을 찾아 스크롤 (맥 대응)
+        self._wheel = scroll_util.WheelRouter(root).install()
         self.q = queue.Queue()
         self.stop_flag = threading.Event()
         self.watch_flag = threading.Event()
@@ -860,6 +869,28 @@ class App:
         ctl.pack(fill="x", pady=(4, 0))
         return ctl
 
+    def _sync_video_name(self, width=None):
+        """쇼츠 탭 '파일' 카드 — 고른 파일 이름만 크게 (v1.5.1, 16:9 탭과 같은 방식)"""
+        label = getattr(self, "l_video_name", None)
+        if label is None:
+            return
+        try:
+            p = str(self.v_video.get() or "").strip()
+        except Exception:
+            p = ""
+        name = Path(p).name if p else ""
+        try:
+            label.configure(text=(f"🎬 {name}" if name else
+                                  "📁 찾기를 누르면 여기에 파일 이름이 크게 보입니다"),
+                            fg=(TEXT if name else MUTED))
+            w = int(width or 0) or int(label.master.winfo_width() or 0)
+            if w > 60:
+                wrap = max(200, w - 30)
+                if abs(int(float(label.cget("wraplength") or 0)) - wrap) > 6:
+                    label.configure(wraplength=wrap)
+        except Exception:
+            pass
+
     def path_row(self, body, r, text, var, browse, clear=False):
         self.label(body, r, text)
         f = tk.Frame(body, bg=CARD)
@@ -1247,6 +1278,8 @@ class App:
         win = canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         holder._canvas, holder._inner = canvas, inner      # 나중에 스크롤 연결에 씀
+        scroll_util.mark(canvas, canvas)                   # v1.5.1 — 맥 휠이 이 칸을 찾게
+        scroll_util.mark(inner, canvas)
         return holder, canvas, inner
 
     def _on_pane_configure(self, e, canvas, win, wraps):
@@ -2238,32 +2271,38 @@ class App:
         self.start_preview()
 
     def _bind_wheel(self, widget, canvas, skip=None):
-        """카드 안 어디에 포인터를 두고 휘를 돌려도 그 칸이 스크롤되게.
+        """칸 안 어디에 포인터를 두고 휠을 돌려도 그 칸이 스크롤되게.
 
-        숫자칸(Spinbox)·드롭다운(Combobox)도 휘를 잡아 그 칸을 스크롤한다 —
-        커서가 얹혀 있다는 이유만으로 값이 바뀌지 않게(고르거나 눌러야만 바뀜).
+        v1.5.1 — 맥은 `event.delta` 가 ±1~±5 라 `int(-delta/120)` 이 0 이 되어
+        아무것도 내려가지 않았습니다. 이제 운영체제별 규칙(`scroll_util.wheel_units`)으로
+        칸 수를 정하고, 위젯마다 표시(`scroll_util.mark`)도 남겨 마우스 아래 위젯 기준으로
+        찾을 수 있게 합니다. 숫자칸(Spinbox)·드롭다운(Combobox)도 휠을 잡아 칸을 스크롤합니다
+        (커서가 얹혀 있다는 이유만으로 값이 바뀌지 않게).
         """
         if skip is None:
-            skip = (ttk.Treeview, tk.Text, tk.Scrollbar, ttk.Scrollbar, ScrolledText)
+            skip = _WHEEL_SKIP
         try:
             if not isinstance(widget, skip):
-                widget.bind("<MouseWheel>", lambda e, c=canvas: self._scroll_canvas(c, e))
-                widget.bind("<Button-4>", lambda e, c=canvas: self._scroll_canvas(c, e, 1))
-                widget.bind("<Button-5>", lambda e, c=canvas: self._scroll_canvas(c, e, -1))
+                scroll_util.mark(widget, canvas)
+                widget.bind("<MouseWheel>", lambda e, c=canvas: self._scroll_canvas(c, e), add="+")
+                widget.bind("<Button-4>", lambda e, c=canvas: self._scroll_canvas(c, e), add="+")
+                widget.bind("<Button-5>", lambda e, c=canvas: self._scroll_canvas(c, e), add="+")
             for child in widget.winfo_children():
                 self._bind_wheel(child, canvas, skip)
         except Exception:
             pass
 
     def _scroll_canvas(self, canvas, event, step=None):
+        """휠 사건 하나 → 이 칸을 step 칸 스크롤 (v1.5.1: 맥·리눅스·윈도우 공통)"""
         try:
-            first, last = canvas.yview()
-            if first <= 0.0 and last >= 1.0:      # 스크롤할 것이 없으면 그낭 둠
-                return "break"
             if step is None:
-                delta = getattr(event, "delta", 0) or -120
-                step = -1 if delta > 0 else 1
-            canvas.yview_scroll(step, "units")
+                step = scroll_util.wheel_units(event)
+            if not step:
+                return "break"
+            first, last = canvas.yview()
+            if first <= 0.0 and last >= 1.0:      # 스크롤할 것이 없으면 그냥 둠
+                return "break"
+            canvas.yview_scroll(int(step), "units")
         except Exception:
             pass
         return "break"
@@ -2353,7 +2392,7 @@ class App:
             try:
                 self.q.put(("upd", updater.latest()))
             except Exception as e:
-                self.q.put(("upd_err", str(e)))
+                self.q.put(("upd_err", updater.error_text(e)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2431,7 +2470,7 @@ class App:
                     raise RuntimeError(f"받은 설치 파일이 릴리즈 기록과 다릅니다 — {why}")
                 self.q.put(("upd_done", (str(path), rel.get("version"))))
             except Exception as e:
-                self.q.put(("upd_err", str(e)))
+                self.q.put(("upd_err", updater.error_text(e)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2724,12 +2763,19 @@ class App:
     def _card_files(self, host=None):
         body = self.card(host if host is not None else self.left, "파일")
         self.path_row(body, 0, "원본 영상", self.v_video, self.pick_video)
+        # v1.5.1 — 고른 파일 이름을 좁은 경로 칸이 아니라 카드 폭 전체에 굵게 (16:9 탭과 같은 방식)
+        self.l_video_name = tk.Label(body, text="", bg=CARD, fg=TEXT,
+                                     font=(FONT_NAME, 14, "bold"), anchor="w", justify="left")
+        self.l_video_name.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(3, 0))
         tk.Label(body, textvariable=self.v_dur, bg=CARD, fg=ACCENT, font=F_BOLD, anchor="w").grid(
-            row=1, column=1, sticky="w")
+            row=2, column=0, columnspan=3, sticky="ew")
+        self.v_video.trace_add("write", lambda *_a: self._sync_video_name())
+        body.bind("<Configure>", lambda e: self._sync_video_name(width=e.width), add="+")
+        self._sync_video_name()
         # 유튜브 주소를 넣으면 그 영상을 받아 원본 영상으로 잡는다
-        self.label(body, 2, "유튜브 링크")
+        self.label(body, 3, "유튜브 링크")
         f = tk.Frame(body, bg=CARD)
-        f.grid(row=2, column=1, columnspan=2, sticky="ew", pady=5)
+        f.grid(row=3, column=1, columnspan=2, sticky="ew", pady=5)
         self.e_url = ttk.Entry(f, textvariable=self.v_url, font=F_INPUT, width=8)
         self.e_url.pack(side="left", fill="x", expand=True)
         self.e_url.bind("<Return>", lambda _e: self.download_youtube())
@@ -2737,7 +2783,7 @@ class App:
         self.b_ytdl.pack(side="left", padx=(8, 0))
         self.l_dl = tk.Label(body, textvariable=self.v_dl, bg=CARD, fg=ACCENT, font=F_SMALL,
                              anchor="w", justify="left")
-        self.l_dl.grid(row=3, column=1, columnspan=2, sticky="ew")
+        self.l_dl.grid(row=4, column=1, columnspan=2, sticky="ew")
         self._wrap_cur.append(self.l_dl)
         self.path_row(body, 4, "저장 폴더", self.v_out, self.pick_out)
         return body

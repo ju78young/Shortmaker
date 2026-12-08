@@ -103,6 +103,16 @@ class LayoutEditor(tk.Toplevel):
         win = canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+        # v1.5.1 — 맥 휠(±1)에서도 내려가게 (이 창은 자기 캔버스를 표시해 둡니다)
+        try:
+            import scroll_util
+            scroll_util.mark(canvas, canvas)
+            scroll_util.mark(inner, canvas)
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                for w in (canvas, inner):
+                    w.bind(seq, lambda e, c=canvas: scroll_util._on_wheel(c, e), add="+")
+        except Exception:
+            pass
         self._inner = inner
         self._paint_rows()
 

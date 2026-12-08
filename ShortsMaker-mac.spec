@@ -37,7 +37,8 @@ binaries, datas, hiddenimports = [], [], []
 #   (mlx 는 Metal 커널(.metallib)·dylib 까지 collect_all 이 함께 넣습니다)
 for pkg in ("mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokenizers",
             "huggingface_hub", "onnxruntime", "numpy", "yt_dlp", "googleapiclient",
-            "google_auth_oauthlib", "google_auth_httplib2", "httplib2"):
+            "google_auth_oauthlib", "google_auth_httplib2", "httplib2",
+            "certifi", "requests"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
@@ -46,10 +47,26 @@ for pkg in ("mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokeni
     except Exception as e:                      # 설치가 안 된 패키지는 건너뜀
         print(f"[spec] {pkg}: 묶지 못했습니다 ({e})")
 
+# v1.5.1 — 맥 .app 에서 https 를 쓰려면 CA 인증서묶음(cacert.pem)이 반드시 함께 들어가야 합니다.
+#   이것이 빠지면 [업데이트 확인]·모델 받기가 `certificate verify failed` 로 실패했습니다.
+#   collect_all(certifi) 가 놓쳐도 아래에서 한 번 더 직접 넣습니다.
+try:
+    import certifi
+    _ca = Path(certifi.where())
+    if _ca.is_file():
+        datas.append((str(_ca), "certifi"))
+        print(f"[spec] certifi: {_ca} ({_ca.stat().st_size} bytes)")
+    else:
+        print(f"[spec] certifi: cacert.pem 이 없습니다 ({_ca})")
+except Exception as e:
+    print(f"[spec] certifi: 찾지 못했습니다 ({e})")
+
 hiddenimports += [
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
+    "net_ssl", "scroll_util",
+    "certifi",
     "mlx_whisper", "mlx.core", "scipy", "scipy.signal", "numba", "llvmlite",
     "tiktoken",
     "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",

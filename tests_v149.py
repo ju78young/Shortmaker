@@ -167,22 +167,24 @@ def test_two_line_match():
 
 
 def test_frame_pad():
-    section("4) 앞뒤 15프레임 여유 — 실제 fps 로 계산")
-    check("30fps → 0.5초", abs(art.frame_pad_seconds(30) - 0.5) < 1e-9)
-    check("60fps → 0.25초", abs(art.frame_pad_seconds(60) - 0.25) < 1e-9)
-    check("24fps → 0.625초", abs(art.frame_pad_seconds(24) - 0.625) < 1e-9)
-    check("fps 모르면 30fps 로", abs(art.frame_pad_seconds(None) - 0.5) < 1e-9)
+    # v1.5.1 — 앞뒤 15프레임 여유를 없앴습니다(뒤 화면이 비치던 문제). 이 검사도 새 기준으로.
+    section("4) 앞뒤 여유 없음(v1.5.1) — 경계에 정확히 자름")
+    check("기본 여유 0프레임", art.FRAME_PAD == 0, art.FRAME_PAD)
+    check("기본이면 30fps 여유 0초", abs(art.frame_pad_seconds(30) - 0.0) < 1e-9)
+    check("15프레임을 주면 30fps 0.5초", abs(art.frame_pad_seconds(30, 15) - 0.5) < 1e-9)
+    check("15프레임을 주면 60fps 0.25초", abs(art.frame_pad_seconds(60, 15) - 0.25) < 1e-9)
+    check("fps 모르면 30fps 로(15프레임=0.5초)", abs(art.frame_pad_seconds(None, 15) - 0.5) < 1e-9)
     words, total, head, body, tail = build_report()
     two = "여러분 안녕하십니까\nubc뉴스 홍길동입니다"
     a = art.match_articles([(1, two)], words, total=total, fps=30)[0]
-    b = art.match_articles([(1, two)], words, total=total, fps=60)[0]
-    check("30fps 는 시작 0.5초 앞", abs((head[0] - float(a["start"])) - 0.5) <= 0.35,
-          f"{head[0]} → {a['start']}")
-    check("60fps 는 시작 0.25초 앞", abs((head[0] - float(b["start"])) - 0.25) <= 0.35,
-          f"{head[0]} → {b['start']}")
-    check("fps 가 높을수록 여유가 짧음", float(b["start"]) > float(a["start"]) - 0.05,
+    b = art.match_articles([(1, two)], words, total=total, fps=30, pad_frames=15)[0]
+    check("여유를 주면 그만큼 시작이 앞당겨짐", float(b["start"]) <= float(a["start"]) + 1e-6,
           f"{a['start']} / {b['start']}")
-    check("끝도 0.5초 늘어남", float(a["end"]) >= tail[1] + 0.2, f"{a['end']} vs {tail[1]}")
+    check("여유를 주면 끝도 늘어남", float(b["end"]) >= float(a["end"]) - 1e-6,
+          f"{a['end']} / {b['end']}")
+    check("기본 시작 = 15프레임 앞당긴 시작 + 0.5초",
+          abs((float(a["start"]) - float(b["start"])) - 0.5) <= 0.35 or float(a["start"]) == 0.0,
+          f"{a['start']} vs {b['start']}")
     src = text_of("landscape_maker.py")
     check("landscape 가 실제 fps 를 넘김", "_video_fps(ffmpeg, video)" in src
           and "fps=fps" in src)
@@ -246,8 +248,9 @@ def test_no_cascade():
     check("1번 찾음", by[1].get("찾음") is True, by[1].get("이유"))
     check("2번은 없어서 못 찾음", by[2].get("찾음") is False)
     check("3번은 그래도 찾음", by[3].get("찾음") is True, by[3].get("이유"))
+    # v1.5.1 — 앞뒤 여유가 없어져 시작이 인사말 첫 낱말 쪽으로 0.5초 늦게 잡힙니다
     check("3번이 1번 뒤(두 번째 토막)", by[3].get("start") is not None
-          and abs(float(by[3]["start"]) - b1[0]) <= 2.0,
+          and abs(float(by[3]["start"]) - b1[0]) <= 3.0,
           f"{by[3].get('start')} vs {b1[0]}")
     check("3번 끝이 두 번째 끝 멘트", by[3].get("end") is not None
           and abs(float(by[3]["end"]) - b3[1]) <= 2.0, f"{by[3].get('end')} vs {b3[1]}")

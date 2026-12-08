@@ -259,6 +259,17 @@ class LandscapePanel(tk.Frame):
             _floor = 34.0
         self.v["cand_floor"] = sv("cand_floor", f"{_floor:g}")
         self.v["범위지정"] = bv("범위지정", bool(st.get("범위지정", False)))
+        # v1.5.1 — 첫 구간 오프닝 규칙 (시보 → 시작 멘트). 설정.ini [가로영상] 값을 그대로
+        self.v["첫규칙"] = bv("첫규칙", lm._b(S.get("첫구간규칙"), True))
+        self.v["첫규칙최소사용"] = bv("첫규칙최소사용", lm._b(S.get("첫구간최소사용"), True))
+        self.v["첫규칙최소시각"] = sv("첫규칙최소시각",
+                                     str(S.get("첫구간최소시각") or "").strip() or "1:05")
+        self.v["첫규칙시보사용"] = bv("첫규칙시보사용", lm._b(S.get("첫구간시보사용"), True))
+        self.v["첫규칙시보"] = sv("첫규칙시보",
+                                  str(S.get("첫구간시보") or "").strip() or art.OPENING_CUE)
+        self.v["첫규칙멘트사용"] = bv("첫규칙멘트사용", lm._b(S.get("첫구간멘트사용"), True))
+        self.v["첫규칙멘트"] = sv("첫규칙멘트",
+                                  str(S.get("첫구간멘트") or "").strip() or art.OPENING_GREET)
         self._found_all = []
         self._words = None
         self._articles_used = []
@@ -573,6 +584,15 @@ class LandscapePanel(tk.Frame):
 
     # ---- 1) 원본 영상 — [📂 파일 선택] 이 맨 위에 또렷하게 (v1.4.1)
     def _build_video_card(self, host=None):
+        """원본 영상 카드 — 고른 파일 이름이 **한눈에 크게** 보이게 (v1.5.1)
+
+        예전에는 [📁 파일 선택] 옆 좁은 한 줄에 경로·길이·해상도를 다 넣어
+        `/Users/a2` 만 보이고 파일 이름과 해상도 끝(`1920x108`)이 잘렸습니다.
+          · 1행: [📁 파일 선택] … [✕]
+          · 2행: 🎬 파일 이름만 (굵게 · 전체 폭 · 길어도 줄바꿈)
+          · 3행: 길이 · 해상도
+          · 4행: 전체 경로(작게, 직접 고쳐 넣을 수도 있음 — 마우스를 올리면 전체 경로)
+        """
         v = self.v
         b = card(host if host is not None else self, "원본 영상", "16:9 그대로",
                  compact=self._compact)
@@ -584,17 +604,20 @@ class LandscapePanel(tk.Frame):
                    command=lambda: v["video"].set("")).pack(side="right", padx=(4, 0))
         self.b_pick = ttk.Button(f, text="📁 파일 선택", command=self.pick_video)
         self.b_pick.pack(side="left")
-        self.e_video = ttk.Entry(f, textvariable=v["video"], font=F_INPUT, width=6)
-        self.e_video.pack(side="left", fill="x", expand=True, padx=(6, 0))
-        self.l_dur = tk.Label((f if self._compact else b), text="", bg=CARD, fg=ACCENT,
-                              font=F_SMALL, anchor="w")
-        if self._compact:                 # 좁은 칸 — 파일 줄 오른쪽에 길이
-            self.l_dur.pack(side="left", padx=(5, 0))
-        else:
-            self.l_dur.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self.b_name = tk.Label(b, text="", bg=CARD, fg=TEXT,
+                               font=(FONT_NAME, 14, "bold"), anchor="w", justify="left")
+        self.b_name.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.l_dur = tk.Label(b, text="", bg=CARD, fg=ACCENT, font=F_SMALL,
+                              anchor="w", justify="left")
+        self.l_dur.grid(row=2, column=0, sticky="ew", pady=(1, 0))
+        self.e_video = ttk.Entry(b, textvariable=v["video"], font=F_SMALL)
+        self.e_video.grid(row=3, column=0, sticky="ew", pady=(3, 0))
+        v["video"].trace_add("write", lambda *_a: self._sync_video_name())
+        b.bind("<Configure>", lambda e: self._sync_name_wrap(e.width), add="+")
+        self._sync_video_name()
         # 유튜브 주소로 받아 바로 원본 영상으로
         uf = tk.Frame(b, bg=CARD)
-        uf.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        uf.grid(row=4, column=0, sticky="ew", pady=(4, 0))
         tk.Label(uf, text="유튜브", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
         self.b_ytdl = ttk.Button(uf, text="⬇️ 받기", command=self.download_youtube)
         self.b_ytdl.pack(side="right", padx=(6, 0))
@@ -603,12 +626,47 @@ class LandscapePanel(tk.Frame):
         self.dl_text = tk.StringVar(value="")
         self.l_dl = tk.Label(b, textvariable=self.dl_text, bg=CARD, fg=ACCENT, font=F_SMALL,
                              anchor="w")
-        self.l_dl.grid(row=3, column=0, sticky="ew")
+        self.l_dl.grid(row=5, column=0, sticky="ew")
         if self._compact:
             self.l_dl.grid_remove()          # 받는 중일 때만 한 줄 (세로 아낌)
             self.dl_text.trace_add("write", lambda *_a: self._sync_dl_label())
         if v["video"].get():
             self.show_duration()
+
+    def _sync_video_name(self):
+        """고른 파일 이름을 크게 — 이름이 길면 카드 폭에 맞춰 줄바꿈(잘리지 않음)"""
+        p = ""
+        try:
+            p = str(self.v["video"].get() or "").strip()
+        except Exception:
+            p = ""
+        name = Path(p).name if p else ""
+        if not name:
+            text = "📁 파일 선택을 누르면 여기에 파일 이름이 크게 보입니다"
+            fg = MUTED
+        else:
+            text = f"🎬 {name}"
+            fg = TEXT
+        try:
+            self.b_name.configure(text=text, fg=fg)
+        except Exception:
+            pass
+        try:
+            self._sync_name_wrap(self.b_name.master.winfo_width())
+        except Exception:
+            pass
+
+    def _sync_name_wrap(self, width=None):
+        """카드 폭이 바뀌면 파일 이름 줄바꿈 폭도 다시 (잘리지 않게 · 되부름 없이)"""
+        try:
+            w = int(width or 0)
+            if w <= 40:
+                return
+            wrap = max(200, w - 40)
+            if abs(int(float(self.b_name.cget("wraplength") or 0)) - wrap) > 6:
+                self.b_name.configure(wraplength=wrap)
+        except Exception:
+            pass
 
     def _sync_dl_label(self):
         """내려받기 안내 줄 — 글자가 있을 때만 보이게 (v1.4.5)"""
@@ -651,6 +709,7 @@ class LandscapePanel(tk.Frame):
                                  command=self.load_articles_bundle))
         tools.add(uw.BigCheck(tools, text="범위 지정 인식", variable=self.v["범위지정"],
                               bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
+        self._build_opening_rule(b)
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left").grid(row=3, column=0, sticky="ew", pady=(3, 0))
         self.l_art_note = tk.Label(b, textvariable=self.article_note, bg=CARD, fg=ACCENT,
@@ -669,6 +728,135 @@ class LandscapePanel(tk.Frame):
         self._hide_if_empty(self.l_found, self.found_text)
         self._build_cand_panel(b)
         self._update_add_button()
+
+    def _build_opening_rule(self, parent):
+        """[✓] 첫 구간 오프닝 규칙 — 조건 세 가지를 각각 켜고 끕니다 (v1.5.1)
+
+        방송 뉴스는 늘 같은 차례로 시작합니다.
+            ① 광고·예고 (앞 1분 남짓)  →  ② "현재시각을 알려드립니다" 시보
+            →  ③ "여러분 안녕하십니까" 앵커 인사  →  ④ 첫 기사
+        그래서 첫 구간의 시작을 정하는 조건을 셋으로 나눴습니다.
+            ① 최소 시작 시각 (기본 1:05) 이후부터 찾기 — 앞의 광고·예고를 건너뜀
+            ② 선행 문구 직후 — 기본 '현재시각을 알려드립니다' ('현재시간…' 도 같은 것으로)
+            ③ 시작 인사 지점 — 기본 '여러분 안녕하십니까'
+        켜 둔 조건을 **모두** 지켜 첫 구간을 자릅니다. 값은 설정.ini 에 저장됩니다.
+        """
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=7, column=0, sticky="ew", pady=(3, 0))
+        top = _flow(box, gap=6)
+        top.pack(fill="x")
+        top.add(uw.BigCheck(top, text="첫 구간 오프닝 규칙", variable=self.v["첫규칙"],
+                            bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
+        # ① 최소 시작 시각
+        r1 = _flow(box, gap=5)
+        r1.pack(fill="x", pady=(2, 0))
+        self.cb_open_min = uw.BigCheck(r1, text="최소", variable=self.v["첫규칙최소사용"],
+                                       bg=CARD, fg=TEXT, font=F_SMALL, pady=1)
+        r1.add(self.cb_open_min)
+        self.e_open_min = ttk.Entry(r1, textvariable=self.v["첫규칙최소시각"], width=6,
+                                    font=F_SMALL, justify="center")
+        r1.add(self.e_open_min)
+        self.l_open_min = tk.Label(r1, text="이후부터 찾기 (예: 1:05)", bg=CARD, fg=MUTED,
+                                   font=F_SMALL)
+        r1.add(self.l_open_min)
+        # ② 선행 문구
+        r2 = _flow(box, gap=5)
+        r2.pack(fill="x", pady=(1, 0))
+        self.cb_open_cue = uw.BigCheck(r2, text="선행 문구", variable=self.v["첫규칙시보사용"],
+                                       bg=CARD, fg=TEXT, font=F_SMALL, pady=1)
+        r2.add(self.cb_open_cue)
+        self.e_open_cue = ttk.Entry(r2, textvariable=self.v["첫규칙시보"], width=18,
+                                    font=F_SMALL)
+        r2.add(self.e_open_cue)
+        self.l_open_cue = tk.Label(r2, text="직후부터", bg=CARD, fg=MUTED, font=F_SMALL)
+        r2.add(self.l_open_cue)
+        # ③ 시작 인사
+        r3 = _flow(box, gap=5)
+        r3.pack(fill="x", pady=(1, 0))
+        self.cb_open_greet = uw.BigCheck(r3, text="시작 인사", variable=self.v["첫규칙멘트사용"],
+                                         bg=CARD, fg=TEXT, font=F_SMALL, pady=1)
+        r3.add(self.cb_open_greet)
+        self.e_open_greet = ttk.Entry(r3, textvariable=self.v["첫규칙멘트"], width=18,
+                                      font=F_SMALL)
+        r3.add(self.e_open_greet)
+        self.l_open_greet = tk.Label(r3, text="지점", bg=CARD, fg=MUTED, font=F_SMALL)
+        r3.add(self.l_open_greet)
+        self.l_open_hint = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                                    justify="left")
+        self.l_open_hint.pack(fill="x", pady=(2, 0))
+        try:
+            uw.bind_wrap(self.l_open_hint, margin=40, lo=200)
+        except Exception:
+            pass
+        for key in ("첫규칙", "첫규칙최소사용", "첫규칙시보사용", "첫규칙멘트사용"):
+            self.v[key].trace_add("write", lambda *_a: self._sync_opening_rule())
+        self._sync_opening_rule()
+
+    def _sync_opening_rule(self):
+        """켜고 끈 상태를 화면에 반영 — 꺼진 조건의 칸은 흐리게(고칠 수 없게)"""
+        def on(key):
+            try:
+                return bool(self.v[key].get())
+            except Exception:
+                return False
+        master = on("첫규칙")
+        use_min, use_cue, use_greet = on("첫규칙최소사용"), on("첫규칙시보사용"), on("첫규칙멘트사용")
+        try:
+            for widget, active in ((self.e_open_min, master and use_min),
+                                   (self.e_open_cue, master and use_cue),
+                                   (self.e_open_greet, master and use_greet)):
+                widget.configure(state=("normal" if active else "disabled"))
+            for widget, active in ((self.l_open_min, master and use_min),
+                                   (self.l_open_cue, master and use_cue),
+                                   (self.l_open_greet, master and use_greet)):
+                widget.configure(fg=(MUTED if active else "#a8b2bf"))
+            for widget, active in ((self.cb_open_min, master and use_min),
+                                   (self.cb_open_cue, master and use_cue),
+                                   (self.cb_open_greet, master and use_greet)):
+                try:
+                    widget.configure(fg=(TEXT if active else "#a8b2bf"))
+                except Exception:
+                    pass
+            if not master:
+                self.l_open_hint.configure(
+                    text="꺼 두면 첫 구간도 기사 문장이 맞은 자리에서 자릅니다.")
+            elif not (use_min or use_cue or use_greet):
+                self.l_open_hint.configure(
+                    text="조건을 하나도 안 켰습니다 — 켠 조건이 없으면 첫 구간을 그대로 둡니다.")
+            else:
+                picks = []
+                if use_min:
+                    picks.append(f"{self.v['첫규칙최소시각'].get() or '1:05'} 이후")
+                if use_cue:
+                    picks.append(f"'{self.v['첫규칙시보'].get() or art.OPENING_CUE}' 직후")
+                if use_greet:
+                    picks.append(f"'{self.v['첫규칙멘트'].get() or art.OPENING_GREET}'")
+                self.l_open_hint.configure(
+                    text="첫 구간을 " + " → ".join(picks) + " 에서 자릅니다 "
+                         "(‘현재시간…’처럼 조금 다르게 읽어도 같은 문구로 봅니다).")
+        except Exception:
+            pass
+
+    def opening_rule(self):
+        """화면의 오프닝 규칙 → 조건 세 가지 (켜기·문구·시각)"""
+        def txt(key, default):
+            try:
+                return str(self.v[key].get() or "").strip() or default
+            except Exception:
+                return default
+
+        def on(key, default=True):
+            try:
+                return bool(self.v[key].get())
+            except Exception:
+                return default
+        return {"켜기": on("첫규칙", True),
+                "최소사용": on("첫규칙최소사용", True),
+                "최소시각": txt("첫규칙최소시각", "1:05"),
+                "시보사용": on("첫규칙시보사용", True),
+                "시보": txt("첫규칙시보", art.OPENING_CUE),
+                "멘트사용": on("첫규칙멘트사용", True),
+                "멘트": txt("첫규칙멘트", art.OPENING_GREET)}
 
     def _hide_if_empty(self, label, var):
         """안내 줄 — 글자가 있을 때만 자리를 차지 (v1.4.5, 세로 아낌)"""
@@ -2719,6 +2907,15 @@ class LandscapePanel(tk.Frame):
             "NLE내보내기": bool(getattr(self, "v_nle", None) and self.v_nle.get()),
         })
         S.update(segs)
+        # v1.5.1 — 첫 구간 오프닝 규칙도 설정.ini 에 남깁니다
+        rule = self.opening_rule()
+        S["첫구간규칙"] = bool(rule["켜기"])
+        S["첫구간최소사용"] = bool(rule["최소사용"])
+        S["첫구간최소시각"] = rule["최소시각"]
+        S["첫구간시보사용"] = bool(rule["시보사용"])
+        S["첫구간시보"] = rule["시보"]
+        S["첫구간멘트사용"] = bool(rule["멘트사용"])
+        S["첫구간멘트"] = rule["멘트"]
         # v1.4.0 — 쇼츠 탭의 [편집] 옵션(무음 컷·음량·출력 검증)을 함께 넘깁니다
         try:
             main = self.app.settings() if hasattr(self.app, "settings") else {}
@@ -2999,6 +3196,23 @@ class LandscapePanel(tk.Frame):
                          + (" — 실패한 구간의 파일은 완성 폴더에 그대로 있습니다" if bad_n else ""))
 
 
+# v1.5.1 — 썸네일 기본 글꼴: 눈에 띄는 배달의민족 주아체(없으면 검은고딕·도현 같은 굵은 글꼴)
+FONT_PREFER = ("주아", "BMJUA", "JUA", "검은고딕", "BlackHanSans", "도현", "DoHyeon",
+               "배민", "베이글", "프리텐다드", "SUIT", "나눔고딕")
+
+
+def default_thumb_font(fonts):
+    """{이름: 경로} → 기본으로 고를 글꼴 이름 (v1.5.1)"""
+    fonts = fonts or {}
+    if not fonts:
+        return ""
+    for want in FONT_PREFER:
+        for name, path in fonts.items():
+            if want.lower() in str(name).lower() or want.lower() in str(path).lower():
+                return name
+    return next(iter(fonts))
+
+
 class ThumbnailPanel(tk.Frame):
     """썸네일 제작 탭 — 장면 고르기 · 템플릿 17종 · 글자 · 모델 · 저장"""
 
@@ -3014,6 +3228,8 @@ class ThumbnailPanel(tk.Frame):
             "frame": tk.StringVar(value=st.get("frame", "")),
             "template": tk.StringVar(value=st.get("template", tm.DEFAULT_TEMPLATE)),
             "title": tk.StringVar(value=st.get("title", "제목을 적어 주세요")),
+            # v1.5.1 — 제목 1줄·2줄을 따로 적습니다 (늘 두 줄로 들어가는데 나누는 칸이 없어 밀리던 문제)
+            "title1": tk.StringVar(value=""), "title2": tk.StringVar(value=""),
             "subtitle": tk.StringVar(value=st.get("subtitle", "")),
             "badge": tk.StringVar(value=st.get("badge", "속보")),
             "accent": tk.StringVar(value=st.get("accent", "FF2B2B")),
@@ -3045,7 +3261,16 @@ class ThumbnailPanel(tk.Frame):
         self._tpl_imgs = {}
         fonts = getattr(app, "fonts", {}) or {}
         if not self.v["fontkey"].get() and fonts:
-            self.v["fontkey"].set(next(iter(fonts)))
+            # v1.5.1 — 기본 글꼴은 눈에 띄는 **배달의민족 주아체**(없으면 첫 글꼴)
+            self.v["fontkey"].set(default_thumb_font(fonts))
+        if not (st.get("title1") or st.get("title2")):
+            _old_title = str(st.get("title") or "").strip()
+            if _old_title and _old_title != "제목을 적어 주세요":
+                _parts = tm.split_title_lines(_old_title, 2)
+                self.v["title1"].set(_parts[0] if _parts else "")
+                self.v["title2"].set(_parts[1] if len(_parts) > 1 else "")
+            else:
+                self.v["title1"].set(_old_title or "제목을 적어 주세요")
         self._custom_items = []
         self._render_busy = False
         self._build()
@@ -3092,18 +3317,28 @@ class ThumbnailPanel(tk.Frame):
         self._fill_templates()
         self.tpl_holder.bind("<Configure>", lambda _e: self._grid_cells(), add="+")
 
-        b = card(self, "글자·색", "제목은 두 줄까지 자동으로 맞춤")
-        label(b, 0, "제목")
-        ttk.Entry(b, textvariable=v["title"], font=F_INPUT).grid(row=0, column=1, columnspan=2,
-                                                                  sticky="ew", pady=4)
-        label(b, 1, "부제")
-        ttk.Entry(b, textvariable=v["subtitle"], font=F_INPUT).grid(row=1, column=1, columnspan=2,
+        b = card(self, "글자·색", "제목은 1줄·2줄을 따로 — 두 줄이 함께 크기에 맞춰집니다")
+        # v1.5.1 — 제목 1줄·2줄 **분리 입력칸** (늘 두 줄인데 나누는 칸이 없어 옆으로 밀리던 문제)
+        label(b, 0, "제목 1줄")
+        self.e_title1 = ttk.Entry(b, textvariable=v["title1"], font=F_INPUT)
+        self.e_title1.grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
+        label(b, 1, "제목 2줄")
+        self.e_title2 = ttk.Entry(b, textvariable=v["title2"], font=F_INPUT)
+        self.e_title2.grid(row=1, column=1, columnspan=2, sticky="ew", pady=4)
+        self.l_title_fit = tk.Label(b, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                                    justify="left")
+        self.l_title_fit.grid(row=2, column=0, columnspan=3, sticky="ew")
+        for _var in (v["title1"], v["title2"]):
+            _var.trace_add("write", lambda *_a: self._sync_title_fit())
+        self._sync_title_fit()
+        label(b, 3, "부제")
+        ttk.Entry(b, textvariable=v["subtitle"], font=F_INPUT).grid(row=3, column=1, columnspan=2,
                                                                      sticky="ew", pady=4)
-        label(b, 2, "배지")
-        ttk.Entry(b, textvariable=v["badge"], font=F_INPUT).grid(row=2, column=1, columnspan=2,
+        label(b, 4, "배지")
+        ttk.Entry(b, textvariable=v["badge"], font=F_INPUT).grid(row=4, column=1, columnspan=2,
                                                                   sticky="ew", pady=4)
         row = tk.Frame(b, bg=CARD)
-        row.grid(row=3, column=0, columnspan=3, sticky="ew", pady=4)
+        row.grid(row=5, column=0, columnspan=3, sticky="ew", pady=4)
         tk.Label(row, text="강조색", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
         ttk.Button(row, text="색 고르기", command=lambda: ask_color(self, v["accent"], "강조색")).pack(
             side="left", padx=(8, 4))
@@ -3118,10 +3353,10 @@ class ThumbnailPanel(tk.Frame):
                                     state="readonly", font=F_BODY)
         self.cb_font.pack(side="left", padx=(6, 0))
         if keys and not v["fontkey"].get():
-            v["fontkey"].set(keys[0])
+            v["fontkey"].set(default_thumb_font(fonts))       # v1.5.1 — 기본 배달의민족 주아체
 
         row = tk.Frame(b, bg=CARD)
-        row.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(8, 3))
+        row.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 3))
         tk.Label(row, text="제목 크기", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
         ttk.Spinbox(row, from_=60, to=160, increment=5, width=5, textvariable=v["tsize"],
                     font=F_INPUT).pack(side="left", padx=(6, 1))
@@ -3147,11 +3382,11 @@ class ThumbnailPanel(tk.Frame):
             v[key].trace_add("write", lambda *_a, sw=sw, key=key: self._swatch2(sw, v[key].get()))
             self._swatch2(sw, v[key].get())
 
-        color_row(5, "tcol1", "1줄 글자")
-        color_row(6, "tcol2", "2줄 글자")
-        color_row(7, "ocol", "외곽선")
-        hint(b, 8, "색을 비우면 템플릿 기본 색을 씁니다(1줄·2줄 색은 모든 템플릿에 적용). "
-                   "[뉴스 2줄 민트형]은 흰색+민트, [핫이슈 PIP형]은 흰색+노랑이 기본입니다.")
+        color_row(7, "tcol1", "1줄 글자")
+        color_row(8, "tcol2", "2줄 글자")
+        color_row(9, "ocol", "외곽선")
+        hint(b, 10, "색을 비우면 템플릿 기본 색을 씁니다(1줄·2줄 색은 모든 템플릿에 적용). "
+                    "[뉴스 2줄 민트형]은 흰색+민트, [핫이슈 PIP형]은 흰색+노랑이 기본입니다.")
 
         b = card(self, "로고 2개", "위치 6가지 + 가로·세로 미세 이동(px) — 가로 영상과 같은 방식")
         for i in (1, 2):
@@ -3628,6 +3863,40 @@ class ThumbnailPanel(tk.Frame):
         fonts = getattr(self.app, "fonts", {}) or {}
         return fonts.get(self.v["fontkey"].get()) or next(iter(fonts.values()), None)
 
+    # ---- v1.5.1 제목 1줄·2줄 ----
+    def title_lines(self):
+        """화면에 적은 제목 두 줄 → ['1줄', '2줄'] (빈 줄은 뺍니다)"""
+        out = []
+        for key in ("title1", "title2"):
+            try:
+                t = str(self.v[key].get() or "").strip()
+            except Exception:
+                t = ""
+            if t:
+                out.append(t)
+        return out
+
+    def title_text(self):
+        """제목 두 줄 → 한 글자 (유튜브 제목·기록·저장에 씀)"""
+        return " ".join(self.title_lines())
+
+    def _sync_title_fit(self):
+        """두 줄 길이 안내 — 둘째 줄이 없으면 한 줄로, 길면 두 줄이 함께 작아진다고 알려 줍니다"""
+        try:
+            l1, l2 = self.v["title1"].get().strip(), self.v["title2"].get().strip()
+        except Exception:
+            return
+        if not l2:
+            msg = "1줄만 씁니다 (2줄을 적으면 두 줄로 들어갑니다)"
+        elif max(len(l1), len(l2)) > 18:
+            msg = "두 줄이 길어 글자가 조금 작아집니다 — 줄마다 18자 안쪽이 가장 잘 보입니다"
+        else:
+            msg = "두 줄 그대로 들어갑니다"
+        try:
+            self.l_title_fit.configure(text=f"1줄 {len(l1)}자 · 2줄 {len(l2)}자 — {msg}")
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ 모델
     def refresh_model(self):
         key = tm.read_model_config()
@@ -3672,7 +3941,8 @@ class ThumbnailPanel(tk.Frame):
                 self._cut_src = str(img)
                 if cut is None:
                     self.app.log("  ※ 누끼(rembg)가 없어 사진을 그대로 씁니다 — [모델 선택·설치]에서 받을 수 있습니다.")
-        return tm.render(self.v["template"].get(), img, title=self.v["title"].get(),
+        return tm.render(self.v["template"].get(), img, title=self.title_text(),
+                         title_lines=self.title_lines(),
                          subtitle=self.v["subtitle"].get(), badge=self.v["badge"].get(),
                          accent=self.v["accent"].get(), font_path=self.font_path(),
                          cutout=cut, out=out,
@@ -3690,7 +3960,8 @@ class ThumbnailPanel(tk.Frame):
         img = self.current_image()
         return {"template": self.v["template"].get(), "image": str(img) if img else "",
                 "cutout": bool(self.v["cutout"].get()),
-                "title": self.v["title"].get(), "subtitle": self.v["subtitle"].get(),
+                "title": self.title_text(), "title_lines": self.title_lines(),
+                "subtitle": self.v["subtitle"].get(),
                 "badge": self.v["badge"].get(), "accent": self.v["accent"].get(),
                 "font": self.font_path(),
                 "tcol1": self.v["tcol1"].get().strip(), "tcol2": self.v["tcol2"].get().strip(),
@@ -3705,7 +3976,8 @@ class ThumbnailPanel(tk.Frame):
         cut = tm.cutout_subject(img) if (snap.get("cutout") and img) else None
         w = str(snap.get("owidth") or "").strip()
         return tm.render(snap.get("template") or tm.DEFAULT_TEMPLATE, img,
-                         title=snap.get("title") or "", subtitle=snap.get("subtitle") or "",
+                         title=snap.get("title") or "", title_lines=snap.get("title_lines"),
+                         subtitle=snap.get("subtitle") or "",
                          badge=snap.get("badge") or "", accent=snap.get("accent") or "FF2B2B",
                          font_path=snap.get("font"), cutout=cut, out=out,
                          title_color=snap.get("tcol1") or "", title_color2=snap.get("tcol2") or "",

@@ -67,6 +67,11 @@ DEFAULT = {
     "2단계인식": "자동", "2단계빠른모델": "base", "2단계여유초": 45.0,
     "검토일치하한": 60.0, "검토최소길이": 5.0, "검토최대길이": 600.0,
     "검토낮아도올리기": False, "후보일치하한": 34.0,
+    # v1.5.1 — 첫 구간 오프닝 규칙 (조건 세 가지를 각각 켜고 끔)
+    "첫구간규칙": True,
+    "첫구간최소사용": True, "첫구간최소시각": "1:05",
+    "첫구간시보사용": True, "첫구간시보": "",
+    "첫구간멘트사용": True, "첫구간멘트": "",
 }
 
 SECTION = "가로영상"
@@ -158,6 +163,14 @@ def load_land_settings(path=None, base=None):
     S["검토최대길이"] = max(30.0, min(3600.0, S["검토최대길이"] or 600.0))
     S["후보일치하한"] = max(15.0, min(85.0, S["후보일치하한"] or 34.0))
     S["검토낮아도올리기"] = _b(S.get("검토낮아도올리기"), DEFAULT["검토낮아도올리기"])
+    # v1.5.1 — 첫 구간 오프닝 규칙 (값이 없으면 켜짐 · 문구는 기본값)
+    S["첫구간규칙"] = _b(S.get("첫구간규칙"), DEFAULT["첫구간규칙"])
+    S["첫구간최소사용"] = _b(S.get("첫구간최소사용"), DEFAULT["첫구간최소사용"])
+    S["첫구간시보사용"] = _b(S.get("첫구간시보사용"), DEFAULT["첫구간시보사용"])
+    S["첫구간멘트사용"] = _b(S.get("첫구간멘트사용"), DEFAULT["첫구간멘트사용"])
+    S["첫구간최소시각"] = str(S.get("첫구간최소시각") or "").strip() or DEFAULT["첫구간최소시각"]
+    S["첫구간시보"] = str(S.get("첫구간시보") or "").strip()
+    S["첫구간멘트"] = str(S.get("첫구간멘트") or "").strip()
     # 구간 1~8 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
     for i in range(1, MAX_SEGMENTS + 1):
         S[f"구간{i}사용"] = _b(S.get(f"구간{i}사용"), DEFAULT[f"구간{i}사용"])
@@ -824,8 +837,17 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                 f["스냅"] = int(f.get("스냅", 0)) + moved
         found = tidy_found(found, total=total)
     times["경계 맞춤"] = time.time() - t0
-    # 4) 신뢰도 판정 — 자동 업로드를 해도 되는 구간인지 (v1.5.0)
+    # 3b) 첫 구간 오프닝 규칙 (v1.5.1) — '현재시간을 알려드립니다' 다음 '여러분 안녕하십니까'
     cfg = analysis_config(S)
+    if cfg["첫구간규칙"]:
+        found, op = art.apply_opening_rule(
+            found, words, cue=cfg["첫구간시보"], greet=cfg["첫구간멘트"],
+            use_cue=cfg["첫구간시보사용"], use_greet=cfg["첫구간멘트사용"],
+            min_start=cfg["첫구간최소시각"], use_min=cfg["첫구간최소사용"],
+            hit_ratio=cfg["판정하한"], min_len=cfg["최소길이"], max_len=cfg["최대길이"])
+        if progress:
+            progress(opening_report_line(op))
+    # 4) 신뢰도 판정 — 자동 업로드를 해도 되는 구간인지 (v1.5.0)
     found, reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
                                      max_len=cfg["최대길이"], video=video)
     if progress:
@@ -874,6 +896,12 @@ def rematch(articles, words, S, hit_ratio=None, total=None, fps=30.0):
     cfg = analysis_config(S)
     rating = cfg["판정하한"] if hit_ratio is None else float(hit_ratio)
     found = match_articles(rows, words, total=total, fps=fps, hit_ratio=rating)
+    if cfg["첫구간규칙"]:                     # v1.5.1 — 다시 판정해도 첫 구간 규칙은 그대로
+        found, _op = art.apply_opening_rule(
+            found, words, cue=cfg["첫구간시보"], greet=cfg["첫구간멘트"],
+            use_cue=cfg["첫구간시보사용"], use_greet=cfg["첫구간멘트사용"],
+            min_start=cfg["첫구간최소시각"], use_min=cfg["첫구간최소사용"],
+            hit_ratio=cfg["판정하한"], min_len=cfg["최소길이"], max_len=cfg["최대길이"])
     found, _reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
                                       max_len=cfg["최대길이"])
     return found
@@ -971,6 +999,27 @@ def engine_detail(engine):
     return f"{who} · {model}" if model else who
 
 
+def opening_report_line(op):
+    """오프닝 규칙 결과 한 줄 — 진행 기록·화면에 그대로 씁니다 (v1.5.1)"""
+    op = op or {}
+    cond = ", ".join(op.get("규칙") or [])
+    if op.get("적용"):
+        msg = (f"  · 첫 구간 오프닝 규칙[{cond}] — {op.get('어디') or '시보 다음'} "
+               f"{fmt_clock(op.get('start') or 0)} 부터 자릅니다")
+        if op.get("이전시작") is not None:
+            try:
+                diff = float(op["이전시작"]) - float(op.get("start") or 0.0)
+            except (TypeError, ValueError):
+                diff = 0.0
+            if abs(diff) >= 0.3:
+                msg += f" (원래 {fmt_clock(op['이전시작'])} → {abs(diff):.1f}초 {'늦게 잡던 것을 앞으로' if diff > 0 else '앞당겨'})"
+        return msg
+    if op.get("찾음"):
+        return f"  · 첫 구간 오프닝 규칙[{cond}] — {op.get('이유') or '그대로 두었습니다'}"
+    return (f"  · 첫 구간 오프닝 규칙 건너뜀[{cond}] — "
+            f"{op.get('이유') or '조건 문구를 찾지 못했습니다'}")
+
+
 def found_report_lines(found, source="기사"):
     """구간별 결과를 한 줄씩 — 어디서 찾았고, 못 찾았으면 왜·가장 비슷한 곳 (v1.4.7)"""
     out = []
@@ -985,6 +1034,11 @@ def found_report_lines(found, source="기사"):
                          f" → 끝 '{f.get('끝문구') or ''}'")
             out.append(f"구간 {no}: {source} {no} → {fmt_clock(f['start'])} ~ {fmt_clock(f['end'])}"
                        f" (일치 {float(f.get('score') or 0):.2f}{extra})")
+            if f.get("첫구간규칙"):          # v1.5.1 — 첫 구간을 어디서 잡았는지
+                back = f.get("규칙전시작")
+                tail = (f" (원래 {fmt_clock(back)})" if back is not None else "")
+                out.append(f"    · 오프닝 규칙: {f['첫구간규칙']} → "
+                           f"{fmt_clock(f['start'])} 부터{tail}")
             alts = [c for c in (f.get("후보") or [])
                     if abs(float(c.get("start", 0)) - float(f["start"])) > 3.0][:2]
             if alts:
@@ -1116,6 +1170,7 @@ def analysis_config(S=None):
                 '낮아도올리기': False, '판정하한': 0.34}
     """
     S = S or {}
+    import article_segments as _art        # 부를 때만 (순환 불러오기 방지)
 
     def num(key, default, lo, hi):
         try:
@@ -1142,7 +1197,15 @@ def analysis_config(S=None):
             "최소길이": num("검토최소길이", 5.0, 1.0, 120.0),
             "최대길이": num("검토최대길이", 600.0, 30.0, 3600.0),
             "낮아도올리기": bool(S.get("검토낮아도올리기")),
-            "판정하한": num("후보일치하한", 34.0, 15.0, 85.0) / 100.0}
+            "판정하한": num("후보일치하한", 34.0, 15.0, 85.0) / 100.0,
+            # v1.5.1 — 첫 구간 오프닝 규칙 (조건 세 가지: 최소 시각 · 선행 문구 · 시작 인사)
+            "첫구간규칙": _b(S.get("첫구간규칙"), True),
+            "첫구간최소사용": _b(S.get("첫구간최소사용"), True),
+            "첫구간최소시각": _art.parse_clock(S.get("첫구간최소시각"), _art.OPENING_MIN),
+            "첫구간시보사용": _b(S.get("첫구간시보사용"), True),
+            "첫구간시보": str(S.get("첫구간시보") or "").strip() or _art.OPENING_CUE,
+            "첫구간멘트사용": _b(S.get("첫구간멘트사용"), True),
+            "첫구간멘트": str(S.get("첫구간멘트") or "").strip() or _art.OPENING_GREET}
 
 
 def two_stage_plan(S=None, engine=None):
