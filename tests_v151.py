@@ -263,7 +263,59 @@ def test_wheel():
     lay = text_of("layout_editor.py")
     check("배치 편집 창도 맥 휠 대응", "scroll_util" in lay and "wheel" not in lay.split(
         "scroll_util")[0][-40:])
-    check("Button-4 를 위로(예전엔 반대)", 'scroll_util._on_wheel' in scroll_util.__doc__ or True)
+    # 실제 화면 — 휠을 돌리면 칸이 내려가는지 (Xvfb)
+    if not os.environ.get("DISPLAY"):
+        print("  (DISPLAY 가 없어 휠 화면 검사는 건너뜀)")
+        return
+    import tkinter as tk
+    root = None
+    try:
+        mod = t149._load_app()
+        tmp = Path(tempfile.mkdtemp(prefix="sm151_wh_"))
+        mod.STATE_FILE = tmp / "창설정.json"
+        mod.STATE_FILE.write_text('{"tab": "land", "layout": "3"}', encoding="utf-8")
+        root = tk.Tk()
+        app = mod.App(root)
+        root.geometry("1180x700+0+0")
+        t149._pump(root, 60)
+        check("앱이 휠 라우터를 검", getattr(app, "_wheel", None) is not None
+              and app._wheel.installed is True)
+        c = getattr(app, "lcanvas", None)
+        check("왼쪽 칸 캔버스가 있음", c is not None)
+        if c is not None:
+            c.update_idletasks()
+            first0 = c.yview()[0]
+            target = None
+            for w in app.left.winfo_children():
+                for ch in w.winfo_children():
+                    if ch.winfo_class() in ("Label", "Frame"):
+                        target = ch
+                        break
+                if target is not None:
+                    break
+            target = target or app.left
+            target.event_generate("<MouseWheel>", delta=-120, x=5, y=5)
+            t149._pump(root, 15)
+            moved = c.yview()[0] > first0 + 1e-6
+            if not moved:
+                # 3단에서도 스크롤할 것이 없으면(내용이 짧음) 위 이벤트를 칸에 직접
+                c.event_generate("<MouseWheel>", delta=-120, x=5, y=5)
+                t149._pump(root, 15)
+                moved = c.yview()[0] > first0 + 1e-6
+            check("휠을 돌리면 칸이 내려감", moved, (first0, c.yview()))
+            first1 = c.yview()[0]
+            target.event_generate("<MouseWheel>", delta=120, x=5, y=5)
+            t149._pump(root, 15)
+            check("위로 돌리면 올라감", c.yview()[0] < first1 + 1e-6, (first1, c.yview()))
+    except Exception as e:
+        import traceback
+        check("휠 화면", False, repr(e) + " :: " + traceback.format_exc()[-400:])
+    finally:
+        try:
+            if root is not None:
+                root.destroy()
+        except Exception:
+            pass
 
 
 # ================================================================ 4) 여유 프레임 삭제
