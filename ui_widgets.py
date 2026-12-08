@@ -780,28 +780,77 @@ class FlowRow(tk.Frame):
         self.after_idle(self.reflow)
         return widget
 
+    def remove(self, widget):
+        """넣었던 위젯 하나를 뺍니다 — 자리는 다시 잡습니다 (v1.5.2)"""
+        try:
+            if widget in self._items:
+                self._items.remove(widget)
+            self._breaks.discard(id(widget))
+            widget.place_forget()
+        except Exception:
+            pass
+        self.reflow()
+
+    def clear(self):
+        """넣었던 위젯을 모두 뺍니다 (위젯은 지우지 않음) — v1.5.2"""
+        for w in list(getattr(self, "_items", [])):
+            try:
+                w.place_forget()
+            except Exception:
+                pass
+        self._items = []
+        self._breaks = set()
+        self.reflow()
+
     def _on_configure(self, _e):
         self.reflow()
 
     def rows(self, width: int = None):
-        """폭에 맞춰 나눈 줄 목록 (검사에서도 씁니다)"""
+        """폭에 맞춰 나눈 줄 목록 (검사에서도 씁니다)
+
+        v1.5.2 — 마지막 줄에 위젯 하나만 덜렁 남으면(고아) 앞 줄에서 하나를 내려
+        줄을 고르게 나눕니다. 넓이가 넘치지 않을 때만 옵니다.
+        """
         w = int(width if width is not None else self.winfo_width())
-        rows, cur, curw = [], [], 0
+        pairs = []
         for it in self._items:
             try:
                 iw = max(1, int(it.winfo_reqwidth()))
             except Exception:
                 iw = 1
+            pairs.append((it, iw, id(it) in self._breaks))
+        rows, cur, curw = [], [], 0
+        for it, iw, brk in pairs:
             sep = self._gap if cur else 0
-            if cur and (id(it) in self._breaks or (w > 1 and curw + sep + iw > w)):
+            if cur and (brk or (w > 1 and curw + sep + iw > w)):
                 rows.append(cur)
-                cur, curw = [it], iw
+                cur, curw = [(it, iw)], iw
             else:
-                cur.append(it)
+                cur.append((it, iw))
                 curw += sep + iw
         if cur:
             rows.append(cur)
-        return rows
+        # 고아 줄 정리 — [여러 개] + [하나] → [여러 개-1] + [둘]
+        def _sig(row):
+            return sum(1 for _w, iw in row if iw >= 24)
+
+        if len(rows) >= 2 and w > 1:
+            widths = [sum(iw for _w, iw in r) + self._gap * (len(r) - 1) for r in rows]
+            i = len(rows) - 1
+            guard = 0
+            while i >= 1 and guard < 20:
+                guard += 1
+                if _sig(rows[i]) < 2 and _sig(rows[i - 1]) >= 3:
+                    it, iw = rows[i - 1][-1]
+                    new_w = widths[i] + self._gap + iw
+                    if new_w <= w:
+                        rows[i - 1].pop()
+                        widths[i - 1] -= (iw + self._gap)
+                        rows[i].insert(0, (it, iw))
+                        widths[i] = new_w
+                        continue
+                i -= 1
+        return [[it for it, _iw in r] for r in rows]
 
     def reflow(self):
         try:

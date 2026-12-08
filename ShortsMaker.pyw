@@ -2782,9 +2782,10 @@ class App:
             on = False
         try:
             b.configure(text=("📺 유튜브 자동발행: ON" if on else "📺 유튜브 자동발행: OFF"),
-                        bg=("#0b7a3b" if on else "#7d8794"), fg="#ffffff",
-                        activebackground=("#096a33" if on else "#6d7683"),
-                        activeforeground="#ffffff")
+                        bg=("#15803D" if on else "#E2E8F0"),
+                        fg=("#FFFFFF" if on else "#0F172A"),
+                        activebackground=("#0f6a30" if on else "#cfd6e0"),
+                        activeforeground=("#FFFFFF" if on else "#0F172A"))
         except Exception:
             pass
 
@@ -3107,10 +3108,10 @@ class App:
                               tk_module=tk)
 
     def _build_shorts_nav(self, parent):
-        """쇼츠 미리보기 아래 — 3열로 반듯한 시간 탐색 (v1.4.2)
+        """쇼츠 미리보기 아래 — 4열로 반듯한 시간 탐색 (v1.5.2)
 
-        1줄  ◀ -10초   ◀ -1초   +1초 ▶
-        2줄  +10초 ▶   지금 미리보기   크게 보기
+        1줄  ◀ -10초   ◀ -1초   +1초 ▶   +10초 ▶  ← 네 개는 꼭 한 줄
+        2줄  지금 미리보기(두 칸)   크게 보기(두 칸)
         """
         nav = tk.Frame(parent, bg=NAV_BG)
         nav.pack(fill="x", padx=10, pady=(6, 4))
@@ -3123,18 +3124,22 @@ class App:
                  font=(FONT_NAME, 15, "bold")).pack(side="left", padx=(6, 10))
         grid = tk.Frame(nav, bg=NAV_BG)
         grid.pack(fill="x", padx=8, pady=(0, 8))
-        for c in range(3):
+        for c in range(4):
             grid.grid_columnconfigure(c, weight=1, uniform="pvbtn")
         rows = [[("◀  -10초", lambda: self._shorts_nudge(-10.0), False),
                  ("◀  -1초", lambda: self._shorts_nudge(-1.0), False),
-                 ("+1초  ▶", lambda: self._shorts_nudge(1.0), False)],
-                [("+10초  ▶", lambda: self._shorts_nudge(10.0), False),
-                 ("지금 미리보기", lambda: self.schedule_preview(force=True), True),
+                 ("+1초  ▶", lambda: self._shorts_nudge(1.0), False),
+                 ("+10초  ▶", lambda: self._shorts_nudge(10.0), False)],
+                [("지금 미리보기", lambda: self.schedule_preview(force=True), True),
                  ("크게 보기", lambda: self.preview_big(), False)]]
+        self._shorts_nav_btns = []
         for r, items in enumerate(rows):
+            span = 2 if r == 1 else 1        # 둘째 줄은 두 칸씩 넓게
             for c, (text, cmd, accent) in enumerate(items):
                 btn = self._nav_button(grid, text, cmd, accent=accent)
-                btn.grid(row=r, column=c, sticky="nsew", padx=2, pady=2)
+                btn.grid(row=r, column=(c * span if r == 1 else c), columnspan=span,
+                         sticky="nsew", padx=2, pady=2)
+                self._shorts_nav_btns.append(btn)
 
     def _shorts_nudge(self, delta):
         """쇼츠 미리보기 시각 ± — 그 시각 화면을 다시 그립니다"""
@@ -3715,29 +3720,44 @@ class App:
         self.logbox.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         return outer
 
+    def _go_button(self, parent, text, command):
+        """[제작 시작] 같은 큰 강조 단추 — 맥에서는 색이 그대로 보이게 (v1.5.2)
+
+        맥(Aqua Tk)은 ttk 스타일의 배경색을 무시해 흰 바탕에 흰 글씨가 되곤 합니다.
+        그래서 맥에서는 Label 로 그리는 FlatButton 을 씁니다(색·글씨 그대로).
+        """
+        try:
+            mac = (sys.platform == "darwin")
+        except Exception:
+            mac = False
+        if mac:
+            return uw.FlatButton(parent, text=text, command=command, bg=GO, fg="#ffffff",
+                                 activebackground=GO_HOVER, activeforeground="#ffffff",
+                                 font=F_GO, padx=28, pady=13)
+        return ttk.Button(parent, text=text, style="Go.TButton", command=command)
+
     def _bottombar(self):
         host = self._view_host if self._view_host is not None else self.root
         bar = tk.Frame(host, bg=BG)
         bar.pack(fill="x", side="bottom", padx=10, pady=(0, 10))
         self.bottombar = bar
         if self.mode == "land":
-            self.b_go = ttk.Button(bar, text="▶  16:9 제작 시작", style="Go.TButton",
-                                   command=self._start_land)
+            self.b_go = self._go_button(bar, "▶  16:9 제작 시작", self._start_land)
         elif self.mode == "thumb":
-            self.b_go = ttk.Button(bar, text="💾  썸네일 저장", style="Go.TButton",
-                                   command=self._save_thumb)
+            self.b_go = self._go_button(bar, "💾  썸네일 저장", self._save_thumb)
         elif self.mode == "yt":
-            self.b_go = ttk.Button(bar, text="📺  유튜브 연결", style="Go.TButton",
-                                   command=self.youtube_connect)
+            self.b_go = self._go_button(bar, "📺  유튜브 연결", self.youtube_connect)
         else:
-            self.b_go = ttk.Button(bar, text="▶  제작 시작", style="Go.TButton", command=self.start)
+            self.b_go = self._go_button(bar, "▶  제작 시작", self.start)
         self.b_go.pack(side="left")
         # v1.5.1 — 제작 시작 단추 바로 옆에 [유튜브 자동발행 ON/OFF] — 유튜브 탭 체크와 같은 값
         self.b_autopub = None
         if self.mode in ("shorts", "land"):
-            self.b_autopub = tk.Button(
+            # v1.5.2 — 맥에서도 배경색이 그대로 보이는 단추(맥=FlatButton, 윈도우=tk.Button)
+            self.b_autopub = uw.make_button(
                 bar, text="", font=(FONT_NAME, 12, "bold"), bd=0, relief="flat",
-                padx=14, pady=8, cursor="hand2", command=self.toggle_auto_publish)
+                padx=14, pady=8, cursor="hand2", command=self.toggle_auto_publish,
+                tk_module=tk)
             self.b_autopub.pack(side="left", padx=(10, 0))
             self._paint_autopub()
         if self.mode == "thumb":

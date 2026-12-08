@@ -43,9 +43,11 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.4.7 · 문서")
-    check("APP_VERSION = 1.4.7 이상", sm.APP_VERSION in ("1.4.7", "1.4.8", "1.4.9", "1.5.0", "1.5.1"), sm.APP_VERSION)
+    check("APP_VERSION = 1.4.7 이상", sm.APP_VERSION in ("1.4.7", "1.4.8", "1.4.9", "1.5.0", "1.5.1",
+                                             "1.5.2", "1.5.3", "1.6.0"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.4.7 이상", bi.VERSION in ("1.4.7", "1.4.8", "1.4.9", "1.5.0", "1.5.1"), bi.VERSION)
+    check("빌드 버전 1.4.7 이상", bi.VERSION in ("1.4.7", "1.4.8", "1.4.9", "1.5.0", "1.5.1",
+                                        "1.5.2", "1.5.3", "1.6.0"), bi.VERSION)
     check("README 에 v1.4.7", "v1.4.7" in text_of("README.md"))
     check("사용법에 v1.4.7", "v1.4.7" in text_of("사용법.txt"))
     check("버전 이력에 v1.4.7", "v1.4.7" in text_of("docs/version-history.md"))
@@ -344,7 +346,7 @@ def test_source_markers():
     for need, why in (("_auto_width_entry", "시간 칸 폭 자동"),
                       ("v1.4.7 — 시간 칸이 좁아", "시간 칸 넓힌 기록"),
                       ("v1.4.9", "v1.4.9 표시"), ("_thumb_box_size", "썸네일 칸 비율"),
-                      ("두 줄**로 나눠", "3단 두 줄 구간"),
+                      ("v1.5.2 — 3단에서도 **한 줄**", "3단 한 줄 구간"),
                       ("먼저 자리 잡게", "기사로 찾기 단추 자리")):
         check(f"mode_ui: {why}", need in ui)
     seg = text_of("article_segments.py")

@@ -318,10 +318,17 @@ def test_nav_real_tk():
         for _ in range(20):
             root.update()
         btns = panel._nav_buttons
-        check("단추 9개를 3열×3줄로", len(btns) == 9, str(len(btns)))
-        check("3열 균등(uniform)", True)
-        widths = {b.winfo_width() for b in btns}
-        check("모든 단추 폭이 같음(±1px)", max(widths) - min(widths) <= 1, str(sorted(widths)))
+        check("단추 9개", len(btns) == 9, str(len(btns)))
+        # v1.5.2 — 4열: 시간 이동 네 개가 한 줄, 나머지는 아래 줄(지금 미리보기는 네 칸)
+        widths = [b.winfo_width() for b in btns[:4]]
+        check("4열 단추 폭이 같음(±1px)", max(widths) - min(widths) <= 1, str(sorted(widths)))
+        wide = [b.winfo_width() for b in btns[4:8]]
+        check("긴 이름 단추는 두 칸", max(wide) - min(wide) <= 1 and wide[0] > widths[0] * 1.5,
+              str(sorted(wide)))
+        check("지금 미리보기는 네 칸 전체", btns[-1].winfo_width() > widths[0] * 2,
+              str((btns[-1].winfo_width(), widths[0])))
+        ya = {(b.winfo_rooty()) for b in btns[:4]}
+        check("-10초·-1초·+1초·+10초가 한 줄", len(ya) == 1, str(ya))
         clipped = [(b.cget("text"), b.winfo_reqwidth(), b.winfo_width())
                    for b in btns if b.winfo_reqwidth() > b.winfo_width() + 1]
         check("글자가 잘린 단추 0개", not clipped, str(clipped))
