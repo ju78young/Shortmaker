@@ -297,6 +297,57 @@ def test_screen():
             pass
 
 
+# ================================================================ 8) ffmpeg 두 번째 길
+def test_ffmpeg_fallback():
+    section("8) ffmpeg — 사내망 대비 릴리즈 파일(두 번째 길)")
+    import zipfile
+    import bootstrap as bs
+    check("릴리즈 자산 주소", "releases/latest/download" in bs.FFMPEG_ASSET_URL, bs.FFMPEG_ASSET_URL)
+    check("자산 두 개(ffmpeg·ffprobe)", [a for a, _ in bs.FFMPEG_ASSETS] ==
+          ["ffmpeg-only.zip", "ffprobe-only.zip"], bs.FFMPEG_ASSETS)
+
+    tmp = Path(tempfile.mkdtemp(prefix="sm201_ff_"))
+    real_dir, real_fetch = bs.FFMPEG_DIR, bs._fetch
+    calls = []
+
+    def fake_fetch(url, dest, log, tag="ffmpeg"):
+        calls.append(url)
+        if "gyan.dev" in url:
+            raise OSError("사내망에서 막힘")
+        name = "ffmpeg.exe" if "ffmpeg-only" in url else "ffprobe.exe"
+        with zipfile.ZipFile(dest, "w") as z:
+            z.writestr("bin/" + name, b"MZ" + name.encode())
+
+    try:
+        bs.FFMPEG_DIR = tmp / "ffmpeg"
+        bs._fetch = fake_fetch
+        bs.install_ffmpeg(lambda _m: None)
+        check("gyan 실패 뒤 릴리즈로 받음", len(calls) == 3 and "gyan.dev" in calls[0],
+              calls)
+        check("ffmpeg.exe 놓임", (bs.FFMPEG_DIR / "ffmpeg.exe").is_file())
+        check("ffprobe.exe 놓임", (bs.FFMPEG_DIR / "ffprobe.exe").is_file())
+
+        # 둘 다 실패하면 이유를 모아 알려 주는지
+        calls.clear()
+
+        def fail_fetch(url, dest, log, tag="ffmpeg"):
+            calls.append(url)
+            raise OSError("연결 실패")
+
+        bs.FFMPEG_DIR = tmp / "ffmpeg2"
+        bs._fetch = fail_fetch
+        err = ""
+        try:
+            bs.install_ffmpeg(lambda _m: None)
+        except Exception as e:
+            err = str(e)
+        check("둘 다 실패 — 오류로 알림", "받지 못했습니다" in err, err[:60])
+        check("두 길을 모두 시도", any("gyan.dev" in c for c in calls) and
+              any("ffmpeg-only" in c for c in calls), calls)
+    finally:
+        bs.FFMPEG_DIR, bs._fetch = real_dir, real_fetch
+
+
 # ================================================================ 7) 사진
 def test_shots():
     section("7) 사진 (shots_v201)")
@@ -314,6 +365,7 @@ def main():
     print()
     test_version_docs()
     test_screen()
+    test_ffmpeg_fallback()
     test_shots()
     print()
     print(f"통과 {len(OK)} · 실패 {len(FAIL)}")

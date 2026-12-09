@@ -31,6 +31,11 @@ import shorts_maker as sm
 
 FROZEN = bool(getattr(sys, "frozen", False))   # .exe(실행파일) 판인지
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+# v2.0.1 — 사내망처럼 gyan.dev 가 막힌 곳에서도 [업데이트 확인]만으로 받도록,
+#   같은 릴리즈에 올려 둔 ffmpeg·ffprobe 압축 파일을 두 번째 길로 씁니다.
+#   (한 파일로 묶으면 77MB 라 GitHub 릴리즈 업로드가 413 으로 거절당해 둘로 나눴습니다)
+FFMPEG_ASSET_URL = "https://github.com/ju78young/Shortmaker/releases/latest/download/"
+FFMPEG_ASSETS = (("ffmpeg-only.zip", "ffmpeg.exe"), ("ffprobe-only.zip", "ffprobe.exe"))
 FFMPEG_DIR = sm.BASE / "ffmpeg"
 NAMES = {"ffmpeg": "ffmpeg (영상 처리, 약 100MB)",
          "ytdlp": "유튜브 다운로드 도구 yt-dlp (약 15MB)",
@@ -145,33 +150,75 @@ def gpu_note():
 
 
 # ---------------------------------------------------------------- 설치 단계
+def _progress_hook(log, tag="ffmpeg"):
+    last = [-1]
+
+    def hook(blocks, bs, total):
+        if total > 0:
+            pct = min(100, blocks * bs * 100 // total)
+            if pct // 10 != last[0]:
+                last[0] = pct // 10
+                log(f"  {tag} {pct}%  ({blocks * bs // 1048576}MB / {total // 1048576}MB)")
+    return hook
+
+
+def _fetch(url, dest: Path, log, tag="ffmpeg"):
+    """내려받기 — SSL 인증서 문제가 있는 PC 는 net_ssl 로 (v1.5.1)"""
+    (net_ssl.urlretrieve if net_ssl else urllib.request.urlretrieve)(
+        url, dest, _progress_hook(log, tag))
+
+
+def _unzip_tools(zpath: Path):
+    """압축 안의 bin/ffmpeg.exe·ffprobe.exe 를 설치 폴더에 푼다"""
+    got = []
+    FFMPEG_DIR.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zpath) as z:
+        for info in z.infolist():
+            name = Path(info.filename).name.lower()
+            path = info.filename.replace("\\", "/")
+            if name in ("ffmpeg.exe", "ffprobe.exe") and ("/bin/" in path or path.startswith("bin/")):
+                with z.open(info) as src, open(FFMPEG_DIR / name, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                got.append(name)
+    return got
+
+
+def _install_from_gyan(log, tmp: Path):
+    log(f"ffmpeg 내려받는 중... ({FFMPEG_URL})")
+    zpath = tmp / "ffmpeg.zip"
+    _fetch(FFMPEG_URL, zpath, log)
+    return _unzip_tools(zpath)
+
+
+def _install_from_release(log, tmp: Path):
+    """릴리즈에 함께 올린 ffmpeg-only.zip · ffprobe-only.zip (사내망 대비)"""
+    log(f"ffmpeg 내려받는 중... (프로그램 릴리즈 파일 — {FFMPEG_ASSET_URL})")
+    got = []
+    for asset, tool in FFMPEG_ASSETS:
+        zpath = tmp / asset
+        _fetch(FFMPEG_ASSET_URL + asset, zpath, log, tag=tool.replace(".exe", ""))
+        got += _unzip_tools(zpath)
+    return got
+
+
 def install_ffmpeg(log):
     if sys.platform == "darwin":
         raise RuntimeError("맥에서는 Homebrew 로 ffmpeg 를 설치해 주세요:  brew install ffmpeg\n"
-                           "(실행_맥.command 를 쓰면 처음 실행 때 알아서 확인합니다)")
-    log(f"ffmpeg 내려받는 중... ({FFMPEG_URL})")
+                           "(실행_맥.command 를 쓰면 처음 실행 때 알아서 확인합니다.)")
     tmp = Path(tempfile.mkdtemp(prefix="ffmpeg_dl_"))
+    errs = []
     try:
-        zpath = tmp / "ffmpeg.zip"
-        last = [-1]
-
-        def hook(blocks, bs, total):
-            if total > 0:
-                pct = min(100, blocks * bs * 100 // total)
-                if pct // 10 != last[0]:
-                    last[0] = pct // 10
-                    log(f"  ffmpeg {pct}%  ({blocks * bs // 1048576}MB / {total // 1048576}MB)")
-        (net_ssl.urlretrieve if net_ssl else urllib.request.urlretrieve)(FFMPEG_URL, zpath, hook)
-        FFMPEG_DIR.mkdir(exist_ok=True)
-        with zipfile.ZipFile(zpath) as z:
-            for info in z.infolist():
-                name = Path(info.filename).name.lower()
-                if name in ("ffmpeg.exe", "ffprobe.exe") and "/bin/" in info.filename.replace("\\", "/"):
-                    with z.open(info) as src, open(FFMPEG_DIR / name, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
-        if not (FFMPEG_DIR / "ffmpeg.exe").exists():
-            raise RuntimeError("받은 파일 안에서 ffmpeg.exe 를 찾지 못했습니다.")
-        log("  ffmpeg 설치 완료")
+        for where, fn in (("gyan.dev", _install_from_gyan), ("릴리즈 파일", _install_from_release)):
+            try:
+                fn(log, tmp)
+                if (FFMPEG_DIR / "ffmpeg.exe").exists():
+                    log(f"  ffmpeg 설치 완료 ({where})")
+                    return
+                errs.append(f"{where}: 받은 파일 안에서 ffmpeg.exe 를 찾지 못했습니다")
+            except Exception as e:
+                errs.append(f"{where}: {e}")
+                log(f"  · {where} 에서 받지 못했습니다 — 다른 길로 다시 시도합니다")
+        raise RuntimeError("ffmpeg 를 받지 못했습니다.\n" + "\n".join(errs))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
