@@ -281,6 +281,11 @@ def run(items, model, log):
             fn()
         except Exception as e:
             log(f"✖ {NAMES[key]} 설치 실패: {e}")
+            if key == "ffmpeg":
+                # 회사 망·프록시로 내려받기가 막히는 경우가 있습니다.
+                # 설치형(Setup.exe)은 ffmpeg 를 함께 넣으므로(bin\ffmpeg.exe) 보통은 이 단계까지 오지 않습니다.
+                log("  · 인터넷이 막힌 곳이라면 설치 파일(Setup.exe)을 다시 실행해 주세요 — "
+                    "ffmpeg 가 설치 폴더의 bin\\ffmpeg.exe 로 함께 설치됩니다.")
             failed.append(key)
     return failed
 

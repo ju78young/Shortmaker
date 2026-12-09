@@ -5006,8 +5006,11 @@ class App:
         self._layout_preview(force=True, redraw=False)
         self.schedule_preview(force=True)
         if failed:
-            messagebox.showwarning("쇼츠 메이커", "일부 구성요소 설치에 실패했습니다. 진행 기록을 확인하고 "
-                                   "[구성요소 설치] 버튼으로 다시 시도하세요.")
+            # v2.0.0(재빌드) — 무엇을 못 받았는지 이름으로 보여 준다 (설치형은 ffmpeg 가 함께 들어 있어 보통 여기에 없음)
+            import bootstrap as _bs
+            names = "\n".join("  • " + _bs.NAMES.get(k, k) for k in failed)
+            messagebox.showwarning("쇼츠 메이커", "아래 구성요소를 설치하지 못했습니다.\n\n" + names +
+                                   "\n\n진행 기록을 확인하고 [구성요소 설치] 버튼으로 다시 시도하세요.")
         else:
             self.log("━━ 구성요소 준비 완료.")
             messagebox.showinfo("쇼츠 메이커", "설치를 마쳤습니다. 이제 쇼츠를 만들 수 있어요.")
@@ -5605,7 +5608,8 @@ class App:
 
     def collect(self):
         if not self.ffmpeg:
-            messagebox.showerror("쇼츠 메이커", "ffmpeg가 없습니다. '실행.bat'을 먼저 실행하세요.")
+            messagebox.showerror("쇼츠 메이커", "ffmpeg(영상 처리 도구)를 찾지 못했습니다.\n"
+                                 "[옵션·성능] 카드의 [구성요소 설치]를 눌러 주세요.")
             return None
         video = Path(self.v_video.get().strip() or ".")
         if not video.is_file():
@@ -5812,7 +5816,8 @@ class App:
         if self.v_watch.get():
             if not self.ffmpeg:
                 self.v_watch.set(False)
-                messagebox.showerror("쇼츠 메이커", "ffmpeg가 없습니다.")
+                messagebox.showerror("쇼츠 메이커", "ffmpeg(영상 처리 도구)를 찾지 못했습니다.\n"
+                                     "[옵션·성능] 카드의 [구성요소 설치]를 눌러 주세요.")
                 return
             folder = Path(self.v_watch_dir.get().strip() or sm.입력)
             try:
