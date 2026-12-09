@@ -5991,21 +5991,33 @@ class App:
         except Exception as e:
             self.log(f"※ 기사 원고를 읽지 못했습니다: {e}")
             has_articles = False
+        # v2.0.0 — 기사가 없어도 '얼굴로만 찾기'가 켜져 있으면 얼굴로 구간을 찾습니다
+        face_only = False
+        try:
+            face_only = bool(self.land_panel is not None
+                             and self.land_panel.v["얼굴단독"].get())
+        except Exception:
+            face_only = False
         if self.land_panel is not None and (self.mode == "land" or has_articles):
             if has_articles and self.mode != "land":
                 self.set_mode("land")            # Auto 모드 — 기사가 있으면 16:9 기사 흐름
             self.land_panel.set_video(path)      # 원본 영상 칸에 이 파일을 잡습니다
             self.show_duration()
-            action = watcher.plan_action("land", has_articles)
+            action = watcher.plan_action("land", has_articles, face_only=face_only)
             self.log(f"  · Auto 모드: {path.name} — "
-                     + ("기사로 구간 찾기" if action == "land_articles" else "16:9 제작"))
+                     + {"land_articles": "기사로 구간 찾기",
+                        "land_face": "얼굴만으로 구간 찾기",
+                        "land_default": "16:9 제작"}.get(action, action))
             self.set_auto_status(
                 "처리 중",
-                "기사로 구간 찾는 중" if action == "land_articles" else "16:9 제작 중",
+                {"land_articles": "기사로 구간 찾는 중",
+                 "land_face": "얼굴로 구간 찾는 중"}.get(action, "16:9 제작 중"),
                 path.name)
             try:
                 if action == "land_articles":
                     self.land_panel.find_by_articles(auto_start=True, prewords=prewords)
+                elif action == "land_face":
+                    self.land_panel.find_by_face(auto_start=True)
                 else:
                     self.land_panel.start()
             except Exception as e:

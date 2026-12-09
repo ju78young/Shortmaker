@@ -40,6 +40,7 @@ hiddenimports += [
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
     "net_ssl", "scroll_util", "certifi", "live_stt", "studio_detect", "face_anchor",
+    "gdrive_copy",
     "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",
     "tkinter.messagebox", "tkinter.colorchooser", "tkinter.simpledialog",
 ]

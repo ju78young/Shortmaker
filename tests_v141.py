@@ -292,15 +292,15 @@ def test_window():
         check("＋ 구간 추가 단추가 보임", _visible(getattr(lp, "b_add_seg", None)))
         vis_rows = sum(1 for row in lp._seg_rows.values() if _visible(row))
         check("화면에 구간 줄 4개", vis_rows == 4, str(vis_rows))
-        for want in (5, 6, 7, 8):
+        for want in range(5, 21):
             lp.add_segment()
             root.update()
             check(f"추가 → 구간 {want}", lp.nseg == want, str(lp.nseg))
-        check("8개에서 추가 단추 잠김", str(lp.b_add_seg.cget("state")) == "disabled",
+        check("20개에서 추가 단추 잠김", str(lp.b_add_seg.cget("state")) == "disabled",
               str(lp.b_add_seg.cget("state")))
         check("8번 줄도 보임", _visible(lp._seg_rows.get(8)))
         check("추가한 구간도 설정에 들어감",
-              "구간8사용" in lp.segment_settings())
+              "구간20사용" in lp.segment_settings())
 
         # ▶ 바로가기 단추가 시각 칸과 같은 줄 (v1.4.2 — 이름표 대신 ▶ 아이콘)
         try:

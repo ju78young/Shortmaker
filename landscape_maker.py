@@ -80,6 +80,10 @@ DEFAULT = {
     "스튜디오보정": True, "스튜디오비중": 50.0, "스튜디오시작포함": True,
     # v1.5.7 — 아나운서 얼굴 등록·인식 (얼굴 나오면 시작 · 다시 나오면 끝 직전)
     "얼굴인식": True, "얼굴유사도": 36.3, "얼굴스캔간격": 2.0, "얼굴뒤여유": 25.0,
+    # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (최소 길이 60초 · 찾은 만큼 구간 늘리기)
+    "얼굴단독": False, "얼굴최소길이": 60.0, "얼굴최대길이": 300.0, "얼굴단독늘리기": True,
+    # v2.0.0 — 제작이 끝나면 구글 드라이브로 자동 복사 (폴더 ID·URL·이름)
+    "드라이브자동복사": False, "드라이브폴더": "Shortmaker 완성",
     # v1.5.6 — AUTO(폴더 감시)에서 녹화 중 실시간 받아쓰기
     "실시간받아쓰기": True,
 }
@@ -200,6 +204,15 @@ def load_land_settings(path=None, base=None):
     S["얼굴유사도"] = max(20.0, min(90.0, _f(S.get("얼굴유사도"), DEFAULT["얼굴유사도"])))
     S["얼굴스캔간격"] = max(1.0, min(5.0, _f(S.get("얼굴스캔간격"), DEFAULT["얼굴스캔간격"])))
     S["얼굴뒤여유"] = max(5.0, min(60.0, _f(S.get("얼굴뒤여유"), DEFAULT["얼굴뒤여유"])))
+    # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 · 구글 드라이브 자동 복사
+    S["얼굴단독"] = _b(S.get("얼굴단독"), DEFAULT["얼굴단독"])
+    S["얼굴최소길이"] = max(5.0, min(600.0, _f(S.get("얼굴최소길이"), DEFAULT["얼굴최소길이"])))
+    S["얼굴최대길이"] = max(30.0, min(1800.0, _f(S.get("얼굴최대길이"), DEFAULT["얼굴최대길이"])))
+    if S["얼굴최대길이"] < S["얼굴최소길이"]:
+        S["얼굴최대길이"] = S["얼굴최소길이"]
+    S["얼굴단독늘리기"] = _b(S.get("얼굴단독늘리기"), DEFAULT["얼굴단독늘리기"])
+    S["드라이브자동복사"] = _b(S.get("드라이브자동복사"), DEFAULT["드라이브자동복사"])
+    S["드라이브폴더"] = str(S.get("드라이브폴더") or "").strip() or DEFAULT["드라이브폴더"]
     # v1.5.6 — 녹화 중 실시간 받아쓰기 (AUTO)
     S["실시간받아쓰기"] = _b(S.get("실시간받아쓰기"), DEFAULT["실시간받아쓰기"])
     # 구간 1~8 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
@@ -208,6 +221,15 @@ def load_land_settings(path=None, base=None):
         for w in ("시작", "끝"):
             v = str(S.get(f"구간{i}{w}") or "").strip()
             S[f"구간{i}{w}"] = v
+    # v2.0.0 — 9~20번 구간은 **설정.ini 에 있을 때만** 읽습니다 (얼굴 단독 찾기로 늘어난 자리)
+    if has:
+        for i in range(MAX_SEGMENTS + 1, MAX_SEGMENTS_FACE + 1):
+            if not (cp.has_option(SECTION, f"구간{i}사용") or cp.has_option(SECTION, f"구간{i}시작")
+                    or cp.has_option(SECTION, f"구간{i}끝")):
+                continue
+            S[f"구간{i}사용"] = _b(S.get(f"구간{i}사용"), False)
+            for w in ("시작", "끝"):
+                S[f"구간{i}{w}"] = str(S.get(f"구간{i}{w}") or "").strip()
     if not any(str(S.get(f"구간{i}{w}") or "").strip()
                for i in range(1, MAX_SEGMENTS + 1) for w in ("시작", "끝")):
         # 예전 설정 — 구간사작/구간끝(초) 을 그대로 구간1 로
@@ -217,7 +239,7 @@ def load_land_settings(path=None, base=None):
                            if _f(S.get("구간끝"), 0) > 0 else "")
             S["구간1사용"] = True
     # v1.4.0 — 구간 1~8 기사 원고 (없으면 빈 값)
-    for _i in range(1, MAX_SEGMENTS + 1):
+    for _i in range(1, MAX_SEGMENTS_FACE + 1):
         S[f"기사{_i}"] = str(S.get(f"기사{_i}") or "")
     S["로고1크기"] = max(10.0, min(300.0, S["로고1크기"]))
     S["로고2크기"] = max(10.0, min(300.0, S["로고2크기"]))
@@ -256,7 +278,7 @@ def save_land_settings(values, path=None):
     for k, v in values.items():
         if str(k).startswith("기사"):
             continue          # 여러 줄 기사 원고는 창설정.json 에만 둡니다 (설정.ini 형식 보호)
-        if k in DEFAULT:
+        if k in DEFAULT or slot_key_ok(k):
             if isinstance(v, bool):
                 v = "True" if v else "False"
             vals[k] = str(v)
@@ -481,6 +503,35 @@ def clamp_range(start, end, total=None):
 # ---------------------------------------------------------------- 시간 · 구간 5개
 SEGMENTS = 5        # 예전 판의 기본 구간 수 (v1.4.0: 4 → 5)
 MAX_SEGMENTS = 8    # v1.4.1 — 화면에는 기본 4개만, [+ 구간 추가] 로 8개까지
+MAX_SEGMENTS_FACE = 20   # v2.0.0 — 기사 없이 얼굴로 찾으면 찾은 리포트만큼 최대 20개까지 늘립니다
+SLOT_KEY = re.compile(r"^구간(\d+)(사용|시작|끝)$")
+
+# v2.0.0 — 9~20번 구간 자리 (얼굴 단독 찾기용) · 기본값은 비어 있음
+for _i in range(MAX_SEGMENTS + 1, MAX_SEGMENTS_FACE + 1):
+    DEFAULT.setdefault(f"구간{_i}사용", False)
+    DEFAULT.setdefault(f"구간{_i}시작", "")
+    DEFAULT.setdefault(f"구간{_i}끝", "")
+    DEFAULT.setdefault(f"기사{_i}", "")
+
+
+def slot_key_ok(key):
+    """'구간9사용'처럼 늘어난 구간 자리인가 (1~MAX_SEGMENTS_FACE)"""
+    m = SLOT_KEY.match(str(key))
+    return bool(m) and 1 <= int(m.group(1)) <= MAX_SEGMENTS_FACE
+
+
+def segment_count(S=None):
+    """구간 칸 수 — 값이 들어 있는 구간 번호 중 가장 큰 값(최소 8 · 최대 20)
+
+    v2.0.0 — 9~20번은 **켜져 있거나 시각이 적혀 있을 때만** 화면에 나옵니다.
+    """
+    best = MAX_SEGMENTS
+    S = S or {}
+    for i in range(MAX_SEGMENTS + 1, MAX_SEGMENTS_FACE + 1):
+        if (bool(S.get(f"구간{i}사용")) or str(S.get(f"구간{i}시작") or "").strip()
+                or str(S.get(f"구간{i}끝") or "").strip()):
+            best = max(best, i)
+    return max(MAX_SEGMENTS, min(MAX_SEGMENTS_FACE, best))
 
 
 def clean_time_text(text):
@@ -631,9 +682,12 @@ def extract_frame(ffmpeg, video, t, out_png, size=None, total=None):
 
 
 def segment_rows(S):
-    """설정 → 구간 칸 [{'no','on','start','end'}] (글자는 사용자가 적은 그대로)"""
+    """설정 → 구간 칸 [{'no','on','start','end'}] (글자는 사용자가 적은 그대로)
+
+    v2.0.0 — 얼굴 단독 찾기로 9~20번 자리가 생겼으면 그만큼 돌려줍니다.
+    """
     rows = []
-    for i in range(1, MAX_SEGMENTS + 1):
+    for i in range(1, segment_count(S) + 1):
         rows.append({"no": i, "on": bool(S.get(f"구간{i}사용")),
                      "start": str(S.get(f"구간{i}시작") or "").strip(),
                      "end": str(S.get(f"구간{i}끝") or "").strip()})
@@ -1153,6 +1207,72 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     return found
 
 
+def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progress=None,
+                      should_stop=None, base=None, total=None, detector=None,
+                      embedder=None, refs=None, refine=True):
+    """기사 없이 **아나운서 얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0)
+
+    · 영상을 처음부터(또는 '첫 구간 최소 시각' 옵션이 켜져 있으면 그 뒤부터) 훑어
+      등록한 얼굴이 나오는 자리(F_0 · F_1 …)를 찾습니다.
+    · F_i 가 나오는 순간이 시작, F_(i+1) 이 다시 나오는 0.06초 전이 끝입니다.
+    · 최소 길이(기본 60초)보다 짧은 인사·단신은 빼고, 최대 길이(기본 300초)는 상한으로 자릅니다.
+    · `slots` 를 주면 그 번호 순서대로 채웁니다(없으면 1번부터).
+
+    돌려주는 값: (found, info)
+        found : find_articles 와 같은 모양 — 'no','start','end','score','제목','찾음'
+        info  : {'리포트': [...], '뺀구간': [...], '전체': 초, '시작': 초}
+    """
+    import face_anchor as fa
+
+    cfg = analysis_config(S)
+    limit = int(limit or cfg["얼굴최대리포트"] or fa.FACE_MAX_REPORTS)
+    limit = max(1, min(int(fa.FACE_MAX_REPORTS), limit))
+    st = fa.engine_state(base)
+    if not st.get("준비"):
+        raise RuntimeError(st.get("안내") or "아나운서 얼굴 인식을 쓸 수 없습니다.")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg 가 없어 영상을 훑을 수 없습니다.")
+    if not total:
+        try:
+            total = duration_of(ffprobe, video) if ffprobe else 0.0
+        except Exception:
+            total = 0.0
+    if not total:
+        total = 0.0
+    t0 = cfg["첫구간최소시각"] if cfg["첫구간최소사용"] else 0.0
+    if progress:
+        progress(f"아나운서 얼굴만으로 리포트 찾기 — 기사 없이 영상만 봅니다"
+                 f" ({'최소 ' + fmt_clock(t0) + '부터' if t0 else '처음부터'} · "
+                 f"최소 {cfg['얼굴최소길이']:.0f}초)")
+    reports, skipped, note = fa.face_only_find(
+        ffmpeg, video, total=total, t0=t0, min_len=cfg["얼굴최소길이"],
+        max_len=cfg["얼굴최대길이"], fps=cfg["얼굴스캔간격"], base=base,
+        detector=detector, embedder=embedder, refs=refs, threshold=cfg["얼굴유사도"],
+        limit=limit, refine=refine, progress=progress, should_stop=should_stop)
+    if not reports:
+        raise RuntimeError(note or "얼굴이 나오는 구간을 찾지 못했습니다.")
+    nums = list(slots) if slots else []
+    found = []
+    for k, rep in enumerate(reports):
+        no = int(nums[k]) if k < len(nums) else (k + 1)
+        found.append({"no": no, "start": round(float(rep["start"]), 2),
+                      "end": round(float(rep["end"]), 2), "score": 1.0,
+                      "제목": f"리포트 {k + 1}", "찾음": True, "자동진행": True,
+                      "얼굴단독": True, "길이": round(float(rep.get("길이") or 0.0), 2),
+                      "얼굴유사도": rep.get("얼굴유사도"),
+                      "검토이유": []})
+    info = {"리포트": reports, "뺀구간": skipped, "전체": float(total), "시작": float(t0 or 0.0),
+            "슬롯": nums, "찾은수": len(found), "최대": limit}
+    if progress:
+        progress(f"얼굴로 찾은 리포트 {len(found)}개 — "
+                 + " · ".join(f"{f['no']}: {fmt_clock(f['start'])}~{fmt_clock(f['end'])}"
+                              for f in found[:6])
+                 + (" …" if len(found) > 6 else ""))
+        if skipped:
+            progress(f"짧아서 뺀 구간 {len(skipped)}개 — 최소 길이를 낮추면 함께 잡힙니다")
+    return found, info
+
+
 def rematch(articles, words, S, hit_ratio=None, total=None, fps=30.0):
     """이미 받아쓴 결과로 기사 구간을 **다시** 찾기 — 음성 인식 없음 (v1.5.0)
 
@@ -1500,7 +1620,17 @@ def analysis_config(S=None):
             "얼굴인식": _b(S.get("얼굴인식"), True),
             "얼굴유사도": num("얼굴유사도", 36.3, 20.0, 90.0) / 100.0,
             "얼굴스캔간격": num("얼굴스캔간격", 2.0, 1.0, 5.0),
-            "얼굴뒤여유": num("얼굴뒤여유", 25.0, 5.0, 60.0)}
+            "얼굴뒤여유": num("얼굴뒤여유", 25.0, 5.0, 60.0),
+            # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기
+            "얼굴단독": _b(S.get("얼굴단독"), False),
+            "얼굴최소길이": num("얼굴최소길이", 60.0, 5.0, 600.0),
+            "얼굴최대길이": max(num("얼굴최소길이", 60.0, 5.0, 600.0),
+                             num("얼굴최대길이", 300.0, 30.0, 1800.0)),
+            "얼굴단독늘리기": _b(S.get("얼굴단독늘리기"), True),
+            # v2.0.0 — 제작 뒤 구글 드라이브 자동 복사
+            "드라이브복사": _b(S.get("드라이브자동복사"), False),
+            "드라이브폴더": str(S.get("드라이브폴더") or "").strip(),
+            "얼굴최대리포트": int(num("얼굴최대리포트", 20.0, 1.0, 20.0))}
 
 
 def two_stage_plan(S=None, engine=None):

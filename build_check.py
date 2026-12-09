@@ -11,6 +11,7 @@
     · 후원 QR 그림(후원_QR.png)이 있는지  ← 무료 배포 모드에서 후원 창에 필요
     · 판매자_전용 폴더가 잘못 들어가지 않았는지
     · 아나운서 얼굴 사진(아나운서_얼굴/ — 개인 정보)이 들어갔는지 (v1.5.7)
+    · 구글 드라이브 로그인 기록(gdrive_token.json)이 섞였는지 (v2.0.0)
     · 인증키·토큰 파일(유튜브_인증키.json · 유튜브_토큰.json · client_secret*.json 등)이
       섞여 들어가지 않았는지        ← 있으면 '실패'로 보고 빌드를 멈춥니다
 
@@ -52,6 +53,8 @@ SECRET_PATTERNS = (
     "client_secret*.json",    # 구글 클라우드에서 받은 OAuth 인증키 원래 이름
     "client_secrets*.json",
     "youtube_token*.json",
+    "gdrive_token*.json",       # v2.0.0 — 구글 드라이브 로그인 기록
+    "구글드라이브_토큰*.json",
     "token*.json",
     "credentials*.json",
 )

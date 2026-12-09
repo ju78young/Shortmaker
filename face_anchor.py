@@ -1,6 +1,17 @@
 # -*- coding: utf-8 -*-
 """아나운서(앵커) 얼굴 앵커 — 등록한 얼굴로 기사 구간의 시작·끝을 화면에 맞춥니다 (v1.5.7)
 
+v2.0.0 — **기사 없이 얼굴만으로 리포트 구간 찾기** (find_face_only · face_only_find)
+    기사 원고를 한 줄도 넣지 않아도, 등록한 아나운서 얼굴이 나오는 자리만으로
+    `F_0 · F_1 · F_2 …` 리포트 구간을 만들어 냅니다.
+        · F_i 가 나오는 순간            → 그 리포트의 시작
+        · 현장 화면이 이어지다
+        · F_(i+1) 이 다시 나오는 0.06초 전 → 그 리포트의 끝
+    최소 길이(기본 60초)보다 짧은 인사·단신은 빼고, 최대 길이(기본 300초)를 넘으면 자릅니다.
+    경계는 0.2초 간격으로 다시 훑어 다듬습니다(REFINE_FPS · REFINE_SPAN).
+    단신이 많아 리포트가 10개 넘게 나와도 FACE_MAX_REPORTS(20)까지 채웁니다.
+"
+
 사용자 요청
     "아나운서 얼굴 등록하고 인식하면 젤 좋아. 얼굴 나오면 시작, 또 나오면 끝 바로 직전에"
 
@@ -57,6 +68,12 @@ EPS = 0.06                      # '바로 직전' — 얼굴이 나오는 순간
 MIN_RUN = 1                     # 이만큼 연속으로 잡혀야 '얼굴이 나온 것'으로 봄
 PHOTO_MAX = 720                 # 등록 사진을 이 크기로 줄여서 분석(빠르게)
 FACE_KEEP = 40                  # 등록 사진 최대 장수
+# v2.0.0 — 기사 없이 얼굴만으로 리포트 구간 찾기
+FACE_MIN_LEN = 60.0             # 리포트로 볼 최소 길이(초) — 단신은 15·20초로 낮춥니다
+FACE_MAX_LEN = 300.0            # 이보다 길면 자릅니다(상한)
+FACE_MAX_REPORTS = 20           # 한 영상에서 채울 수 있는 리포트 수 상한
+REFINE_FPS = 5.0                # 경계 정밀 확인 — 초당 5장(0.2초 간격)
+REFINE_SPAN = 1.5               # 경계 앞뒤로 다시 보는 거리(초)
 
 
 # ---------------------------------------------------------------- 폴더
@@ -294,7 +311,7 @@ def load_registry(base=None):
 
 def save_registry(items, base=None):
     face_dir(base).mkdir(parents=True, exist_ok=True)
-    data = {"version": "1.5.7", "items": list(items or [])}
+    data = {"version": "2.0.0", "items": list(items or [])}
     registry_path(base).write_text(json.dumps(data, ensure_ascii=False, indent=1),
                                    encoding="utf-8")
     return data
@@ -575,6 +592,166 @@ def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
     found, more = face_bounds(found, rows, min_len=min_len, start_window=start_window,
                               end_window=end_window, base=base)
     return found, lines + more
+
+
+# ---------------------------------------------------- v2.0.0 얼굴만으로 리포트 찾기
+def face_clusters(rows, min_run=MIN_RUN):
+    """[(시각, 있음, 유사도)] → 등록한 얼굴이 나온 구간만 [{시작, 끝, 최고}]"""
+    return [r for r in face_runs(rows, min_run=min_run) if r.get("있음")]
+
+
+def build_reports(runs, total=None, min_len=FACE_MIN_LEN, max_len=FACE_MAX_LEN,
+                  eps=EPS, limit=FACE_MAX_REPORTS):
+    """얼굴 구간 → 리포트 구간 (기사 없이 얼굴만으로)
+
+    F_i 시작 → (현장 화면) → F_(i+1) 시작 0.06초 전  =  리포트 하나.
+    돌려주는 값: (리포트 목록, 뺀 구간 목록)
+        리포트 : {'no','start','end','길이','얼굴시작','다음얼굴','상한'}
+        뺀 구간: {'start','end','길이','이유'} — 최소 길이에 못 미친 인사·단신
+    """
+    faces = list(runs or [])
+    if total:
+        end_all = float(total)
+    else:
+        end_all = max([float(r.get("끝") or 0.0) for r in faces] or [0.0])
+    out, skipped = [], []
+    for i, r in enumerate(faces):
+        a = float(r.get("시작") or 0.0)
+        if i + 1 < len(faces):
+            b = float(faces[i + 1].get("시작") or 0.0) - float(eps)
+        else:
+            b = end_all
+        if b <= a:
+            continue
+        length = b - a
+        if length < max(1.0, float(min_len)):
+            skipped.append({"start": round(a, 2), "end": round(b, 2),
+                            "길이": round(length, 2),
+                            "이유": f"{float(min_len):g}초보다 짧음"})
+            continue
+        capped = False
+        if max_len and length > float(max_len):
+            b = a + float(max_len)
+            length = b - a
+            capped = True
+        out.append({"no": len(out) + 1, "start": round(a, 2), "end": round(b, 2),
+                    "길이": round(length, 2), "얼굴시작": True, "상한": capped,
+                    "얼굴유사도": round(float(r.get("최고") or 0.0), 3)})
+        if limit and len(out) >= int(limit):
+            break
+    return out, skipped
+
+
+def _first_face_time(rows):
+    """훑은 결과에서 얼굴이 처음 잡힌 시각 (없으면 None)"""
+    for t, present, _s in rows or []:
+        if present:
+            return float(t)
+    return None
+
+
+def refine_reports(ffmpeg, video, reports, total=None, fps=REFINE_FPS, span=REFINE_SPAN,
+                   base=None, detector=None, embedder=None, refs=None, threshold=SIM_MIN,
+                   eps=EPS, progress=None, should_stop=None):
+    """경계를 0.2초 간격으로 다시 훑어 다듬습니다 → (reports, [설명 줄])
+
+    · 시작: 앞뒤 1.5초를 0.2초 간격으로 보고 **얼굴이 처음 잡히는 순간**
+    · 끝  : 다시 나오는 얼굴이 처음 잡히는 순간에서 0.06초 앞
+    cv2·등록 얼굴이 없으면 손대지 않고 그대로 돌려줍니다(안전).
+    """
+    lines = []
+    refs = list(refs if refs is not None else reference_embeddings(base))
+    if not refs or not ffmpeg or not reports:
+        return reports, lines
+    out = [dict(r) for r in reports]
+    for r in out:
+        if should_stop and should_stop():
+            break
+        for key in ("start", "end"):
+            t = float(r.get(key) or 0.0)
+            lo = max(0.0, t - float(span))
+            hi = t + float(span)
+            if total:
+                hi = min(float(total), hi)
+            if hi <= lo:
+                continue
+            try:
+                rows = scan(ffmpeg, video, lo, hi, fps=fps, base=base, detector=detector,
+                            embedder=embedder, refs=refs, threshold=threshold,
+                            progress=None, should_stop=should_stop)
+            except Exception:
+                continue
+            hit = _first_face_time(rows)
+            if hit is None:
+                continue
+            new = hit if key == "start" else hit - float(eps)
+            new = max(0.0, round(new, 2))
+            if total:
+                new = min(float(total), new)
+            if abs(new - t) >= 0.05:
+                lines.append(f"  · 리포트 {r.get('no')}: {('시작' if key == 'start' else '끝')} "
+                             f"{t:.2f} → {new:.2f}초(0.2초 정밀 확인)")
+                r[key] = new
+        r["길이"] = round(float(r["end"]) - float(r["start"]), 2)
+    # 겹치지 않게 — 앞 리포트 끝은 다음 리포트 시작보다 앞서야 합니다
+    for i, r in enumerate(out[:-1]):
+        nxt = float(out[i + 1].get("start") or 0.0)
+        if float(r["end"]) > nxt - 0.05:
+            r["end"] = round(max(float(r["start"]) + 1.0, nxt - float(eps)), 2)
+            r["길이"] = round(float(r["end"]) - float(r["start"]), 2)
+            lines.append(f"  · 리포트 {r.get('no')}: 다음 리포트와 겹쳐 끝을 {r['end']:.2f}초로 당김")
+    return out, lines
+
+
+def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
+                   max_len=FACE_MAX_LEN, fps=SCAN_FPS, base=None, detector=None,
+                   embedder=None, refs=None, threshold=SIM_MIN, limit=FACE_MAX_REPORTS,
+                   refine=True, progress=None, should_stop=None):
+    """기사 없이 **얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0)
+
+    돌려주는 값: (리포트 목록, 뺀 구간 목록, 안내 문구) — 안내가 있으면 찾지 못한 것입니다.
+    """
+    refs = list(refs if refs is not None else reference_embeddings(base))
+    if not refs:
+        return [], [], "등록한 아나운서 얼굴이 없습니다 — [아나운서 얼굴 등록…]으로 사진을 넣어 주세요."
+    if not ffmpeg:
+        return [], [], "ffmpeg 가 없어 영상을 훑을 수 없습니다."
+    if not total or float(total) <= 0:
+        return [], [], "영상 길이를 확인하지 못했습니다 — 다른 파일로 해보거나 [▶]로 재생해 보세요."
+    start_at = max(0.0, float(t0 or 0.0))
+    if start_at >= float(total):
+        start_at = 0.0
+    if progress:
+        progress(f"아나운서 얼굴만으로 리포트를 찾습니다 — {fmt(start_at)}부터 "
+                 f"{fmt(total)}까지 (초당 {float(fps):g}장)")
+    rows = scan(ffmpeg, video, start_at, float(total), fps=fps, base=base,
+                detector=detector, embedder=embedder, refs=refs, threshold=threshold,
+                progress=progress, should_stop=should_stop)
+    if not rows:
+        return [], [], "영상을 훑지 못했습니다 — 영상 파일과 ffmpeg 를 확인해 주세요."
+    runs = face_clusters(rows)
+    if progress:
+        progress(f"등록한 얼굴이 {len(runs)}번 나왔습니다 — 리포트 구간을 만드는 중")
+    reports, skipped = build_reports(runs, total=total, min_len=min_len, max_len=max_len,
+                                     limit=limit)
+    if refine and reports and not (should_stop and should_stop()):
+        reports, lines = refine_reports(ffmpeg, video, reports, total=total, base=base,
+                                        detector=detector, embedder=embedder, refs=refs,
+                                        threshold=threshold, progress=progress,
+                                        should_stop=should_stop)
+        if progress:
+            for line in lines:
+                progress(line)
+    if progress:
+        for s in skipped:
+            progress(f"  · {fmt(s['start'])}~{fmt(s['end'])} ({s['길이']:.0f}초)는 뺐습니다 — {s['이유']}")
+        for r in reports:
+            progress(f"  · 리포트 {r['no']}: {fmt(r['start'])} ~ {fmt(r['end'])}"
+                     f" ({r['길이']:.0f}초)" + (" · 최대 길이로 자름" if r.get("상한") else ""))
+    if not reports:
+        return [], skipped, (f"{float(min_len):g}초보다 긴 리포트를 찾지 못했습니다 — "
+                                    "최소 길이를 낮추거나 얼굴 사진을 더 넣어 보세요.")
+    return reports, skipped, ""
 
 
 def fmt(v):

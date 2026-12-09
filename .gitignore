@@ -26,6 +26,9 @@ credentials*.json
 token*.json
 유튜브_인증키.json
 유튜브_토큰.json
+# v2.0.0 — 구글 드라이브 로그인 기록 (유튜브 토큰과 따로 저장됩니다)
+gdrive_token.json
+구글드라이브_토큰.json
 youtube_token*.json
 *.key
 *.pem

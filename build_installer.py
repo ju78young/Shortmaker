@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.5.7"
+VERSION = "2.0.0"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -70,7 +70,7 @@ APP_FILES = [
     "landscape_maker.py", "cohere_stt.py",
     "edit_tools.py", "nle_export.py", "article_segments.py",
     "pattern_segments.py", "article_match.py",
-    "watcher.py", "live_stt.py", "studio_detect.py", "face_anchor.py",
+    "watcher.py", "live_stt.py", "studio_detect.py", "face_anchor.py", "gdrive_copy.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
     "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",
     "layout_prefs.py", "layout_editor.py", "net_ssl.py", "scroll_util.py",
@@ -770,6 +770,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     exe = DIST / f"Shortmaker-Setup-v{VERSION}.exe"
     if a.verify:
+        # v2.0.0 — --no-ffmpeg 로 만든 설치 파일도 그대로 검증되게
+        global WITH_FFMPEG
+        WITH_FFMPEG = not a.no_ffmpeg
         return 0 if verify(exe) else 1
     out = build(stage_only=(a.stage == "only"), nsis_only=a.nsis_only,
                 with_ffmpeg=not a.no_ffmpeg)

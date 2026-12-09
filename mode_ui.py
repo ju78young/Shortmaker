@@ -14,6 +14,7 @@ v1.3.0 — 미리보기 시간 탐색(±1·±10초 · 시작/끝 보기·반영)
 """
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -26,6 +27,7 @@ import cohere_stt as cohere_stt      # v1.5.5 — 선택형 음성 엔진(Cohere
 import article_segments as art
 import thumbnail_maker as tm
 import youtube_uploader as yu
+import gdrive_copy as gd             # v2.0.0 — 제작 뒤 구글 드라이브로 자동 복사
 import ui_widgets as uw
 import layout_prefs
 
@@ -47,6 +49,8 @@ MODEL_SHORT = {"rembg": "누끼 (rembg)", "sdxl": "AI 배경 (SDXL-Turbo)", "non
 # v1.2.3 — 썸네일을 16:9 구간 1~4 중 어느 구간의 올리기 썸네일로 꽂을지
 SEG_TARGET_COMMON = "(공통 — 모든 구간)"
 NSEG = lm.MAX_SEGMENTS      # v1.4.1 — 구간 칸 상한 (화면엔 기본 4개, [+ 구간 추가] 로 8개까지)
+# v2.0.0 — 기사 없이 얼굴로 찾으면 찾은 리포트만큼 저절로 늘어납니다 (최대 20개)
+NSEG_MAX = lm.MAX_SEGMENTS_FACE
 SEG_TARGETS = [SEG_TARGET_COMMON] + [f"구간 {i}" for i in range(1, NSEG + 1)]
 # v1.4.1 — 음성 인식 모델 (다시 화면에서 고를 수 있게)
 MODEL_CHOICES = ("자동", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
@@ -67,6 +71,7 @@ def card(parent, title, hint=None, action=None, compact=False, toggle=None):
     title_lb = tk.Label(head, text="■ " + title, bg=CARD_HEAD, fg=HEAD, font=F_HEAD,
                         anchor="w")
     _tbtn = None
+    btn = None
     if action:
         text, command = action
         btn = uw.make_button(head, text=text, command=command, relief="flat", bd=0,
@@ -94,6 +99,7 @@ def card(parent, title, hint=None, action=None, compact=False, toggle=None):
     body.pack(fill="x", padx=(10 if compact else 14), pady=((4, 5) if compact else (10, 13)))
     body.grid_columnconfigure(1, weight=1)
     body._toggle_btn = _tbtn
+    body._action_btn = btn       # v2.0.0 — [🔍 기사로 찾기] 글자를 얼굴 찾기로 바꾸기 위해
     body._outer = outer          # v1.4.6 — 배치 편집(숨김·접힘)이 쓰는 틀
     body._head = head
     return body
@@ -242,7 +248,9 @@ class LandscapePanel(tk.Frame):
         #   저장돼 있던 예전 키워드 값은 설정.ini 읽기에서만 남겨 두고 화면에는 쓰지 않습니다.
         # v1.4.0 — 구간 1~4 기사 원고 (첫 줄 = 제목) — 창설정.json 에 남습니다
         self._articles = {}
-        for i in range(1, NSEG + 1):
+        _rows = lm.segment_rows(S)
+        self._row_ids = [r["no"] for r in _rows]
+        for i in range(1, NSEG_MAX + 1):
             text = ""
             saved = st.get("articles") or {}
             if isinstance(saved, dict):
@@ -252,21 +260,23 @@ class LandscapePanel(tk.Frame):
             self._articles[i] = text
             self.v[f"art{i}"] = sv(f"art{i}", art.article_title(text) if text else "")
         # v1.2.3 — 구간 1~4 마다 유튜브 제목·썸네일을 따로 지정 (올릴 때 그대로 사용)
-        for i in range(1, NSEG + 1):
+        for i in range(1, NSEG_MAX + 1):
             self.v[f"yt{i}_title"] = sv(f"yt{i}_title", "")
             self.v[f"yt{i}_thumb"] = sv(f"yt{i}_thumb", "")
         # v1.4.1 — 화면에는 기본 4개만. 값이 들어 있는 칸이 더 있으면 그만큼 보여 줍니다.
+        #   v2.0.0 — 얼굴 단독 찾기로 늘어난 9~20번 자리도 함께 셉니다.
         busy = 0
-        for i in range(1, NSEG + 1):
+        for i in (self._row_ids or list(range(1, NSEG + 1))):
             if (bool(self.v[f"s{i}_on"].get()) or self.v[f"s{i}_start"].get().strip()
                     or self.v[f"s{i}_end"].get().strip()
                     or self.v.get(f"yt{i}_title").get().strip()
                     or self.v.get(f"yt{i}_thumb").get().strip()
                     or (self._articles.get(i) or "").strip()):
                 busy = i
-        self.nseg = max(4, min(NSEG, busy))
+        self.nseg = max(4, min(NSEG_MAX, busy))
         self._thumb_photos = {}
         self.article_note = tk.StringVar(value="")
+        self.face_note = tk.StringVar(value="")     # v2.0.0 — 얼굴 단독 찾기 안내
         # v1.3.2 — ▶ 1초 넘김 (느린 재생) 상태
         self.playing_text = tk.StringVar(value=lm.PLAY_LABEL_OFF)
         self._playing = False
@@ -327,6 +337,20 @@ class LandscapePanel(tk.Frame):
         self.v["얼굴인식"] = bv("얼굴인식", lm._b(S.get("얼굴인식"), True))
         self.v["얼굴유사도"] = sv("얼굴유사도", f"{_face_sim:g}")
         self._face_save_job = None
+        # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (값은 설정.ini [가로영상] 에 저장)
+        try:
+            _face_min = float(S.get("얼굴최소길이") or 60)
+        except (TypeError, ValueError):
+            _face_min = 60.0
+        self.v["얼굴단독"] = bv("얼굴단독", lm._b(S.get("얼굴단독"), False))
+        self.v["얼굴최소"] = sv("얼굴최소", f"{_face_min:g}")
+        self.v["얼굴단독늘리기"] = bv("얼굴단독늘리기", lm._b(S.get("얼굴단독늘리기"), True))
+        self._face_opt_job = None
+        # v2.0.0 — 제작 뒤 구글 드라이브로 자동 복사
+        self.v["드라이브복사"] = bv("드라이브복사", lm._b(S.get("드라이브자동복사"), False))
+        self.v["드라이브폴더"] = sv("드라이브폴더", str(S.get("드라이브폴더") or gd.DEFAULT_FOLDER))
+        self._drive_save_job = None
+        self.drive_text = tk.StringVar(value="")
         # v1.5.7 — 세부 검증·얼굴 인식 옵션은 기본으로 접어 둡니다 (구간 카드가 길어짐)
         self._adv_open = bool(st.get("adv_open", False))
         self._stu_save_job = None
@@ -354,7 +378,7 @@ class LandscapePanel(tk.Frame):
         self._watch()
         self.refresh_article_note()
         # v1.3.2 — 세 칸이 서로 맞춰지도록 지금 값으로 한 번 계산
-        for _i in range(1, NSEG + 1):
+        for _i in self._seg_ids():
             self._update_len_from_range(_i)
         # 창·탭이 사라지면 느린 재생을 안전하게 멈춥니다
         try:
@@ -882,6 +906,7 @@ class LandscapePanel(tk.Frame):
         b = card(host, "구간 자르기", "기본 4개 · ＋ 로 추가",
                  action=("🔍 기사로 찾기", self.find_by_articles))
         self._register("segment", b)
+        self.b_find_head = getattr(b, "_action_btn", None)   # v2.0.0 — 글자를 바꿔 씁니다
         b.grid_columnconfigure(0, weight=1)
         self.seg_host = tk.Frame(b, bg=CARD)
         self.seg_host.grid(row=0, column=0, sticky="ew")
@@ -899,14 +924,17 @@ class LandscapePanel(tk.Frame):
         tools.add(self.b_add_seg)
         tools.add(ttk.Button(tools, text="전체 구간", command=self.reset_range))
         tools.add(ttk.Button(tools, text="✕ 지우기", command=self.clear_segments))
+        self.b_find_tools = None
         if self._compact:               # 좁은 칸 — 한 줄에 짧게 (찾기는 카드 머리 단추)
             tools.add(ttk.Button(tools, text="📄 기사 여러 개",
                                  command=self.load_articles_bundle))
         else:
-            tools.add(ttk.Button(tools, text="🔍 기사로 구간 찾기",
-                                 command=self.find_by_articles))
+            self.b_find_tools = ttk.Button(tools, text="🔍 기사로 구간 찾기",
+                                           command=self.find_by_articles)
+            tools.add(self.b_find_tools)
             tools.add(ttk.Button(tools, text="📄 기사 여러 개",
                                  command=self.load_articles_bundle))
+        self._build_face_only_line(tools)   # v2.0.0 — 찾기 단추 바로 앞 한 줄
         tools.add(uw.BigCheck(tools, text="범위 지정 인식", variable=self.v["범위지정"],
                               bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
         self._build_adv_group(b)
@@ -918,6 +946,9 @@ class LandscapePanel(tk.Frame):
         self.l_found = tk.Label(b, textvariable=self.found_text, bg=CARD, fg=ACCENT,
                                 font=F_SMALL, anchor="w", justify="left")
         self.l_found.grid(row=5, column=0, sticky="ew")
+        self.l_face_only = tk.Label(b, textvariable=self.face_note, bg=CARD, fg=MUTED,
+                                    font=F_SMALL, anchor="w", justify="left")
+        self.l_face_only.grid(row=6, column=0, sticky="ew")
         for var, lb in ((self.article_note, self.l_art_note), (self.found_text, self.l_found)):
             var.trace_add("write", lambda *_a, lb=lb, var=var: self._hide_if_empty(lb, var))
             try:
@@ -1003,6 +1034,212 @@ class LandscapePanel(tk.Frame):
             self.l_adv.configure(text=self.adv_summary())
         except Exception:
             pass
+
+    # ------------------------------------------------------------ v2.0.0 얼굴만으로 찾기
+    FIND_FACE_TEXT = "🔍 얼굴로 구간 찾기"
+    FIND_ARTICLE_TEXT = "🔍 기사로 구간 찾기"
+    FIND_FACE_HEAD = "🔍 얼굴로 찾기"
+    FIND_ARTICLE_HEAD = "🔍 기사로 찾기"
+    FACE_ONLY_HINT = (
+        "기사 원고를 한 줄도 넣지 않아도 됩니다 — 등록한 아나운서 얼굴이 나오면 시작, "
+        "현장 화면 뒤 다시 나오면 끝 바로 직전에서 잘라 리포트를 채웁니다.")
+
+    def _build_face_only_line(self, row):
+        """[☐ 기사 없이 얼굴로만 찾기] 최소 [60]초 [☐ 찾은 만큼 늘리기] — 찾기 단추 옆 한 줄 (v2.0.0)"""
+        self.cb_face_only = uw.BigCheck(row, text="기사 없이 얼굴로만 찾기",
+                                        variable=self.v["얼굴단독"], bg=CARD, fg=TEXT,
+                                        font=F_SMALL, pady=1)
+        row.add(self.cb_face_only)
+        row.add(tk.Label(row, text="최소", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_face_min = ttk.Entry(row, textvariable=self.v["얼굴최소"], width=3,
+                                    font=F_SMALL, justify="center")
+        row.add(self.e_face_min)
+        row.add(tk.Label(row, text="초", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.cb_face_grow = uw.BigCheck(row, text="찾은 만큼 늘리기",
+                                        variable=self.v["얼굴단독늘리기"], bg=CARD, fg=TEXT,
+                                        font=F_SMALL, pady=1)
+        row.add(self.cb_face_grow)
+        for key in ("얼굴단독", "얼굴최소", "얼굴단독늘리기"):
+            try:
+                self.v[key].trace_add("write", lambda *_a: self._on_face_only_change())
+            except Exception:
+                pass
+        self._sync_face_only()
+
+    def face_only_options(self):
+        """화면의 얼굴 단독 찾기 값 → {'사용','최소','늘리기'} (범위 안으로)"""
+        try:
+            mn = float(str(self.v["얼굴최소"].get()).strip().replace("초", ""))
+        except (TypeError, ValueError):
+            mn = lm.FACE_MIN_LEN if hasattr(lm, "FACE_MIN_LEN") else 60.0
+        return {"사용": bool(self.v["얼굴단독"].get()),
+                "최소": max(5.0, min(600.0, mn)),
+                "늘리기": bool(self.v["얼굴단독늘리기"].get())}
+
+    def _on_face_only_change(self):
+        self._sync_face_only()
+        try:
+            if self._face_opt_job is not None:
+                self.after_cancel(self._face_opt_job)
+            self._face_opt_job = self.after(700, self._save_face_only)
+        except Exception:
+            self._save_face_only()
+
+    def _save_face_only(self):
+        self._face_opt_job = None
+        opt = self.face_only_options()
+        try:
+            lm.save_land_settings({"얼굴단독": opt["사용"], "얼굴최소길이": opt["최소"],
+                                   "얼굴단독늘리기": opt["늘리기"]})
+        except Exception as e:
+            try:
+                self.app.log(f"※ 얼굴 단독 찾기 설정을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+
+    def _sync_face_only(self):
+        """옵션 상태에 맞춰 찾기 단추 글자·입력 칸·안내를 바꿉니다"""
+        on = False
+        try:
+            on = bool(self.v["얼굴단독"].get())
+        except Exception:
+            return
+        for btn, (face_text, art_text) in (
+                (getattr(self, "b_find_head", None), (self.FIND_FACE_HEAD, self.FIND_ARTICLE_HEAD)),
+                (getattr(self, "b_find_tools", None), (self.FIND_FACE_TEXT, self.FIND_ARTICLE_TEXT))):
+            try:
+                btn.configure(text=(face_text if on else art_text))
+            except Exception:
+                pass
+        for w in (getattr(self, "e_face_min", None), getattr(self, "cb_face_grow", None)):
+            try:
+                w.configure(state=("normal" if on else "disabled"))
+            except Exception:
+                pass
+        try:
+            self.cb_face_only.configure(fg=(HEAD if on else TEXT))
+        except Exception:
+            pass
+        note = ""
+        if on:
+            st = {"등록": 0, "준비": False, "안내": ""}
+            try:
+                import face_anchor as fa
+                st = fa.engine_state()
+            except Exception as e:
+                st = {"등록": 0, "준비": False, "안내": f"얼굴 인식을 불러오지 못했습니다: {e}"}
+            note = self.FACE_ONLY_HINT + " " + (st.get("안내") or "")
+        try:
+            self.face_note.set(note)
+        except Exception:
+            pass
+        try:
+            self.l_face_only.grid() if note else self.l_face_only.grid_remove()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ v2.0.0 드라이브 자동 복사
+    def drive_options(self):
+        """화면의 구글 드라이브 값 → {'사용','폴더'} (설정.ini 저장 모양)"""
+        try:
+            use = bool(self.v["드라이브복사"].get())
+        except Exception:
+            use = False
+        folder = str(self.v["드라이브폴더"].get() or "").strip() or gd.DEFAULT_FOLDER
+        return {"사용": use, "폴더": folder}
+
+    def _save_drive_options(self):
+        self._drive_save_job = None
+        opt = self.drive_options()
+        try:
+            lm.save_land_settings({"드라이브자동복사": opt["사용"], "드라이브폴더": opt["폴더"]})
+        except Exception as e:
+            try:
+                self.app.log(f"※ 드라이브 설정을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+
+    def _on_drive_option_change(self):
+        try:
+            if self._drive_save_job is not None:
+                self.after_cancel(self._drive_save_job)
+            self._drive_save_job = self.after(700, self._save_drive_options)
+        except Exception:
+            self._save_drive_options()
+        self.refresh_drive_note()
+
+    def refresh_drive_note(self):
+        """연결 상태·폴더 이름을 한 줄로"""
+        try:
+            st = gd.state()
+            label = st.get("label") or ""
+            note = f"{label} · {gd.folder_label(self.drive_options()['폴더'])}"
+        except Exception as e:
+            note = f"드라이브 상태를 읽지 못했습니다: {e}"
+        try:
+            self.drive_text.set(note)
+        except Exception:
+            pass
+        return note
+
+    def connect_drive(self, quiet=False):
+        """[구글 드라이브 연결] — 브라우저 로그인 1회 (유튜브 토큰과 따로 저장)"""
+        if getattr(self.app, "busy", False):
+            if not quiet:
+                messagebox.showinfo("구글 드라이브", "지금 다른 작업이 돌고 있습니다 — 끝난 뒤에 눌러 주세요.")
+            return False
+        st = gd.state()
+        if st.get("missing"):
+            messagebox.showwarning("구글 드라이브", st.get("detail") or "구글 라이브러리가 없습니다.")
+            return False
+        ok = {"done": False, "error": ""}
+
+        def work():
+            try:
+                gd.connect(log=lambda m: self.app.q.put(f"  {m}"))
+                ok["done"] = True
+            except Exception as e:
+                ok["error"] = str(e)
+                self.app.q.put(f"  ✖ 구글 드라이브 연결 실패: {e}")
+            self.app.q.put(("call", lambda: self._after_drive_connect(ok, quiet)))
+
+        self.app.log("━━ 구글 드라이브 연결 (브라우저 로그인)")
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _after_drive_connect(self, res, quiet=False):
+        self.refresh_drive_note()
+        if res.get("done"):
+            self.app.log("  ✔ 구글 드라이브 연결 완료 — 로그인 기록은 gdrive_token.json")
+            if not quiet:
+                try:
+                    messagebox.showinfo("구글 드라이브",
+                                        "드라이브 연결이 끝났습니다.\n제작이 끝나면 "
+                                        "지정한 폴더로 MP4 를 복사합니다.")
+                except Exception:
+                    pass
+        elif not quiet:
+            try:
+                messagebox.showwarning("구글 드라이브", res.get("error") or "연결하지 못했습니다.")
+            except Exception:
+                pass
+
+    def copy_to_drive(self, made, S=None):
+        """제작 결과 → 구글 드라이브 (켜져 있을 때만) — 작업 스레드에서 부릅니다"""
+        S = S if S is not None else self.settings()
+        if not S.get("드라이브자동복사"):
+            return []
+        try:
+            self.app.q.put(("call", lambda: self.set_auto_stage("드라이브 복사 중",
+                                                               f"{len(made or [])}개 파일")))
+        except Exception:
+            pass
+        res = gd.auto_copy(made, S=S, log=lambda m: self.app.q.put(f"  {m}"),
+                           progress=lambda m: self.app.q.put(f"  {m}"),
+                           should_stop=self.app.stop_flag.is_set)
+        if res:
+            self.app.q.put(f"  · {gd.summary_line(res)}")
+        return res
 
     def _build_face_anchor(self, parent):
         """[✓] 아나운서 얼굴로 시작·끝 맞추기 · [아나운서 얼굴 등록…] (v1.5.7)
@@ -1820,6 +2057,12 @@ class LandscapePanel(tk.Frame):
           시간 칸 폭은 글자 수에 맞춰 늘어나므로 숫자가 잘리지 않습니다.
         """
         v = self.v
+        # v2.0.0 — 9번 이후 칸은 처음 만들 때 없으므로 그때 값을 만듭니다
+        for _key, _cls, _dflt in (("on", tk.BooleanVar, False), ("start", tk.StringVar, ""),
+                                  ("end", tk.StringVar, ""), ("len", tk.StringVar, "")):
+            _sk = f"s{i}_{_key}"
+            if _sk not in v:
+                v[_sk] = _cls(value=_dflt)
         row = tk.Frame(self.seg_host, bg=CARD)
         row.pack(fill="x", pady=(0, 1))
         self._seg_rows[i] = row
@@ -1941,27 +2184,40 @@ class LandscapePanel(tk.Frame):
         v[f"s{i}_len"].trace_add("write", lambda *_a, i=i: self._apply_len_to_end(i))
 
     def add_segment(self):
-        """[＋ 구간 추가] — 구간 칸을 하나 더 (최대 8개)"""
-        if self.nseg >= NSEG:
-            return
-        self.nseg += 1
-        self._add_seg_row(self.nseg)
-        self._build_seg_upload_rows(self.nseg)
+        """[＋ 구간 추가] — 구간 칸을 하나 더 (최대 MAX_SEGMENTS_FACE=20개)
+
+        v2.0.0 — 기사 없이 얼굴로 찾으면 찾은 리포트만큼 저절로 늘어납니다.
+        """
+        self.ensure_seg_rows(self.nseg + 1, force=True)
+
+    def ensure_seg_rows(self, n, force=False):
+        """구간 칸을 n개까지 늘립니다 → 새로 만든 번호 목록 (최대 20개)"""
+        n = max(1, min(NSEG_MAX, int(n)))
+        added = []
+        while self.nseg < n:
+            self.nseg += 1
+            self._add_seg_row(self.nseg)
+            self._build_seg_upload_rows(self.nseg)
+            added.append(self.nseg)
         self._update_add_button()
         self._update_seg_labels()
         for _i in range(1, self.nseg + 1):
             self._update_len_from_range(_i)
-        self.app.log(f"  · 구간 {self.nseg} 칸을 추가했습니다.")
-        try:
-            self.app.save_state()
-        except Exception:
-            pass
+        if added:
+            self.app.log(f"  · 구간 {', '.join(str(a) for a in added)} 칸을 추가했습니다.")
+            try:
+                self.app.save_state()
+            except Exception:
+                pass
+        elif force and self.nseg >= NSEG_MAX:
+            self.app.log(f"  · 구간은 {NSEG_MAX}개까지입니다.")
+        return added
 
     def _update_add_button(self):
         try:
-            full = self.nseg >= NSEG
+            full = self.nseg >= NSEG_MAX
             self.b_add_seg.configure(state=("disabled" if full else "normal"),
-                                     text=(f"구간 {NSEG}개 — 최대" if full else "＋ 구간 추가"))
+                                     text=(f"구간 {NSEG_MAX}개 — 최대" if full else "＋ 구간 추가"))
         except Exception:
             pass
 
@@ -2614,9 +2870,45 @@ class LandscapePanel(tk.Frame):
         tk.Label(b, textvariable=self.status, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left").grid(row=1, column=0, columnspan=2, sticky="ew",
                                       pady=((2, 0) if self._compact else (6, 0)))
+        self._build_drive_line(b, row=2)
         self.b_out = getattr(b, "_toggle_btn", None)
         if self._compact:
             self._out_box.grid_remove()
+
+    def _build_drive_line(self, parent, row=2):
+        """[☐ 제작 완료 후 구글 드라이브로 자동 복사] 폴더 [ ] [구글 드라이브 연결] (v2.0.0)
+
+        폴더 칸에는 **이름**(없으면 만들어 줌) 또는 드라이브에서 복사한 **폴더 주소/ID**를 넣습니다.
+        """
+        line = tk.Frame(parent, bg=CARD)
+        line.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        head = _flow(line, gap=6)
+        head.pack(fill="x")
+        self.cb_drive = uw.BigCheck(head, text="제작 완료 후 구글 드라이브로 자동 복사",
+                                    variable=self.v["드라이브복사"], bg=CARD, fg=TEXT,
+                                    font=F_SMALL, pady=1)
+        head.add(self.cb_drive)
+        row2 = _flow(line, gap=6)
+        row2.pack(fill="x", pady=(2, 0))
+        row2.add(tk.Label(row2, text="폴더", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_drive = ttk.Entry(row2, textvariable=self.v["드라이브폴더"], font=F_SMALL, width=22)
+        row2.add(self.e_drive)
+        self.b_drive = ttk.Button(row2, text="구글 드라이브 연결", command=self.connect_drive)
+        row2.add(self.b_drive)
+        row2.add(ttk.Button(row2, text="↻", width=3, command=self.refresh_drive_note))
+        self.l_drive = tk.Label(line, textvariable=self.drive_text, bg=CARD, fg=MUTED,
+                                font=F_SMALL, anchor="w", justify="left")
+        self.l_drive.pack(fill="x", pady=(2, 0))
+        try:
+            uw.bind_wrap(self.l_drive, margin=40, lo=200)
+        except Exception:
+            pass
+        for key in ("드라이브복사", "드라이브폴더"):
+            try:
+                self.v[key].trace_add("write", lambda *_a: self._on_drive_option_change())
+            except Exception:
+                pass
+        self.refresh_drive_note()
 
     def _toggle_out(self):
         """[▸ 설정] — 출력 해상도·폴더 줄을 펼치고 접습니다 (v1.4.5)"""
@@ -2789,8 +3081,9 @@ class LandscapePanel(tk.Frame):
         return lm.enabled_segments(self.segment_settings(), total)
 
     def _seg_ids(self):
-        """지금 값이 있는 구간 번호 — 화면(기본 4·최대 8)과 검사용 껍데기(1~5) 모두"""
-        have = [i for i in range(1, NSEG + 1) if f"s{i}_on" in self.v]
+        """지금 값이 있는 구간 번호 — 화면(기본 4·최대 20)과 검사용 껍데기(1~5) 모두"""
+        have = sorted(int(m.group(1)) for m in
+                      (re.fullmatch(r"s(\d+)_on", str(k)) for k in list(self.v)) if m)
         return have or list(range(1, lm.SEGMENTS + 1))
 
     def _seg_text(self, i):
@@ -3524,8 +3817,11 @@ class LandscapePanel(tk.Frame):
         self.v["video"].set(str(path))
         self.on_video_changed()
 
-    def find_by_articles(self, auto_start=False, prewords=None):
-        """기사 원고로 구간 찾기 — v1.5.6부터 녹화 중 미리 받아쓴 낱말(prewords)을 넘길 수 있음"""
+    def find_by_articles(self, auto_start=False, prewords=None, face_only=None):
+        """기사 원고로 구간 찾기 — v1.5.6부터 녹화 중 미리 받아쓴 낱말(prewords)을 넘길 수 있음
+
+        v2.0.0 — `[기사 없이 얼굴로만 찾기]` 가 켜져 있으면 기사 없이 얼굴만으로 찾습니다.
+        """
         video = self.video_path()
         if video is None:
             messagebox.showwarning("가로 영상", "먼저 원본 영상을 고르세요.")
@@ -3535,6 +3831,10 @@ class LandscapePanel(tk.Frame):
             return
         if getattr(self.app, "busy", False):
             messagebox.showinfo("가로 영상", "지금 다른 작업이 돌고 있습니다 — 끝난 뒤에 눌러 주세요.")
+            return
+        use_face = (bool(self.v["얼굴단독"].get()) if face_only is None else bool(face_only))
+        if use_face:
+            self.find_by_face(auto_start=auto_start)
             return
         articles = self.articles()
         if not articles:
@@ -3592,6 +3892,157 @@ class LandscapePanel(tk.Frame):
                 self.app.q.put(("call", lambda err=e: self._detect_failed(err)))
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------ v2.0.0 얼굴만으로 찾기
+    def face_target_slots(self, count):
+        """찾은 리포트를 넣을 구간 번호 목록
+
+        · 체크된 구간이 있으면 그 번호부터 차례대로
+        · '찾은 만큼 늘리기' 가 켜져 있으면 구간 칸을 count 개까지 늘려 그 자리에
+        · 꺼져 있으면 체크된 칸 수만큼만 (나머지 리포트는 넣지 않음)
+        """
+        opt = self.face_only_options()
+        ids = self._seg_ids()
+        checked = [i for i in ids if bool(self.v[f"s{i}_on"].get())]
+        count = max(0, int(count))
+        if opt["늘리기"]:
+            need = max(count, (max(checked) if checked else 0), 1)
+            need = min(NSEG_MAX, need)
+            self.ensure_seg_rows(need)
+            ids = self._seg_ids()
+            others = [i for i in ids if i not in checked]
+            order = sorted(checked) + others
+            return order[:count] if count else []
+        if not checked:
+            return list(ids)[:count]
+        return sorted(checked)[:count]
+
+    def find_by_face(self, auto_start=False):
+        """기사 없이 등록한 아나운서 얼굴만으로 리포트 구간을 찾습니다 (v2.0.0)"""
+        video = self.video_path()
+        if video is None:
+            messagebox.showwarning("얼굴로 구간 찾기", "먼저 원본 영상을 고르세요.")
+            return
+        if not self.app.ffmpeg:
+            messagebox.showwarning("얼굴로 구간 찾기", "ffmpeg 가 없어 영상을 훑지 못합니다.")
+            return
+        if getattr(self.app, "busy", False):
+            messagebox.showinfo("얼굴로 구간 찾기",
+                               "지금 다른 작업이 돌고 있습니다 — 끝난 뒤에 눌러 주세요.")
+            return
+        try:
+            import face_anchor as fa
+            st = fa.engine_state()
+        except Exception as e:
+            st = {"준비": False, "안내": f"얼굴 인식을 불러오지 못했습니다: {e}", "등록": 0}
+        if not st.get("준비"):
+            msg = (st.get("안내") or "아나운서 얼굴 인식을 쓸 수 없습니다.")
+            self.app.log(f"✖ 얼굴로 구간 찾기 — {msg}")
+            self.found_text.set(msg)
+            if not auto_start:
+                try:
+                    messagebox.showwarning("얼굴로 구간 찾기", msg)
+                except Exception:
+                    pass
+            return
+        S = self.settings()
+        opt = self.face_only_options()
+        self._auto_start = bool(auto_start)
+        self._found_source = "얼굴"
+        self._found = []
+        self._found_all = []
+        self._words = None
+        self._articles_used = []
+        self._gate_upload = bool(auto_start)
+        self._found_i = 0
+        self.found_text.set("")
+        self._refresh_found_button()
+        self.seg_hint.set("기사 없이 등록한 아나운서 얼굴만으로 리포트를 찾는 중… "
+                          f"(최소 {opt['최소']:.0f}초 · 영상 길이에 따라 몇 분 걸립니다)")
+        self.status.set("얼굴로 구간을 찾는 중…")
+        self.set_auto_stage("얼굴 찾는 중", f"{video.name} · 기사 없이")
+        self.app.stop_flag.clear()
+        self.app.set_busy(True, "얼굴로 구간 찾는 중…")
+        self.app.log(f"━━ 얼굴로 구간 찾기: {video.name} (기사 없이 · 최소 {opt['최소']:.0f}초)")
+
+        def work():
+            try:
+                found, info = lm.find_face_reports(
+                    self.app.ffmpeg, self.app.ffprobe, video, S,
+                    progress=lambda m: self.app.q.put(f"  {m}"),
+                    should_stop=self.app.stop_flag.is_set)
+                self.app.q.put(("call", lambda: self.apply_face_reports(found, info)))
+            except Exception as e:
+                self.app.q.put(f"✖ 얼굴 구간 찾기 실패: {e}")
+                self.app.q.put(("call", lambda err=e: self._detect_failed(err)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_face_reports(self, found, info=None):
+        """얼굴로 찾은 리포트 → 구간 칸 채우기 (찾은 만큼 칸을 늘립니다, v2.0.0)"""
+        self.app.set_busy(False)
+        info = dict(info or {})
+        rows = list(found or [])
+        if not rows:
+            self._found_all = []
+            self.found_text.set("얼굴로 찾은 리포트가 없습니다 — 최소 길이를 낮추거나 "
+                                "아나운서 얼굴 사진을 더 넣어 보세요.")
+            self.status.set("찾은 구간이 없습니다.")
+            self._auto_start = False
+            return
+        slots = self.face_target_slots(len(rows))
+        placed = []
+        self._writing_time = True
+        try:
+            for i in self._seg_ids():          # 먼저 비우고
+                self.v[f"s{i}_on"].set(False)
+                self.v[f"s{i}_start"].set("")
+                self.v[f"s{i}_end"].set("")
+            for rep, no in zip(rows, slots):
+                rep = dict(rep)
+                rep["no"] = no
+                self.v[f"s{no}_on"].set(True)
+                self.v[f"s{no}_start"].set(lm.fmt_clock(rep["start"]))
+                self.v[f"s{no}_end"].set(lm.fmt_clock(rep["end"]))
+                key = f"yt{no}_title"
+                if key in self.v and not self.v[key].get().strip():
+                    self.v[key].set(rep.get("제목") or f"리포트 {rep.get('원래번호') or no}")
+                placed.append(rep)
+        finally:
+            self._writing_time = False
+        for no in slots:
+            self._update_len_from_range(no)
+        self._found = placed
+        self._found_all = placed
+        self._update_seg_labels()
+        for rep in placed:
+            self.app.log(f"  · 구간 {rep['no']}: {lm.fmt_clock(rep['start'])} ~ "
+                         f"{lm.fmt_clock(rep['end'])} ({float(rep.get('길이') or 0):.0f}초 · 얼굴)")
+        skipped = info.get("뺀구간") or []
+        text = " · ".join(f"{r['no']}: {lm.fmt_clock(r['start'])}~{lm.fmt_clock(r['end'])}"
+                          for r in placed[:5])
+        if len(placed) > 5:
+            text += " …"
+        tail = f" · 최소 길이보다 짧아 뺨 {len(skipped)}개" if skipped else ""
+        if len(rows) > len(placed):
+            tail += f" · 칸이 모자라 {len(rows) - len(placed)}개는 넣지 않음"
+        self.found_text.set(f"얼굴로 찾은 리포트 {len(placed)}개 — {text}{tail}. "
+                            "미리보기로 확인하고 [16:9 제작 시작]을 누르세요.")
+        self.status.set(f"구간 {len(placed)}개를 채웠습니다.")
+        if placed:
+            try:
+                self.pv_row.set(int(slots[0]))
+                self.set_basis(int(slots[0]), "시작")
+                self.set_scrub(float(placed[0]["start"]))
+            except Exception:
+                pass
+        self._refresh_found_button()
+        self.app.schedule_preview()
+        if getattr(self, "_auto_start", False):
+            self._auto_start = False
+            self.app.log("  · 얼굴로 구간을 찾았습니다 — 16:9 제작을 이어서 시작합니다")
+            self.start()
+
 
     def _detect_failed(self, e):
         """받아쓰기·분석이 아예 안 됐을 때 — 이유를 화면·기록에 남기고 직접 입력을 안내 (v1.4.4)"""
@@ -3763,7 +4214,7 @@ class LandscapePanel(tk.Frame):
         style = {v: k for k, v in STYLE_LABELS.items()}.get(self.v["style"].get(), "박스")
         S = lm.load_land_settings()
         segs = self.segment_settings()
-        first = next((segs[f"구간{i}시작"] for i in range(1, NSEG + 1)
+        first = next((segs[f"구간{i}시작"] for i in range(1, NSEG_MAX + 1)
                       if segs[f"구간{i}사용"]), "")
         try:
             first_sec = lm.parse_timecode(first) if first else 0.0
@@ -3787,7 +4238,7 @@ class LandscapePanel(tk.Frame):
                              "private"),
             "유튜브설명": self.v["desc"].get().strip(),
             "유튜브태그": self.v["tags"].get().strip(),
-            **{f"기사{i}": (self._articles.get(i) or "") for i in range(1, NSEG + 1)},
+            **{f"기사{i}": (self._articles.get(i) or "") for i in range(1, NSEG_MAX + 1)},
             "썸네일": getattr(self.app, "thumb_file", "") or "",
             "NLE내보내기": bool(getattr(self, "v_nle", None) and self.v_nle.get()),
         })
@@ -3816,6 +4267,14 @@ class LandscapePanel(tk.Frame):
         face = self.face_options()
         S["얼굴인식"] = bool(face["사용"])
         S["얼굴유사도"] = face["유사도"]
+        # v2.0.0 — 기사 없이 얼굴만으로 찾기 · 제작 뒤 드라이브 자동 복사
+        fo = self.face_only_options()
+        S["얼굴단독"] = bool(fo["사용"])
+        S["얼굴최소길이"] = fo["최소"]
+        S["얼굴단독늘리기"] = bool(fo["늘리기"])
+        dr = self.drive_options()
+        S["드라이브자동복사"] = bool(dr["사용"])
+        S["드라이브폴더"] = dr["폴더"]
         # v1.4.0 — 쇼츠 탭의 [편집] 옵션(무음 컷·음량·출력 검증)을 함께 넘깁니다
         try:
             main = self.app.settings() if hasattr(self.app, "settings") else {}
@@ -3840,7 +4299,7 @@ class LandscapePanel(tk.Frame):
         out = {k: (bool(var.get()) if isinstance(var, tk.BooleanVar) else var.get())
                for k, var in self.v.items()}
         # v1.4.0 — 기사 원고(여러 줄)는 창설정.json 에 그대로 담아 둡니다
-        out["articles"] = {str(i): (self._articles.get(i) or "") for i in range(1, NSEG + 1)}
+        out["articles"] = {str(i): (self._articles.get(i) or "") for i in range(1, NSEG_MAX + 1)}
         # v1.5.7 — 세부 옵션 접기/펴기 상태
         out["adv_open"] = bool(getattr(self, "_adv_open", False))
         return out
@@ -3917,8 +4376,10 @@ class LandscapePanel(tk.Frame):
                 if auto_pub:            # 화면 변수는 여기서 읽지 않습니다 (시작할 때 값을 담아 둠)
                     self.app.q.put(("call", lambda: self.set_auto_stage("업로드 중",
                                                                        f"구간 {len(made)}개")))
+                # v2.0.0 — 켜져 있으면 제작이 끝난 MP4 를 드라이브로 먼저 복사합니다
+                drive_ups = self.copy_to_drive(made, S) if S.get("드라이브자동복사") else []
                 ups = self.upload_made(made, S) if auto_pub else []
-                self.app.q.put(("call", lambda: self.done(made, ups)))
+                self.app.q.put(("call", lambda: self.done(made, ups, drive_ups)))
             except Exception as e:
                 self.app.q.put(f"✖ 실패: {e}")
                 self.app.q.put(("call", lambda: self.done([], [])))
@@ -4079,7 +4540,8 @@ class LandscapePanel(tk.Frame):
         self._gate_upload = False
         return ups
 
-    def done(self, made, uploads):
+    def done(self, made, uploads, drive=None):
+        drive = list(drive or [])
         # v1.5.1 — AUTO 모드면 결과를 AUTO 바·상태 줄·진행 기록에 남기고 다시 대기로
         try:
             if bool(self.v["watch"].get()):
@@ -4088,6 +4550,8 @@ class LandscapePanel(tk.Frame):
                 tail = (f"저장 {len(made or [])}개" if made else "저장된 파일 없음")
                 if uploads:
                     tail += f" · 업로드 성공 {ok} · 실패 {bad}"
+                if drive:
+                    tail += " · " + gd.summary_line(drive)
                 self.app.set_auto_status("완료" if made else "오류", tail)
                 self.app.set_busy(False)
                 return
@@ -4121,6 +4585,21 @@ class LandscapePanel(tk.Frame):
             bad_n = len(uploads) - ok_n
             self.app.log(f"  · 유튜브 업로드 결과: 성공 {ok_n} · 실패 {bad_n}"
                          + (" — 실패한 구간의 파일은 완성 폴더에 그대로 있습니다" if bad_n else ""))
+        # v2.0.0 — 드라이브 복사 결과
+        if drive:
+            ok_n = sum(1 for u in drive if u.get("ok"))
+            self.app.log(f"  · {gd.summary_line(drive)}")
+            for u in drive:
+                if u.get("ok"):
+                    self.app.log(f"  ✔ 드라이브 복사: {Path(u.get('path') or '').name}"
+                                 + (f" → {u.get('link')}" if u.get("link") else ""))
+                else:
+                    self.app.log(f"  ✖ 드라이브 복사 실패: {u.get('error')}")
+            try:
+                self.status.set(self.status.get() + f" · 드라이브 {ok_n}/{len(drive)}")
+            except Exception:
+                pass
+            self.refresh_drive_note()
 
 
 # v1.5.1 — 썸네일 기본 글꼴: 눈에 띄는 배달의민족 주아체(없으면 검은고딕·도현 같은 굵은 글꼴)

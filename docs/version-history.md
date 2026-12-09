@@ -4,6 +4,7 @@
 
 | 버전 | 날짜 | 한 줄 요약 | 검사 |
 | --- | --- | --- | --- |
+| v2.0.0 | 2026-12-09 | **기사 없이 얼굴만으로 리포트 찾기** — `[☐ 기사 없이 얼굴로만 찾기]` + 최소 길이(기본 60초) + `[☐ 찾은 만큼 늘리기]`, F_i 등장 → F_(i+1) 0.06초 전 구간 생성·0.2초 정밀 보정·최소/최대 길이 처리, 리포트가 4개보다 많으면 구간 칸을 20개까지 늘려 전부 채움(체크한 칸만 채우는 모드 포함), AUTO `land_face` / **구글 드라이브 자동 복사**(gdrive_copy.py — 유튜브와 같은 OAuth 인증키, `gdrive_token.json` 분리, `include_granted_scopes` 미전송, `drive.file` 만, Resumable 8MB, 같은 이름 덮어쓰기, 이름/ID·URL 폴더) | tests_v200 |
 | v1.5.7 | 2026-12-09 | **기사 시간대 중복 차단** — 앞 구간과 5초 또는 20% 넘게 겹치는 자리는 다음 기사 후보에서 제외, 전체 재탐색도 앞 구간을 뺀 음성에서만, 다른 시간대가 없으면 `찾음=False`("앞 구간과 겹쳐 제외됨" + 다른 시간대 후보만). 2차 검증·스튜디오 보정은 앞 구간 끝·뒤 구간 시작을 절대 침범하지 않고, `tidy_found` 가 끝이 물린 구간은 잘라내고 시작점이 겹친 중복은 뒤 기사를 못 찾음으로 내려 **겹친 구간 0건** 보장 / **아나운서 얼굴 인식**(face_anchor.py — OpenCV YuNet+SFace ONNX, dlib 불필요, 모델 0.2+37MB 첫 사용 자동 내려받기, `아나운서_얼굴/` 등록 사진은 배포·저장소 제외) — **얼굴 나오면 시작 · 다시 나오면 끝 바로 직전**(0.06초 앞), 앞 12초/뒤 25초 훑기, 리포트 최소 길이·인접 구간 경계와 결합, 엔진·등록 없으면 스튜디오 보정으로 안전 폴백 / **세부 옵션 접기** — 오프닝·2차 검증·스튜디오·얼굴을 `[▶ 세부 검증·얼굴 인식 옵션 열기]` 하나로 묶어 기본 접힘 + 한 줄 요약 `오프닝 ON · 2차검증 80~300초 · 스튜디오 ON · 얼굴 0장` | tests_v157 |
 | v1.5.6 | 2026-12-09 | OBS 녹화 중 실시간 분석 — 파일이 커지는 동안 30초씩 증분 받아쓰기(끝 2.5초 여유) → 크기 4초 불변 시 종료 판정 → 남은 끝부분 마저 인식 → 미리 받아쓴 낱말로 기사 매칭(음성 인식 대기 ~0) → 2차 검증 → 자르기 → 유튜브. AUTO 바에 `🔴 녹화 중 실시간 받아적기 (04:30까지 · 누적 N단어)` · `📄 기사 분석 중` · `🔍 2차 검증 중` · `✂️ 구간 자르기` · `✅ 완료` 표시, mkv·ts·분할mp4 지원 안내 / 스튜디오(앵커) 화면 감지(numpy·Pillow — 사람 높이 비중 50% 이상·좌/중앙·피부톤·배경 고정) 로 기사 끝은 스튜디오 전환 직전, 시작은 스튜디오 화면부터 보정(1/25초 정밀), 구간 카드 `[✓ 스튜디오 화면 경계 보정] 사람 비중 [50]% [✓ 시작도 스튜디오 화면부터]` | tests_v156 |
 | v1.5.5 | 2026-12-09 | 선택형 음성 엔진 — Whisper(기본) 유지 + Cohere Transcribe 2.0(2.15B) / 2.0 Nano(0.45B) 추가. 말자막 카드 `음성 엔진` 콤보(쇼츠·16:9 공유, 설정.ini `[자막] 음성엔진`), 공식 `apply_transcription_request`→`generate(return_alignment_logits)`→`align_word_timestamps` 로 단어 타임스탬프를 받아 `[(시작, 끝, 글자)]` 로 변환, 120초 창 나누기·창 offset 합산, 실패 시 Whisper 폴백, torch·transformers 는 설치 파일에 묶지 않고 `~/.shortmaker_cohere_venv` 워커로 실행 + [Cohere 환경 설치] · `python bootstrap.py --cohere-env`, 기사 힌트 프롬프트·2단계 인식 미지원 안내 | tests_v155 |
@@ -33,6 +34,35 @@
 | v1.1.0 | 2026-12-02 | 탭 3개(쇼츠·16:9·썸네일) · 가로 영상 편집 · 썸네일 14종 · 장면 자동 추출 | — |
 | v1.0.4 | 2026-12-02 | 사진 배경(cover) · 미리보기와 결과 픽셀 일치 | — |
 | v1.0.3 | 2026-12-02 | 유튜브 링크로 받기 · 화면 2단/3단 · 마우스 휠 오작동 수정 | — |
+
+## v2.0.0 — 2026-12-09
+
+### 1) 기사 없이 얼굴만으로 리포트 찾기 (face_anchor.py · landscape_maker.py · mode_ui.py)
+- `FACE_MIN_LEN = 60` · `FACE_MAX_LEN = 300` · `FACE_MAX_REPORTS = 20` · `REFINE_FPS = 5`(0.2초) · `REFINE_SPAN = 1.5`.
+- `build_reports(runs, total, min_len, max_len, limit)` — F_i 시작 ~ F_(i+1) 시작-0.06초, 최소 미만 제외, 최대 초과는 상한.
+- `refine_reports(...)` — 경계 앞뒤 1.5초를 초당 5장으로 다시 훑어 시작=얼굴 첫 등장, 끝=재등장-0.06초, 겹침 정리.
+- `face_only_find(...)` — 영상 전체(또는 '첫 구간 최소 시각' 이후) 스캔 → 리포트·뺀 구간·안내.
+- `landscape_maker.find_face_reports(...)` — 설정(얼굴최소길이·얼굴최대길이·얼굴스캔간격·얼굴유사도)으로 찾아
+  `find_articles` 와 같은 모양(`no·start·end·제목='리포트 N'·찾음`)으로 돌려줌.
+- 화면: `[☐ 기사 없이 얼굴로만 찾기] 최소 [60]초 [☐ 찾은 만큼 늘리기]` 한 줄, 단추 글자 자동 전환
+  (`🔍 기사로 찾기` ↔ `🔍 얼굴로 찾기`), 엔진 미준비 시 즉시 안내, `apply_face_reports` 가 구간을 채우고
+  필요하면 `ensure_seg_rows` 로 20개까지 늘림, 제목이 비면 `리포트 N`.
+- AUTO: `watcher.plan_action(..., face_only=True)` → `land_face` → `find_by_face(auto_start=True)`.
+
+### 2) 구간 칸 동적 확장 (MAX_SEGMENTS_FACE = 20)
+- `segment_count(S)` — 9~20번은 켜져 있거나 시각이 적혀 있을 때만 화면에 나옴(기존 8칸 동작 그대로).
+- `slot_key_ok` 로 `구간9사용/시작/끝` 까지 설정.ini 에 저장·복원, `_seg_ids()` 는 v 키를 그대로 훑음.
+
+### 3) 구글 드라이브 자동 복사 (gdrive_copy.py)
+- `SCOPES = [".../auth/drive.file"]` 하나. `connect()` 는 `run_local_server(port=0, ...)` 만 호출하고
+  `include_granted_scopes` 를 넘기지 않음. 토큰은 `gdrive_token.json`(유튜브 토큰과 분리).
+- `resolve_folder` — 이름이면 찾고 없으면 만들기, ID/URL 이면 `files().get` 으로 확인(안 보이면 안내 후 중단).
+- `upload_file` — `MediaFileUpload(resumable=True, chunksize=8MB)` + `next_chunk()` 진행률,
+  같은 이름이 있으면 `files().update` 로 덮어쓰기.
+- `copy_files` / `auto_copy(made, S)` — 한 파일이 실패해도 계속, 결과 요약 `summary_line`.
+- 화면: [출력] 카드 `[☐ 제작 완료 후 구글 드라이브로 자동 복사] 폴더 [ ] [구글 드라이브 연결] [↻]`,
+  제작(`start`)·AUTO 모두 `copy_to_drive` → `done(made, ups, drive_ups)` 에서 기록·상태 표시.
+- 배포: `gdrive_copy.py` 를 두 spec·설치 목록에 추가, `build_check.py` 가 `gdrive_token*.json`·`구글드라이브_토큰*.json` 차단.
 
 ## v1.5.7 — 2026-12-09
 
