@@ -44,9 +44,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.7 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0"), bi.VERSION)
+    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.7", "v1.5.7" in text_of("README.md"))
     check("사용법에 v1.5.7", "v1.5.7" in text_of("사용법.txt"))

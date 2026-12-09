@@ -57,14 +57,14 @@ def no_overlap(rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.0 · 문서 · 릴리즈 노트 · 설정.ini 새 키")
-    check("APP_VERSION = 2.0.0", sm.APP_VERSION == "2.0.0", sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0", bi.VERSION == "2.0.0", bi.VERSION)
+    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
-    check("README 제목 v2.0.0", "v2.0.0" in text_of("README.md").splitlines()[0],
+    check("README 제목 v2.0.x", "v2.0." in text_of("README.md").splitlines()[0],
           text_of("README.md").splitlines()[0])
-    check("사용법 v2.0.0", "쇼츠 메이커 v2.0.0 사용법" in text_of("사용법.txt"))
-    check("맥_사용법 v2.0.0", "v2.0.0" in text_of("맥_사용법.txt"))
+    check("사용법 v2.0.x", "쇼츠 메이커 v2.0." in text_of("사용법.txt"))
+    check("맥_사용법 v2.0.x", "v2.0." in text_of("맥_사용법.txt"))
     check("버전 이력 표에 v2.0.0", "| v2.0.0 |" in text_of("docs/version-history.md"))
     check("릴리즈 노트 파일", (HERE / "docs/release-notes-v2.0.0.md").is_file())
     note = text_of("docs/release-notes-v2.0.0.md")

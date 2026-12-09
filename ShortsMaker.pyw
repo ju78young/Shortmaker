@@ -812,9 +812,23 @@ class App:
         style.map("TRadiobutton", background=[("active", CARD)])
         style.configure("TProgressbar", background=ACCENT, troughcolor="#dfe5ee", bordercolor=LINE,
                         lightcolor=ACCENT, darkcolor=ACCENT)
-        style.configure("Treeview", font=(FONT_NAME, 12), rowheight=30, background="#ffffff",
-                        fieldbackground="#ffffff", foreground=TEXT)
-        style.configure("Treeview.Heading", font=(FONT_NAME, 12, "bold"), padding=(6, 6))
+        # v2.0.1 — 표(Treeview) 줄 높이를 글자 높이에서 계산합니다.
+        #   예전에는 rowheight=30 으로 고정이라, 배율 125~150% 노트북에서는 글자가
+        #   위아래로 반쯤 잘렸습니다(16인치 노트북 화면 사진으로 확인).
+        try:
+            import tkinter.font as _tkfont
+            tv_font = _tkfont.Font(family=FONT_NAME, size=12)
+            tv_head = _tkfont.Font(family=FONT_NAME, size=12, weight="bold")
+            line = int(tv_font.metrics("linespace"))          # 지금 배율의 한 줄 높이
+            style.configure("Treeview", font=tv_font,
+                            rowheight=max(self.px(30), line + self.px(8)),
+                            background="#ffffff", fieldbackground="#ffffff", foreground=TEXT)
+            style.configure("Treeview.Heading", font=tv_head,
+                            padding=(self.px(8), self.px(5)))
+        except Exception:
+            style.configure("Treeview", font=(FONT_NAME, 12), rowheight=30,
+                            background="#ffffff", fieldbackground="#ffffff", foreground=TEXT)
+            style.configure("Treeview.Heading", font=(FONT_NAME, 12, "bold"), padding=(6, 6))
 
     def px(self, value):
         """96dpi 기준으로 적은 픽셀 값을 지금 화면 배율에 맞춰 키운다 (4K 화면 대비)"""
@@ -843,10 +857,71 @@ class App:
         tk.Label(head, text="■ " + title, bg=CARD_HEAD, fg=HEAD, font=F_HEAD,
                  anchor="w").pack(side="left", padx=(13, 0), pady=(8, 7))
         if hint:
+            # v2.0.1 — 설명 칸을 남는 폭만큼 늘리고 그 폭에서 줄을 바꿉니다.
+            #   예전에는 wraplength=300 고정이라 배율 150% 노트북에서 두 줄로 꺾이며
+            #   제목과 겹쳐 보였습니다.
             lb = tk.Label(head, text=hint, bg=CARD_HEAD, fg=MUTED, font=F_SMALL,
-                          anchor="w", justify="left", wraplength=300)
-            lb.pack(side="left", padx=(10, 12), pady=(10, 2))
+                          anchor="w", justify="left", wraplength=self.px(300))
+            lb.pack(side="left", padx=(10, 12), pady=(10, 2), fill="x", expand=True)
+            self._auto_wrap(lb)
         return head
+
+    def _wrap_self(self, label):
+        """칸 너비에 맞춰 저절로 줄을 바꾸는 안내 글 (v2.0.1 — 스크롤칸이 아닌 곳용)"""
+        def on_configure(e, lb=label):
+            try:
+                want = max(self.px(80), int(e.width) - 2)
+                cur = int(str(lb.cget("wraplength") or 0).strip() or 0)
+                if abs(cur - want) > 6:
+                    lb.configure(wraplength=want)
+            except Exception:
+                pass
+        try:
+            label.bind("<Configure>", on_configure, add="+")
+        except Exception:
+            pass
+        return label
+
+    def _auto_wrap(self, label):
+        """설명 글자가 자기 칸의 실제 폭에 맞춰 줄을 바꾸게 (v2.0.1)
+
+        제목·단추가 자리를 다 써서 설명 칸이 아주 좁으면 두세 줄로 꺾여
+        잘리는 대신 설명을 접어 둡니다(창을 다시 넓히면 돌아옵니다).
+        """
+        head = label.master
+        opts = {"side": "left", "padx": (10, 12), "pady": (10, 2), "fill": "x", "expand": True}
+        state = {"on": True}
+
+        def fit(_e=None):
+            try:
+                if not head.winfo_exists() or not label.winfo_exists():
+                    return
+                avail = head.winfo_width() - self.px(38)
+                for ch in head.winfo_children():
+                    if ch is label or not ch.winfo_manager():
+                        continue
+                    avail -= ch.winfo_reqwidth()
+                if avail < self.px(150):
+                    if state["on"]:
+                        state["on"] = False
+                        label.pack_forget()
+                else:
+                    if not state["on"]:
+                        state["on"] = True
+                        label.pack(**opts)
+                    want = max(self.px(90), int(avail) - self.px(8))
+                    cur = int(str(label.cget("wraplength") or 0).strip() or 0)
+                    if abs(cur - want) > 6:
+                        label.configure(wraplength=want)
+            except Exception:
+                pass
+
+        try:
+            head.bind("<Configure>", fit, add="+")
+            fit()
+        except Exception:
+            pass
+        return label
 
     def hint(self, body, r, text, row_span=1):
         """카드 아래쪽 설명글 — 창 폭에 맞춰 저절로 줄바꿈"""
@@ -911,11 +986,15 @@ class App:
         except Exception:
             pass
 
-    def path_row(self, body, r, text, var, browse, clear=False):
+    def path_row(self, body, r, text, var, browse, clear=False, clear_cmd=None,
+                 clear_text="🧹 목록 지우기"):
         self.label(body, r, text)
         f = tk.Frame(body, bg=CARD)
         f.grid(row=r, column=1, columnspan=2, sticky="ew", pady=5)
-        if clear:
+        if clear_cmd is not None:
+            # v2.0.1 — 잡고 있던 원본 영상을 놓아 주는 단추 (사용자 요청)
+            ttk.Button(f, text=clear_text, command=clear_cmd).pack(side="right", padx=(5, 0))
+        elif clear:
             ttk.Button(f, text="✕", width=3, command=lambda: var.set("")).pack(side="right", padx=(5, 0))
         ttk.Button(f, text="찾기", command=browse).pack(side="right", padx=(8, 0))
         ttk.Entry(f, textvariable=var, font=F_INPUT, width=6).pack(side="left", fill="x",
@@ -931,6 +1010,11 @@ class App:
         self._build_view(self.mode)
         self._show_host(self.mode)
         self._sync_modebar()
+        # v2.0.1 — 창 폭이 정해진 뒤 위 막대·탭 줄을 한 번 더 폭에 맞춘다
+        try:
+            self.root.after(180, self._refit_bars)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 탭 (v1.2.0)
     def _modebar(self):
@@ -953,6 +1037,9 @@ class App:
             self.mode_buttons[key] = b
         tk.Label(inner, text=hint, bg="#dfe6f0", fg=MUTED, font=F_SMALL).pack(side="left",
                                                                              padx=(8, 0))
+        # v2.0.1 — 탭 설명은 지금 탭 것으로 보여 주고, 좁으면 접습니다
+        self.l_tab_hint = inner.winfo_children()[-1]
+        self.tab_inner = inner
         self.l_mode_hint = tk.Label(bar, text="", bg="#dfe6f0", fg=HEAD,
                                     font=(FONT_NAME, 11, "bold"))
         # 넓은 창에서만 (좁으면 탭 옆 안내와 겹쳐 오른쪽 단추를 밀어냄) — v1.4.6
@@ -966,6 +1053,13 @@ class App:
         self.l_gpu_note = tk.Label(bar, textvariable=self.v_gpu_note, bg="#dfe6f0", fg=MUTED,
                                    font=F_SMALL, anchor="e", justify="right")
         self.l_gpu_note.pack(side="right", padx=(0, 10))
+        # v2.0.1 — 상태 글이 나중에 채워져도 폭에 맞춰 다시 접도록
+        try:
+            self.v_gpu_note.trace_add("write", lambda *a: self.root.after(30, self._refit_bars))
+        except Exception:
+            pass
+        # v2.0.1 — 탭 줄도 창 폭에 맞춰 접었다 펴기 위해 자리를 기억해 둡니다
+        self._remember_packs()
 
     def open_help(self):
         """[? 도움말] — 화면에 긴 설명을 늘어놓는 대신 사용법 파일을 연다
@@ -996,6 +1090,7 @@ class App:
                  "thumb": "로컬 모델 · 외부 AI 없음", "yt": "계정 연결 · 업로드 기본값 · 발행"}
         try:
             self.l_mode_hint.configure(text=hints.get(self.mode, ""))
+            self.l_tab_hint.configure(text=hints.get(self.mode, ""))
             self.b_layout_open.configure(
                 state="normal" if self.mode in ("shorts", "land") else "disabled")
         except Exception:
@@ -1136,6 +1231,11 @@ class App:
             return view
         self._sync_modebar()
         self._layout_preview(force=True, redraw=False)
+        # v2.0.1 — 탭을 바꾸면 아래 줄이 새로 만들어지므로 폭에 다시 맞춘다
+        try:
+            self.root.after(90, self._refit_bars)
+        except Exception:
+            pass
         # v1.4.8 — 새로 만들었을 때와 같은 자리로 경계선을 다시 잡아 준다
         self.root.after(120, lambda: self._place_sash(redraw=False))
         self.root.after(260, lambda: self._place_log_sash(redraw=False))
@@ -2361,10 +2461,10 @@ class App:
                                       font=F_BODY)
         self.cb_preset.pack(side="left", padx=(8, 6))
         self.cb_preset.bind("<<ComboboxSelected>>", lambda _e: self.on_preset_pick())
-        ttk.Button(left, text="현재 설정 저장",
-                   command=self.save_current_preset).pack(side="left", padx=2)
-        ttk.Button(left, text="삭제", width=6,
-                   command=self.delete_current_preset).pack(side="left", padx=2)
+        self.b_preset_save = ttk.Button(left, text="현재 설정 저장", command=self.save_current_preset)
+        self.b_preset_save.pack(side="left", padx=2)
+        self.b_preset_del = ttk.Button(left, text="삭제", width=6, command=self.delete_current_preset)
+        self.b_preset_del.pack(side="left", padx=2)
 
         right = tk.Frame(bar, bg=CARD)
         right.pack(side="right", padx=(6, self.px(12)), pady=(5, 4))
@@ -2386,6 +2486,8 @@ class App:
             pass
         self.b_gpulibs = ttk.Button(right, text="GPU 라이브러리 받기",
                                     command=self.install_gpu_libs)
+        # v2.0.1 — 창 폭에 따라 접었다 펴기 위해 지금 놓인 자리를 기억해 둡니다
+        self._remember_packs()
 
     # ------------------------------------------------------------ 업데이트 확인 (v1.3.0)
     def check_update(self):
@@ -2573,51 +2675,208 @@ class App:
             pass
 
     def _on_topbar_configure(self, e):
-        """창이 좁아지면 배지·상세 상태·후원 단추를 차례로 감춰 오른쪽이 잘리지 않게 (v1.4.6)"""
-        w = getattr(e, "width", 0)
-        if not w or w < 200:
+        """창이 좁아지면 위 막대 항목을 차례로 접어 아무것도 잘리지 않게 (v1.4.6 → v2.0.1)
+
+        v2.0.1 — 예전에는 1560·1080 같은 기준선만 보고 '레이아웃' 글자를 감추도록
+        적어 두었지만 그 값이 실제로는 쓰이지 않아, 배율 125~150% 노트북에서는
+        단추 글자가 잘렸습니다. 이제는 실제로 필요한 폭을 재어 모자랄 때만
+        덜 중요한 것부터 접습니다.
+        """
+        w = int(getattr(e, "width", 0) or 0)
+        if not w or w < 200 or getattr(self, "_fitting", False):
             return
-        u = getattr(self, "ui", 1.0)
-        compact = w < 1560 * u       # 제작자·인증 배지 감춤 (프리셋 자리 확보)
-        tight = w < 1560 * u         # 긴 상태 안내·후원 단추는 넓은 창에서만
-        ultra = w < 1080 * u         # '레이아웃' 글자도 감춤 (2단/3단 단추만 남김)
-        wide = w >= 1600 * u         # 모드 안내(세로 1080x1920)는 아주 넓을 때만
-        if getattr(self, "_tb_compact", None) != compact:
-            self._tb_compact = compact
-            for wdg in (getattr(self, "l_credit", None), getattr(self, "l_license", None)):
-                if wdg is None:
-                    continue
-                try:
-                    if compact:
-                        wdg.pack_forget()
-                    else:
-                        wdg.pack(side="left", padx=(0, 18), pady=(7, 0), before=self.l_preset)
-                except Exception:
-                    pass
-        if getattr(self, "_tb_tight", None) != tight:
-            self._tb_tight = tight
-            for wdg, side, pad in ((getattr(self, "l_gpu_note", None), "right", (0, 10)),
-                                   (getattr(self, "b_sponsor", None), "right", (0, 10))):
-                if wdg is None:
-                    continue
-                try:
-                    if tight:
-                        wdg.pack_forget()
-                    elif wdg is getattr(self, "l_gpu_note", None) and \
-                            getattr(self, "b_layout_open", None) is not None:
-                        wdg.pack(side=side, padx=pad, before=self.b_layout_open)
-                    else:
-                        wdg.pack(side=side, padx=pad)
-                except Exception:
-                    pass
-        if getattr(self, "_tb_wide", None) != wide:
-            self._tb_wide = wide
+        self._fitting = True
+        try:
+            if e.widget is getattr(self, "tb", None):
+                self._fit_topbar(w)
+            elif e.widget is getattr(self, "modebar", None):
+                self._fit_modebar(w)
+        except Exception:
+            pass
+        finally:
+            self._fitting = False
+
+    # ------------------------------------------------ v2.0.1 폭에 맞추기
+    @staticmethod
+    def _save_pack(wdg):
+        try:
+            info = dict(wdg.pack_info())
+            info.pop("in", None)
+            wdg._pack_saved = info
+        except Exception:
+            pass
+
+    def _remember_packs(self):
+        """접었다 펴기를 위해 자금 놓인 자리(pack 옵션)를 기억해 둔다"""
+        for wdg in (getattr(self, "l_credit", None), getattr(self, "l_license", None),
+                    getattr(self, "l_preset", None), getattr(self, "b_preset_save", None),
+                    getattr(self, "b_preset_del", None), getattr(self, "l_gpu_note", None),
+                    getattr(self, "b_sponsor", None), getattr(self, "b_layout_open", None),
+                    getattr(self, "l_tab_hint", None), getattr(self, "l_mode_hint", None),
+                    getattr(self, "b_help", None), getattr(self, "cb_preset", None)):
+            if wdg is None:
+                continue
+            self._save_pack(wdg)
+
+    @staticmethod
+    def _pack_show(wdg, show):
+        """기억해 둔 자리에 그대로 다시 놓거나(show) 접는다"""
+        if wdg is None:
+            return
+        try:
+            if not show:
+                if wdg.winfo_manager():
+                    wdg.pack_forget()
+                return
+            if wdg.winfo_manager():
+                return
+            info = getattr(wdg, "_pack_saved", None)
+            if info is None:
+                return
+            nxt = None
             try:
-                if wide:
-                    self.l_mode_hint.pack(side="left", padx=(10, 0),
-                                          before=getattr(self, "b_layout_open", None))
-                else:
-                    self.l_mode_hint.pack_forget()
+                sibs = wdg.master.winfo_children()
+                for s in sibs[sibs.index(wdg) + 1:]:
+                    if s.winfo_manager():
+                        nxt = s
+                        break
+            except Exception:
+                nxt = None
+            opts = dict(info)
+            if nxt is not None:
+                opts["before"] = nxt
+            wdg.pack(**opts)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _pack_w(wdg):
+        """그 위젯이 차지하는 폭(바깥 여백 포함)"""
+        if wdg is None or not wdg.winfo_manager():
+            return 0
+        try:
+            info = wdg.pack_info()
+            pad = info.get("padx", 0)
+            pad = sum(int(v) for v in pad) if isinstance(pad, (tuple, list)) else int(pad)
+        except Exception:
+            pad = 0
+        try:
+            return int(wdg.winfo_reqwidth()) + pad
+        except Exception:
+            return 0
+
+    def _refit_bars(self):
+        """창 폭이 정해진 뒤 위 막대·탭 줄·아래 줄을 한 번더 폭에 맞춥니다 (v2.0.1)"""
+        if getattr(self, "_fitting", False):
+            return
+        for bar, fn in ((getattr(self, "tb", None), self._fit_topbar),
+                        (getattr(self, "modebar", None), self._fit_modebar)):
+            try:
+                w = int(bar.winfo_width()) if bar is not None else 0
+                if w > 200:
+                    fn(w)
+            except Exception:
+                pass
+        try:
+            bar = getattr(self, "bottombar", None)
+            if bar is not None and bar.winfo_width() > 200:
+                self._fit_bottombar(bar.winfo_width())
+        except Exception:
+            pass
+
+    def _fit_topbar(self, width):
+        """위 줄 — 폭이 모자라면 덜 중요한 것부터 접는다 (v2.0.1)"""
+        left = getattr(self, "tb_left", None)
+        right = getattr(self, "tb_right", None)
+        if left is None or right is None:
+            return
+        avail = int(width) - self.px(4)
+        # 측정은 늘 '다 보이는 긴 글자' 상태에서 시작합니다(상태가 흔들리지 않게)
+        try:
+            self.b_update.configure(text="🔄 업데이트 확인")
+        except Exception:
+            pass
+        order = [getattr(self, "l_credit", None), getattr(self, "l_license", None),
+                 getattr(self, "b_sponsor", None),
+                 getattr(self, "l_preset", None), getattr(self, "b_preset_del", None),
+                 getattr(self, "b_preset_save", None)]
+
+        def need():
+            """두 틀의 자식 폭을 직접 더합니다 (틀 자체의 reqwidth 는 늦게 갱신되어 부정확)"""
+            total = 0
+            for frame in (left, right):
+                try:
+                    pad = frame.pack_info().get("padx", 0)
+                    total += sum(int(v) for v in pad) if isinstance(pad, (tuple, list)) else int(pad)
+                except Exception:
+                    pass
+                for ch in frame.winfo_children():
+                    if ch.winfo_manager() == "pack":
+                        total += self._pack_w(ch)
+            return total
+
+        for wdg in order:                    # 다 편 상태에서 재기 시작
+            self._pack_show(wdg, True)
+        n = need()
+        for wdg in order:
+            if n <= avail or wdg is None:
+                break
+            self._pack_show(wdg, False)
+            n = need()
+        # 그래도 모자라면 단추 글자를 줄입니다
+        short = n > avail
+        try:
+            self.b_update.configure(text="🔄 확인" if short else "🔄 업데이트 확인")
+        except Exception:
+            pass
+
+    def _fit_modebar(self, width):
+        """탭 줄 — 폭이 모자라면 탭 설명부터 접는다 (v2.0.1)"""
+        inner = getattr(self, "tab_inner", None)
+        if inner is None:
+            return
+        avail = int(width) - self.px(4)
+        self._pack_show(getattr(self, "l_tab_hint", None), True)
+        self._pack_show(getattr(self, "l_gpu_note", None), True)
+        self._pack_show(getattr(self, "l_mode_hint", None), False)
+        try:
+            self.b_layout_open.configure(text="⚙ 레이아웃")
+        except Exception:
+            pass
+        for b in getattr(self, "mode_buttons", {}).values():
+            try:
+                b.configure(padx=16)
+            except Exception:
+                pass
+
+        def need():
+            total = 0
+            for b in getattr(self, "mode_buttons", {}).values():
+                total += self._pack_w(b)
+            total += self.px(14) + self._pack_w(getattr(self, "l_tab_hint", None))
+            total += self._pack_w(getattr(self, "b_layout_open", None))
+            total += self._pack_w(getattr(self, "b_help", None))
+            total += self._pack_w(getattr(self, "l_gpu_note", None))
+            return total
+
+        if need() <= avail:
+            return
+        self._pack_show(getattr(self, "l_tab_hint", None), False)
+        if need() <= avail:
+            return
+        self._pack_show(getattr(self, "l_gpu_note", None), False)
+        if need() <= avail:
+            return
+        try:
+            self.b_layout_open.configure(text="⚙")
+        except Exception:
+            pass
+        if need() <= avail:
+            return
+        # 마지막 수단 — 탭 단추 좌우 여백을 줄입니다(글자는 그대로)
+        for b in getattr(self, "mode_buttons", {}).values():
+            try:
+                b.configure(padx=8)
             except Exception:
                 pass
 
@@ -2783,6 +3042,10 @@ class App:
                 self.yt_links[iid] = link
             except Exception:
                 break
+        try:
+            self._size_yt_cols()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 유튜브 자동발행 (v1.5.1)
     def _paint_autopub(self):
@@ -2826,7 +3089,8 @@ class App:
 
     def _card_files(self, host=None):
         body = self.card(host if host is not None else self.left, "파일")
-        self.path_row(body, 0, "원본 영상", self.v_video, self.pick_video)
+        self.path_row(body, 0, "원본 영상", self.v_video, self.pick_video,
+                      clear_cmd=self.clear_video_list)
         # v1.5.1 — 고른 파일 이름을 좁은 경로 칸이 아니라 카드 폭 전체에 굵게 (16:9 탭과 같은 방식)
         self.l_video_name = tk.Label(body, text="", bg=CARD, fg=TEXT,
                                      font=(FONT_NAME, 14, "bold"), anchor="w", justify="left")
@@ -3814,6 +4078,8 @@ class App:
                                 bg=CARD_HEAD, fg=MUTED, font=(FONT_NAME, 10))
         if not _narrow:
             self.pv_hint.pack(side="left", padx=(6, 4), pady=(10, 2))
+            # v2.0.1 — 머리 줄이 꽉 차면 '↕ 끌기' 가 잘리지 않게 접어 둔다
+            self._auto_wrap(self.pv_hint)
         self._wrap_right.append(self.pv_hint)
         tk.Frame(outer, bg=CARD_LINE, height=1).pack(fill="x")
 
@@ -3984,13 +4250,104 @@ class App:
                      ("설정.ini", lambda: self.open_path(sm.설정파일)),
                      ("사용법", lambda: self.open_path(sm.res_path("사용법.txt")))]
         # v1.5.1 — 오른쪽 단추 자리를 먼저 잡고, 남는 곳에 상태 줄·진행 막대를 (긴 AUTO 문구에 밀리지 않게)
+        # v2.0.1 — 바로가기는 따로 틀에 담아, 자리가 모자라면 아래 줄로 내려 놓을 수 있게
+        self._bottom_right_box = tk.Frame(bar, bg=BG)
+        self._bottom_right_box.pack(side="right")
+        self._bottom_right = []
         for text, cmd in right:
-            ttk.Button(bar, text=text, command=cmd).pack(side="right", padx=3)
+            b = ttk.Button(self._bottom_right_box, text=text, command=cmd)
+            b.pack(side="right", padx=3)
+            self._save_pack(b)
+            self._bottom_right.append((text, b))
         self.l_status = tk.Label(bar, textvariable=self.v_status, bg=BG, fg=MUTED,
                                  font=F_BOLD, anchor="w")
         self.l_status.pack(side="left", padx=(14, 10))
         self.pb = ttk.Progressbar(bar, mode="indeterminate", length=150)
         self.pb.pack(side="left")
+        # v2.0.1 — 좁은 창에서 상태 줄·진행 막대가 오므라들어 글자가 잘리던 것을 막습니다
+        self._save_pack(self.l_status)
+        self._save_pack(self.pb)
+        bar.bind("<Configure>", self._on_bottombar_configure)
+        # v2.0.1 — 상태 글자가 길어져도 단추를 밀어내지 않고 폭을 다시 맞춘다
+        try:
+            self.v_status.trace_add("write", lambda *a: self.root.after(40, self._refit_bars))
+        except Exception:
+            pass
+
+    def _on_bottombar_configure(self, e):
+        """아래 줄 — 폭이 모자라면 진행 막대·상태 글자를 차례로 접는다 (v2.0.1)"""
+        w = int(getattr(e, "width", 0) or 0)
+        if w < 200 or getattr(self, "_fitting", False):
+            return
+        self._fitting = True
+        try:
+            self._fit_bottombar(w)
+        finally:
+            self._fitting = False
+
+    def _fit_bottombar(self, w):
+        """아래 줄 — 모자라면 바로가기를 아래 줄로 내리고, 그래도 모자라면 진행 막대·상태를 접는다 (v2.0.1)"""
+        btns = list(getattr(self, "_bottom_right", []))
+        box = getattr(self, "_bottom_right_box", None)
+        for _text, b in btns:                 # 다 편 상태에서 재기 시작
+            self._pack_show(b, True)
+        self._pack_show(getattr(self, "l_status", None), True)
+        self._pack_show(getattr(self, "pb", None), True)
+        if box is not None:
+            try:                              # 먼저 한 줄(오른쪽)으로 — 상태 글자보다 먼저 자리를 잡게
+                if box.pack_info().get("side") != "right":
+                    box.pack_forget()
+                    box.pack(side="right", before=getattr(self, "l_status", None))
+            except Exception:
+                pass
+
+        def box_need():
+            """바로가기 틀의 폭 — 틀 자체의 reqwidth 는 늦게 갱신되어 자식 폭을 더한다"""
+            if box is None:
+                return 0
+            return sum(self._pack_w(ch) for ch in box.winfo_children())
+
+        def same_row():
+            try:
+                return box is not None and box.pack_info().get("side") == "right"
+            except Exception:
+                return False
+
+        def need():
+            return (self._pack_w(getattr(self, "b_go", None))
+                    + self._pack_w(getattr(self, "b_autopub", None))
+                    + self._pack_w(getattr(self, "b_stop", None))
+                    + (box_need() if same_row() else 0)
+                    + self._pack_w(getattr(self, "l_status", None))
+                    + self._pack_w(getattr(self, "pb", None))
+                    + self.px(28))
+
+        avail = int(w)
+        if need() <= avail:
+            return
+        # 두 줄로 — 바로가기를 아래 줄에 깐다 (상태 글자·진행 막대는 그대로 둔다)
+        if box is not None:
+            try:
+                box.pack_forget()
+                first = self.bottombar.winfo_children()[0]
+                box.pack(side="top", fill="x", pady=(6, 0), before=first)
+            except Exception:
+                pass
+        if need() <= avail:
+            return
+        self._pack_show(getattr(self, "pb", None), False)
+        if need() <= avail:
+            return
+        self._pack_show(getattr(self, "l_status", None), False)
+        if need() <= avail:
+            return
+        # 그래도 모자라면 거의 안 쓰는 바로가기부터 접는다 (프리셋 → 가이드 → 사용법 → 설정.ini)
+        for want in ("프리셋", "가이드", "사용법", "설정.ini"):
+            for text, b in btns:
+                if text == want:
+                    self._pack_show(b, False)
+                    if need() <= avail:
+                        return
 
     # ------------------------------------------------------------ 탭별 바로가기
     def goto_thumb(self):
@@ -4412,13 +4769,72 @@ class App:
     def _card_upload_results(self, parent):
         body = self.card(parent, "완성된 쇼츠 · 유튜브 발행", "줄을 고르고 [📤 유튜브 발행]")
         body.grid_columnconfigure(0, weight=1)
-        self.tree_yt = ttk.Treeview(body, columns=("file", "state", "link"), show="headings",
-                                    height=3, selectmode="extended")
-        for key, text, width, stretch in (("file", "파일", 140, False), ("state", "상태", 110, True),
-                                          ("link", "유튜브 주소", 140, True)):
+        # v2.0.1 — 오픈쪽 칸을 꽉 채우는 목록으로 바꿉니다.
+        #   예전에는 height=3 고정에 세로 스크롤바도 없어, 16인치 노트북에서
+        #   두어 줄만 보이고 아래가 텅 비었습니다. 이제 창을 키우면 목록도 늘어납니다.
+        outer = getattr(body, "_outer", None)
+        if outer is not None:
+            try:
+                outer.pack_configure(fill="both", expand=True, pady=(0, 10))
+            except Exception:
+                pass
+        try:
+            body.pack_configure(fill="both", expand=True)
+        except Exception:
+            pass
+        body.grid_rowconfigure(0, weight=1)
+        box = tk.Frame(body, bg=CARD)
+        box.grid(row=0, column=0, columnspan=3, sticky="nsew")
+        box.grid_columnconfigure(0, weight=1)
+        box.grid_rowconfigure(0, weight=1)
+        self.tree_yt = ttk.Treeview(box, columns=("file", "state", "link"), show="headings",
+                                    height=8, selectmode="extended")
+        for key, text, width, stretch in (("file", "파일", 230, True), ("state", "상태", 150, True),
+                                          ("link", "유튜브 주소", 160, True)):
             self.tree_yt.heading(key, text=text)
-            self.tree_yt.column(key, width=width, anchor="w", stretch=stretch)
-        self.tree_yt.grid(row=0, column=0, columnspan=3, sticky="ew")
+            self.tree_yt.column(key, width=width, minwidth=80, anchor="w", stretch=stretch)
+        self.tree_yt.grid(row=0, column=0, sticky="nsew")
+        # v2.0.1 — 칸 폭을 표 폭·파일 이름 길이에 맞춰 나눠 이름이 덜 잘리게
+        def _size_cols(_e=None):
+            try:
+                total = int(self.tree_yt.winfo_width())
+                if total < 160:
+                    return
+                need = 0
+                need_state = 0
+                try:
+                    import tkinter.font as _tkfont
+                    fnt = _tkfont.Font(family=FONT_NAME, size=12)   # 표 글꼴(스타일과 같게)
+                    for iid in self.tree_yt.get_children():
+                        need = max(need, fnt.measure(str(self.tree_yt.set(iid, "file"))) +
+                                   self.px(26))
+                        need_state = max(need_state,
+                                         fnt.measure(str(self.tree_yt.set(iid, "state"))) +
+                                         self.px(20))
+                except Exception:
+                    need = need_state = 0
+                try:
+                    import tkinter.font as _tkfont2
+                    head = _tkfont2.Font(family=FONT_NAME, size=12, weight="bold")
+                    link_min = head.measure("유튜브 주소") + self.px(22)
+                except Exception:
+                    link_min = self.px(120)
+                f = min(max(int(total * 0.40), need or 0), int(total * 0.52))
+                s = min(max(self.px(90), need_state or 0), int(total * 0.30))
+                s = max(s, int(total * 0.18))
+                link = max(self.px(90), link_min, int(total - f - s - 4))
+                if f + s + link > total:            # 세 칸이 넘치면 파일 칸을 줄여 맞춘다
+                    f = max(self.px(120), total - s - link - 4)
+                self.tree_yt.column("file", width=f)
+                self.tree_yt.column("state", width=s)
+                self.tree_yt.column("link", width=link)
+            except Exception:
+                pass
+        self._size_yt_cols = _size_cols
+        self.tree_yt.bind("<Configure>", _size_cols, add="+")
+        self.sb_yt = ttk.Scrollbar(box, orient="vertical", command=self.tree_yt.yview)
+        self.sb_yt.grid(row=0, column=1, sticky="ns")
+        self.tree_yt.configure(yscrollcommand=self.sb_yt.set)
         self.tree_yt.bind("<Double-1>", self.open_yt_row)
         self.b_publish2 = ttk.Button(body, text="📤 유튜브 발행", style="Pub.TButton",
                                      command=self.youtube_publish)
@@ -4429,6 +4845,7 @@ class App:
                       bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left")
         lb.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         self._wrap_cur.append(lb)
+        self._wrap_self(lb)
 
     def add_yt_result(self, res):
         res = res if isinstance(res, dict) else {"ok": bool(res)}
@@ -4445,6 +4862,10 @@ class App:
                 iid = self.tree_yt.insert("", "end", values=(name, status, url or "-"))
                 self.yt_paths[iid] = path
             self.yt_links[iid] = url
+            try:
+                self._size_yt_cols()      # v2.0.1 — 파일 이름 길이에 맞춰 칸 폭
+            except Exception:
+                pass
         except Exception:
             pass
         if ok:
@@ -4489,6 +4910,10 @@ class App:
                 self.yt_paths[iid] = str(p)
             except Exception:
                 break
+        try:
+            self._size_yt_cols()          # v2.0.1 — 파일 이름 길이에 맞춰 칸 폭
+        except Exception:
+            pass
         return files
 
     def selected_finished(self):
@@ -5028,6 +5453,86 @@ class App:
             self.v_video.set(p)
             self.show_duration()
 
+    def _panel_of(self, mode):
+        """탭 화면을 닫아 두었어도 그 패널을 찾는다 (v2.0.1 — 목록 지우기가 두 탭을 함께 놓을 때)"""
+        key = {"land": "land_panel", "yt": "yt_panel", "thumb": "thumb_panel"}.get(mode)
+        if not key:
+            return None
+        view = (getattr(self, "_tab_views", {}) or {}).get(mode) or {}
+        return view.get(key)
+
+    def clear_video_list(self, quiet=False, from_panel=None):
+        """[🧹 목록 지우기] — 잡고 있던 원본 영상을 놓아 줍니다 (v2.0.1 · 사용자 요청)
+
+        원본 영상은 한 번 고르면 경로·길이·미리보기 그림이 그대로 남아, 다른 곳에서
+        그 파일을 옮기거나 지울 때 '사용 중'으로 걸립니다. 이 단추는 **지금 탭의 원본
+        영상만** 놓아 주고(기사·구간·제목은 그대로), 미리보기·길이·받기 안내를
+        처음 상태로 되돌립니다.
+        """
+        if getattr(self, "busy", False) or getattr(self, "setup_running", False):
+            if not quiet:
+                messagebox.showinfo("목록 지우기",
+                                    "지금 제작·분석이 돌고 있습니다.\n끝난 뒤에 눌러 주세요.",
+                                    parent=self.root)
+            return False
+        land = self._panel_of("land") or getattr(self, "land_panel", None)
+        cur = ""
+        if self.mode == "land" and land is not None:
+            try:
+                cur = str(land.v["video"].get() or "").strip()
+            except Exception:
+                cur = ""
+        else:
+            cur = str(self.v_video.get() or "").strip()
+        if not cur:
+            if not quiet:
+                self.log("  · 목록에 잡고 있는 원본 영상이 없습니다.")
+            return False
+        # 지금 탭의 원본 영상을 놓는다
+        try:
+            if self.mode == "land" and land is not None:
+                land.clear_video()
+            else:
+                self.v_video.set("")
+        except Exception:
+            pass
+        # 다른 탭이 같은 파일을 잡고 있으면 그것도 함께 놓는다
+        try:
+            if self.mode != "land" and land is not None and \
+                    str(land.v["video"].get() or "").strip() == cur:
+                land.clear_video()
+            elif self.mode == "land" and str(self.v_video.get() or "").strip() == cur:
+                self.v_video.set("")
+        except Exception:
+            pass
+        # 길이·이름·미리보기·받기 안내를 처음 상태로
+        self._pv_at = None
+        try:
+            self.v_dur.set("")
+            self.v_dl.set("")
+        except Exception:
+            pass
+        try:
+            self._sync_video_name()
+        except Exception:
+            pass
+        try:
+            self.preview_img = None
+            self.pv_label.configure(image="", text="영상을 골라 주세요")
+            self.pv_label.image = None
+        except Exception:
+            pass
+        try:
+            self.schedule_preview(force=True)
+        except Exception:
+            pass
+        try:
+            self.v_status.set("원본 영상 목록을 비웠습니다")
+        except Exception:
+            pass
+        self.log(f"  · 원본 영상 목록을 비웠습니다: {Path(cur).name} — 이제 다른 곳에서 옮기거나 지울 수 있습니다.")
+        return True
+
     def pick_image(self, var, where):
         start = Path(var.get()).parent if var.get() else sm.배경폴더
         p = filedialog.askopenfilename(title=f"{where} 이미지 선택 (아무 크기나 가능)", initialdir=start, filetypes=IMAGE_TYPES)
@@ -5262,6 +5767,11 @@ class App:
                                      bg="#e9f7ee", fg=GO)
         else:
             self.l_license.configure(text="미인증 — 여기를 눌러 인증", bg="#fdecec", fg="#b3261e")
+        # v2.0.1 — 배지 글씨 길이가 바뀌면 위 막대 폭을 다시 맞춘다
+        try:
+            self.root.after(30, self._refit_bars)
+        except Exception:
+            pass
 
     @staticmethod
     def scan_fonts(extras=()):

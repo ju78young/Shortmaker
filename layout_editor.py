@@ -15,6 +15,14 @@ import tkinter as tk
 from tkinter import ttk
 
 import layout_prefs
+import ui_widgets as uw
+
+def _u(win) -> float:
+    """화면 배율 (96dpi = 1.0) — 창 크기·칸 폭을 배율만큼 키운다 (v2.0.1)"""
+    try:
+        return max(1.0, float(uw.ui_scale(win)))
+    except Exception:
+        return 1.0
 
 FONT_NAME = "맑은 고딕"
 F_BODY = (FONT_NAME, 12)
@@ -45,8 +53,16 @@ class LayoutEditor(tk.Toplevel):
         self.rows = {}
         self._ratio_job = None
         self._build()
-        self.geometry("900x760")
-        self.minsize(760, 600)
+        u = _u(self)
+        w, h = int(900 * u), int(760 * u)
+        try:                              # 화면 가운데(작업 표시줄 뺀 영역)에 놓는다
+            aw, ah = uw.screen_workarea(self)
+            x = max(0, (aw - w) // 2)
+            y = max(0, (ah - h) // 3)
+            self.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            self.geometry(f"{w}x{h}")
+        self.minsize(int(760 * u), int(600 * u))
         try:
             self.grab_set()
         except Exception:
@@ -75,7 +91,7 @@ class LayoutEditor(tk.Toplevel):
         body.pack(fill="both", expand=True, padx=14, pady=(0, 8))
         left = tk.Frame(body, bg=BG)
         left.pack(side="left", fill="both", expand=True)
-        right = tk.Frame(body, bg=BG, width=300)
+        right = tk.Frame(body, bg=BG, width=int(300 * _u(self)))
         right.pack(side="right", fill="y", padx=(12, 0))
         right.pack_propagate(False)
 
@@ -212,15 +228,15 @@ class LayoutEditor(tk.Toplevel):
         ttk.Button(btns, text="미리보기 창에 맞추기",
                    command=self._fit_preview).pack(side="left")
         tk.Label(inner, text="경계선을 마우스로 끌어 바꾼 값도 여기에 그대로 보입니다.",
-                 bg=CARD, fg=MUTED, font=F_SMALL, wraplength=250, justify="left").pack(
-            anchor="w", pady=(10, 0))
+                 bg=CARD, fg=MUTED, font=F_SMALL, wraplength=int(250 * _u(self)),
+                 justify="left").pack(anchor="w", pady=(10, 0))
 
     def _add_scale(self, parent, label, value, lo, hi, cmd):
         tk.Label(parent, text=label + " (%)", bg=CARD, fg=TEXT, font=F_BOLD).pack(anchor="w")
         row = tk.Frame(parent, bg=CARD)
         row.pack(fill="x", pady=(0, 8))
         var = tk.IntVar(value=max(lo, min(hi, int(value))))
-        sc = ttk.Scale(row, from_=lo, to=hi, orient="horizontal", length=170,
+        sc = ttk.Scale(row, from_=lo, to=hi, orient="horizontal", length=int(170 * _u(self)),
                        variable=var, command=lambda _v, f=cmd: f())
         sc.pack(side="left")
         lb = tk.Label(row, text=str(var.get()), bg=CARD, fg=ACCENT, font=F_BOLD, width=4)

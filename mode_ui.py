@@ -91,9 +91,12 @@ def card(parent, title, hint=None, action=None, compact=False, toggle=None):
     title_lb.pack(side="left", padx=(13 if not compact else 10, 0),
                   pady=((5, 4) if compact else (8, 7)))
     if hint:
-        tk.Label(head, text=hint, bg=CARD_HEAD, fg=MUTED, font=F_SMALL,
-                 anchor="w", justify="left", wraplength=320).pack(side="left", padx=(10, 12),
-                                                                  pady=((7, 2) if compact else (10, 2)))
+        # v2.0.1 — 설명 칸이 남는 폭을 다 쓰고 그 폭에서 줄을 바꿉니다(배율 150% 노트북 대응)
+        lb = tk.Label(head, text=hint, bg=CARD_HEAD, fg=MUTED, font=F_SMALL,
+                      anchor="w", justify="left", wraplength=_wrap_len(320))
+        lb.pack(side="left", padx=(10, 12), pady=((7, 2) if compact else (10, 2)),
+                fill="x", expand=True)
+        _auto_wrap(lb)
     tk.Frame(outer, bg=CARD_LINE, height=1).pack(fill="x")
     body = tk.Frame(outer, bg=CARD)
     body.pack(fill="x", padx=(10 if compact else 14), pady=((4, 5) if compact else (10, 13)))
@@ -103,6 +106,54 @@ def card(parent, title, hint=None, action=None, compact=False, toggle=None):
     body._outer = outer          # v1.4.6 — 배치 편집(숨김·접힘)이 쓰는 틀
     body._head = head
     return body
+
+
+def _wrap_len(base: int) -> int:
+    """화면 배율만큼 키운 줄바꿈 폭 (v2.0.1)"""
+    try:
+        return max(120, int(round(base * uw.ui_scale(tk._default_root))))
+    except Exception:
+        return int(base)
+
+
+def _auto_wrap(label):
+    """설명 글자가 자기 칸의 실제 폭에서 줄을 바꾸게 (v2.0.1)
+
+    제목·단추가 자리를 다 써서 설명 칸이 아주 좁으면 접어 둡니다.
+    """
+    head = label.master
+    opts = {"side": "left", "padx": (10, 12), "pady": (10, 2), "fill": "x", "expand": True}
+    state = {"on": True}
+
+    def fit(_e=None):
+        try:
+            if not head.winfo_exists() or not label.winfo_exists():
+                return
+            avail = head.winfo_width() - 30
+            for ch in head.winfo_children():
+                if ch is label or not ch.winfo_manager():
+                    continue
+                avail -= ch.winfo_reqwidth()
+            if avail < 150:
+                if state["on"]:
+                    state["on"] = False
+                    label.pack_forget()
+            else:
+                if not state["on"]:
+                    state["on"] = True
+                    label.pack(**opts)
+                cur = int(str(label.cget("wraplength") or 0).strip() or 0)
+                if abs(cur - int(avail)) > 6:
+                    label.configure(wraplength=int(avail))
+        except Exception:
+            pass
+
+    try:
+        head.bind("<Configure>", fit, add="+")
+        fit()
+    except Exception:
+        pass
+    return label
 
 
 def _flow(parent, gap=8):
@@ -135,7 +186,8 @@ def label(body, r, text):
 
 def hint(body, r, text):
     tk.Label(body, text=text, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left",
-             wraplength=430).grid(row=r, column=0, columnspan=4, sticky="ew", pady=(2, 4))
+             wraplength=_wrap_len(430)).grid(row=r, column=0, columnspan=4, sticky="ew",
+                                             pady=(2, 4))
 
 
 def num(v, lo, hi, default=0.0):
@@ -823,8 +875,10 @@ class LandscapePanel(tk.Frame):
         b.grid_columnconfigure(0, weight=1)
         f = tk.Frame(b, bg=CARD)
         f.grid(row=0, column=0, sticky="ew")
-        ttk.Button(f, text="✕", width=2,
-                   command=lambda: v["video"].set("")).pack(side="right", padx=(4, 0))
+        # v2.0.1 — [✕] 대신 눈에 띄는 [🧹 목록 지우기] (사용자 요청)
+        self.b_clear_video = ttk.Button(f, text="🧹 목록 지우기",
+                                        command=self.clear_source)
+        self.b_clear_video.pack(side="right", padx=(4, 0))
         self.b_pick = ttk.Button(f, text="📁 파일 선택", command=self.pick_video)
         self.b_pick.pack(side="left")
         self.b_name = tk.Label(b, text="", bg=CARD, fg=TEXT,
@@ -3816,6 +3870,39 @@ class LandscapePanel(tk.Frame):
         """밖(폴더 감시)에서 새 영상을 이 패널의 원본으로 잡을 때"""
         self.v["video"].set(str(path))
         self.on_video_changed()
+
+    def clear_source(self):
+        """[🧹 목록 지우기] — 위 창(App)에 맡기고, 못 쓰는 자리면 여기서 놓는다 (v2.0.1)"""
+        try:
+            if self.app.clear_video_list(from_panel=self):
+                return
+        except Exception:
+            pass
+        self.clear_video()
+
+    def clear_video(self):
+        """원본 영상 경로·길이·받기 안내를 처음 상태로 (v2.0.1)"""
+        try:
+            self.v["video"].set("")
+        except Exception:
+            pass
+        for name in ("l_dur", "l_dl"):
+            try:
+                getattr(self, name).configure(text="")
+            except Exception:
+                pass
+        try:
+            self.dl_text.set("")
+        except Exception:
+            pass
+        try:
+            self._sync_video_name()
+        except Exception:
+            pass
+        try:
+            self.on_video_changed()
+        except Exception:
+            pass
 
     def find_by_articles(self, auto_start=False, prewords=None, face_only=None):
         """기사 원고로 구간 찾기 — v1.5.6부터 녹화 중 미리 받아쓴 낱말(prewords)을 넘길 수 있음
