@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"

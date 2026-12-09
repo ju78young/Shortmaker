@@ -57,9 +57,9 @@ def no_overlap(rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.0 · 문서 · 릴리즈 노트 · 설정.ini 새 키")
-    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1", "2.0.2"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1"), bi.VERSION)
+    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1", "2.0.2"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 제목 v2.0.x", "v2.0." in text_of("README.md").splitlines()[0],
           text_of("README.md").splitlines()[0])

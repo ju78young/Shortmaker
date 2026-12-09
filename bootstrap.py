@@ -294,17 +294,31 @@ def install_face(log):
     """아나운서 얼굴 인식 준비 — OpenCV(opencv-python-headless) + YuNet·SFace 모델 (v1.5.7)
 
     · cv2 가 없으면 pip 로 opencv-python-headless 를 받습니다(컴파일 불필요, 약 50MB).
-    · 모델 두 개(YuNet 0.2MB + SFace 37MB)는 `얼굴모델/` 에 한 번만 받습니다.
+    · 모델 두 개(YuNet 0.2MB + SFace 37MB)는 `face_models/` 에 한 번만 받습니다.
+      v2.0.2 — 예전 `얼굴모델/` 에 있는 파일은 옮겨서 그대로 씁니다(한글 경로 문제).
     · 실패해도 쇼츠 제작은 그대로 됩니다 — 얼굴 인식만 건너뜁니다.
     """
     import face_anchor as fa
+    st = fa.engine_state()
+    log("  OpenCV " + ("✓ 있음" if st.get("cv2_ok") else "✗ 없음 — 설치합니다")
+        + " · YuNet " + ("✓ " + fa._size_text(st.get("yunet_size") or 0)
+                         if st.get("yunet_ok") else "✗ 없음")
+        + " · SFace " + ("✓ " + fa._size_text(st.get("sface_size") or 0)
+                         if st.get("sface_ok") else "✗ 없음"))
     if not fa.has_cv2():
         log("얼굴 인식 라이브러리(OpenCV)를 받는 중... (약 50MB)")
         if _pip(["opencv-python-headless", "numpy"], log) != 0 or not fa.has_cv2():
             raise RuntimeError("opencv-python-headless 를 설치하지 못했습니다 — "
                                "인터넷 연결을 확인한 뒤 다시 눌러 주세요.")
+        log("  OpenCV 설치 완료")
     if not fa.models_ready():
+        log(f"얼굴 모델(YuNet·SFace, 약 38MB)을 내려받습니다 — 폴더: {fa.model_dir()}")
         fa.download_models(progress=log)
+    st = fa.engine_state()
+    log("  " + (st.get("줄") or ""))
+    if not st.get("준비") and (not st.get("cv2_ok") or not st.get("모델")):
+        raise RuntimeError("얼굴 인식 준비가 끝나지 않았습니다 — "
+                           + (st.get("안내") or ""))
     log("  얼굴 인식 준비 완료 — [아나운서 얼굴 등록…]으로 사진을 넣어 주세요.")
 
 

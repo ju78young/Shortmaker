@@ -26,7 +26,11 @@ v2.0.0 — **기사 없이 얼굴만으로 리포트 구간 찾기** (find_face_
 무엇으로 알아보나 (dlib 같은 컴파일 라이브러리 없이)
   · 얼굴 찾기   : OpenCV `cv2.FaceDetectorYN` (YuNet, ONNX 약 0.2MB)
   · 얼굴 특징   : OpenCV `cv2.FaceRecognizerSF` (SFace, ONNX 약 37MB)
-  · 두 모델은 처음 쓸 때 한 번만 내려받아 `얼굴모델/` 에 둡니다(프로그램 폴더 · 배포 파일에는 없음).
+  · 두 모델은 처음 쓸 때 한 번만 내려받아 `face_models/` 에 둡니다(프로그램 폴더 · 배포 파일에는 없음).
+    v2.0.2 — 폴더 이름을 영문으로 바꿨습니다. 윈도우 OpenCV 로더가 한글 경로의 ONNX 를
+    열지 못해 '얼굴 등록 실패' 가 나던 문제 때문입니다. 예전 `얼굴모델/` 은 그대로 찾아 쓰고
+    처음 볼 때 `face_models/` 로 옮깁니다. 그래도 경로에 한글이 남으면(계정명 등) 8.3 짧은
+    경로 → 임시 폴더 ASCII 복사본 순서로 열어 봅니다(safe_model_path).
   · cv2 가 없거나 등록한 얼굴이 없으면 **아무것도 하지 않고** v1.5.6 스튜디오 감지 결과를
     그대로 씁니다(안전한 폴백).
 
@@ -34,19 +38,28 @@ v2.0.0 — **기사 없이 얼굴만으로 리포트 구간 찾기** (find_face_
   · 등록한 사진은 프로그램 폴더의 `아나운서_얼굴/` 에만 복사해 두고, GitHub·설치 파일·zip
     에는 절대 넣지 않습니다(.gitignore · build_check.py 가 막습니다).
 
+v2.0.2 — 모델 준비 상태를 화면에 보여 주기 위한 engine_state() 세부 키(cv2_ok·yunet_ok·
+    sface_ok·크기·모델폴더)와, 스마트폰 사진의 EXIF 회전 보정(_photo_rgb)을 넣었습니다.
+
 검사(tests_v157.py)는 cv2 없이도 돌도록 탐지기·특징 추출기를 **인자로 바꿔 끼울 수 있게**
 만들었습니다(scan_frames(detector=..., embedder=..., refs=...)).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
 FACE_DIR_NAME = "아나운서_얼굴"
-MODEL_DIR_NAME = "얼굴모델"
+# v2.0.2 — 모델 폴더를 영문으로. 윈도우 OpenCV C++ 로더가 한글 경로의 ONNX 를
+#   열지 못해 '얼굴 등록 실패' 가 나던 문제를 없앱니다. 예전 `얼굴모델/` 에 받아 둔
+#   파일은 그대로 찾아 쓰고, 처음 볼 때 새 폴더로 옮겨 줍니다(migrate_legacy_models).
+MODEL_DIR_NAME = "face_models"
+LEGACY_MODEL_DIR_NAMES = ("얼굴모델",)
 REGISTRY_NAME = "얼굴목록.json"
 
 # OpenCV Zoo 의 공개 모델 (YuNet 0.2MB + SFace 37MB)
@@ -68,6 +81,7 @@ EPS = 0.06                      # '바로 직전' — 얼굴이 나오는 순간
 MIN_RUN = 1                     # 이만큼 연속으로 잡혀야 '얼굴이 나온 것'으로 봄
 PHOTO_MAX = 720                 # 등록 사진을 이 크기로 줄여서 분석(빠르게)
 FACE_KEEP = 40                  # 등록 사진 최대 장수
+FACE_RECOMMEND = (3, 10)        # 화면 안내 — 방송 캡처 3~10장이면 충분
 # v2.0.0 — 기사 없이 얼굴만으로 리포트 구간 찾기
 FACE_MIN_LEN = 60.0             # 리포트로 볼 최소 길이(초) — 단신은 15·20초로 낮춥니다
 FACE_MAX_LEN = 300.0            # 이보다 길면 자릅니다(상한)
@@ -96,18 +110,207 @@ def model_dir(base=None):
     return base_dir(base) / MODEL_DIR_NAME
 
 
+def legacy_model_dirs(base=None):
+    """예전 이름(`얼굴모델/`) 폴더들 — 프로그램 폴더와 소스 폴더 (읽기 전용 대비)"""
+    out = [base_dir(base) / n for n in LEGACY_MODEL_DIR_NAMES]
+    src = Path(__file__).resolve().parent
+    out += [src / n for n in LEGACY_MODEL_DIR_NAMES]
+    out.append(src / MODEL_DIR_NAME)
+    return out
+
+
+def migration_dirs(base=None):
+    """옮겨올 예전 폴더 — **주어진 폴더 아래만**
+
+    `base` 를 따로 준 검사·임시 폴더에서 프로그램 폴더의 모델을 끌어와 옮겨 가면 안 되므로,
+    옮기기(migrate)는 이 목록만 봅니다. 읽기(model_path)는 legacy_model_dirs 를 그대로 봅니다.
+    """
+    root = base_dir(base)
+    return [root / n for n in LEGACY_MODEL_DIR_NAMES]
+
+
+def _model_ok(path):
+    try:
+        return Path(path).is_file() and Path(path).stat().st_size > 1000
+    except OSError:
+        return False
+
+
 def model_path(kind, base=None):
-    """모델 파일 경로 — 준 폴더 → 프로그램 폴더 → 소스 폴더 순서로 있는 것을 씁니다"""
+    """모델 파일 경로 — 새 폴더(face_models) → 예전 폴더(얼굴모델) → 소스 폴더 순서"""
     name = MODEL_FILES[kind][0]
-    cands = [model_dir(base) / name, model_dir() / name,
-             Path(__file__).resolve().parent / MODEL_DIR_NAME / name]
+    cands = [model_dir(base) / name] + [d / name for d in legacy_model_dirs(base)]
     for c in cands:
-        try:
-            if c.is_file() and c.stat().st_size > 1000:
-                return c
-        except OSError:
-            continue
+        if _model_ok(c):
+            return c
     return cands[0]
+
+
+def migrate_legacy_models(base=None):
+    """예전 `얼굴모델/` 에 받아 둔 모델을 새 `face_models/` 로 옮깁니다 (v2.0.2)
+
+    · 이미 새 폴더에 있으면 건드리지 않습니다.
+    · 옮기지 못하면(권한·사용 중) 예전 폴더 파일을 그대로 씁니다(지우지 않음).
+    돌려주는 값: 옮긴 파일 이름 목록
+    """
+    dest_dir = model_dir(base)
+    moved = []
+    for kind in MODEL_FILES:
+        name = MODEL_FILES[kind][0]
+        dest = dest_dir / name
+        if _model_ok(dest):
+            continue
+        for src_dir in migration_dirs(base):
+            src = src_dir / name
+            if not _model_ok(src) or src.resolve() == dest.resolve():
+                continue
+            try:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dest))
+                moved.append(name)
+            except Exception:
+                try:                       # 옮기기 어려우면 복사라도
+                    shutil.copy2(src, dest)
+                    moved.append(name)
+                except Exception:
+                    pass
+            break
+    # 비어 있는 예전 폴더는 지워 헷갈리지 않게 (안에 뭐가 남았으면 그대로 둡니다)
+    for legacy in migration_dirs(base):
+        try:
+            if legacy.is_dir() and not any(legacy.iterdir()):
+                legacy.rmdir()
+        except Exception:
+            pass
+    return moved
+
+
+# ---------------------------------------------------------------- 모델 경로 안전장치
+def _ascii_path(path):
+    try:
+        str(path).encode("ascii")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _is_windows():
+    return os.name == "nt"
+
+
+def _win_short_path(path):
+    """윈도우 8.3 짧은 경로(GetShortPathNameW) — ASCII 로만 된 경로면 그대로, 아니면 None"""
+    if not _is_windows():
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get = k32.GetShortPathNameW
+        get.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        get.restype = wintypes.DWORD
+        buf = ctypes.create_unicode_buffer(1024)
+        n = int(get(str(path), buf, 1024))
+        out = buf.value if 0 < n < 1024 else ""
+        if out and _ascii_path(out) and _model_ok(out):
+            return out
+    except Exception:
+        return None
+    return None
+
+
+def _copy_ascii_model(path, dest_dir=None):
+    """모델 파일을 ASCII 경로(임시 폴더)로 복사 — 윈도우 한글 계정명 대비"""
+    p = Path(path)
+    root = Path(dest_dir or (Path(tempfile.gettempdir()) / "shortmaker_face_models"))
+    root.mkdir(parents=True, exist_ok=True)
+    tag = hashlib.sha1(str(p).encode("utf-8")).hexdigest()[:10]
+    dest = root / f"{p.stem}_{tag}{p.suffix}"
+    try:
+        if dest.is_file() and dest.stat().st_size == p.stat().st_size:
+            return str(dest)
+        shutil.copy2(str(p), str(dest))
+        return str(dest)
+    except Exception:
+        return str(p)
+
+
+_SAFE_PATH_CACHE = {}
+
+
+def safe_model_path(path):
+    """cv2.FaceDetectorYN·FaceRecognizerSF 에 넘길 경로 (v2.0.2)
+
+    윈도우의 OpenCV C++ 로더는 경로에 한글이 있으면 ONNX 를 열지 못합니다.
+    (프로그램 폴더 `얼굴모델/`, 사용자 계정명 `C:\\Users\\홍길동\\…` 모두 해당)
+      · 이미 ASCII 경로면 그대로
+      · 윈도우에서 한글이 섞였으면 8.3 짧은 경로를 먼저
+      · 짧은 경로도 안 되면 임시 폴더(%TEMP%\\shortmaker_face_models)로 복사한 ASCII 경로
+    맥·리눅스는 UTF-8 경로를 그대로 씁니다.
+    """
+    p = Path(path)
+    key = (str(p), _safe_key(p), _is_windows())
+    hit = _SAFE_PATH_CACHE.get(key)
+    if hit and _model_ok(hit):
+        return hit
+    target = str(p)
+    if _is_windows() and not _ascii_path(target):
+        target = _win_short_path(p) or _copy_ascii_model(p)
+    _SAFE_PATH_CACHE[key] = target
+    return target
+
+
+def _safe_key(path):
+    try:
+        st = Path(path).stat()
+        return (int(st.st_size), int(st.st_mtime))
+    except OSError:
+        return (0, 0)
+
+
+def _load_paths(kind, base=None):
+    """모델을 열어 볼 경로 후보 — 안전 경로 → 원래 경로 → 임시 복사본"""
+    p = model_path(kind, base)
+    out = [safe_model_path(p), str(p)]
+    if _is_windows() and not _ascii_path(str(p)):
+        out.append(_copy_ascii_model(p))
+    seen, uniq = set(), []
+    for item in out:
+        if item not in seen:
+            seen.add(item)
+            uniq.append(item)
+    return uniq
+
+
+def _size_text(n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "0MB"
+    if n <= 0:
+        return "0MB"
+    if n >= 1048576:
+        return f"{n / 1048576:.1f}MB"
+    return f"{max(1, n // 1024)}KB"
+
+
+def size_text(n):
+    """파일 크기를 화면 글자로 (예: 36.9MB) — bootstrap·화면에서 함께 씁니다"""
+    return _size_text(n)
+
+
+def model_state(kind, base=None):
+    """모델 하나의 준비 상태 → {'있음','크기','크기글자','파일','경로','주소'}"""
+    name, url = MODEL_FILES[kind]
+    p = model_path(kind, base)
+    size = 0
+    try:
+        size = int(p.stat().st_size)
+    except OSError:
+        size = 0
+    ok = size > 1000
+    return {"있음": ok, "크기": size, "크기글자": _size_text(size) if ok else "없음",
+            "파일": name, "경로": str(p), "주소": url}
 
 
 def registry_path(base=None):
@@ -124,41 +327,89 @@ def has_cv2():
 
 
 def models_ready(base=None):
-    return all(model_path(k, base).is_file() for k in MODEL_FILES)
+    return all(_model_ok(model_path(k, base)) for k in MODEL_FILES)
 
 
 def engine_state(base=None):
-    """얼굴 인식을 지금 쓸 수 있는지 → dict (화면 안내용)
+    """얼굴 인식을 지금 쓸 수 있는지 → dict (화면 안내용, v2.0.2 세부 상태 포함)
 
-    돌려주는 값: {'cv2':bool,'모델':bool,'등록':int,'준비':bool,'안내':str}
+    돌려주는 값
+      {'cv2','모델','등록','준비','안내'}                  — 예전 그대로(호환)
+      {'cv2_ok','yunet_ok','sface_ok','yunet_size','sface_size',
+       '줄','항목','문제','모델폴더','수동'}               — v2.0.2 화면 표시용
     """
+    try:
+        migrate_legacy_models(base)
+    except Exception:
+        pass
     cv = has_cv2()
-    md = models_ready(base)
+    ys = model_state("yunet", base)
+    ss = model_state("sface", base)
+    md = bool(ys["있음"] and ss["있음"])
     n = count(base)
+    items = [{"이름": "OpenCV", "있음": cv,
+              "글자": ("✓" if cv else "✗ 미설치"),
+              "설명": "" if cv else "[얼굴 인식 준비]로 자동 설치"},
+             {"이름": "YuNet", "있음": bool(ys["있음"]),
+              "글자": ("✓ " + ys["크기글자"]) if ys["있음"] else "✗ 없음",
+              "설명": "얼굴 탐지"},
+             {"이름": "SFace", "있음": bool(ss["있음"]),
+              "글자": ("✓ " + ss["크기글자"]) if ss["있음"] else "✗ 없음",
+              "설명": "얼굴 인식"}]
+    줄 = ("엔진 상태: OpenCV " + ("✓" if cv else "✗") +
+          " · 얼굴탐지(YuNet) " + (("✓ " + ys["크기글자"]) if ys["있음"] else "✗") +
+          " · 얼굴인식(SFace) " + (("✓ " + ss["크기글자"]) if ss["있음"] else "✗"))
+    missing = [i["이름"] for i in items if not i["있음"]]
+    manual = str(model_dir(base))
     if not cv:
         note = ("얼굴 인식을 쓰려면 OpenCV 가 필요합니다 — [얼굴 인식 준비]를 누르면 "
                 "자동으로 설치합니다 (약 60MB, 한 번만).")
     elif not md:
-        note = ("얼굴 모델(약 38MB)을 아직 받지 않았습니다 — [얼굴 인식 준비]를 누르면 "
-                "한 번만 내려받습니다.")
+        lack = " · ".join(k for k, ok in (("얼굴탐지(YuNet)", ys["있음"]),
+                                          ("얼굴인식(SFace)", ss["있음"])) if not ok)
+        note = (f"얼굴 모델({lack}, 약 38MB)을 아직 받지 않았습니다 — [얼굴 인식 준비]를 "
+                f"누르면 한 번만 내려받습니다. 사내망에서 github.com/opencv/opencv_zoo 가 "
+                f"막히면 아래 폴더에 직접 넣어도 됩니다: {manual}")
     elif n <= 0:
         note = "등록한 아나운서 얼굴이 없습니다 — [아나운서 얼굴 등록…]으로 사진을 넣어 주세요."
     else:
         note = (f"등록한 얼굴 {n}장으로 '얼굴이 나오면 시작 · 다시 나오면 끝 직전'을 "
                 "맞춥니다.")
-    return {"cv2": cv, "모델": md, "등록": n, "준비": bool(cv and md and n > 0), "안내": note}
+    return {"cv2": cv, "모델": md, "등록": n, "준비": bool(cv and md and n > 0),
+            "안내": note,
+            "cv2_ok": cv, "yunet_ok": bool(ys["있음"]), "sface_ok": bool(ss["있음"]),
+            "yunet_size": ys["크기"], "sface_size": ss["크기"],
+            "yunet_path": ys["경로"], "sface_path": ss["경로"],
+            "줄": 줄, "항목": items, "문제": missing,
+            "모델폴더": manual, "수동": manual}
+
+
+class _Cancelled(Exception):
+    """사용자가 [취소] — 내려받기 중단"""
 
 
 def download_models(progress=None, should_stop=None, base=None, timeout=60):
-    """YuNet·SFace 모델을 한 번 받아 둡니다 → 받은 파일 목록 (이미 있으면 건너뜀)"""
+    """YuNet·SFace 모델을 한 번 받아 둡니다 → 받은 파일 목록 (이미 있으면 건너뜀)
+
+    파일마다 실패 이유를 모아, 하나라도 못 받으면 어디서 막혔는지와 **직접 넣을 폴더**를
+    함께 알려 줍니다(사내망에서 github.com/opencv/opencv_zoo 가 막히는 경우).
+    """
     import urllib.request
+    try:
+        migrate_legacy_models(base)
+    except Exception:
+        pass
     model_dir(base).mkdir(parents=True, exist_ok=True)
-    got = []
+    got, errs = [], []
     for kind, (name, url) in MODEL_FILES.items():
         dest = model_dir(base) / name
-        if dest.is_file() and dest.stat().st_size > 1000:
+        if _model_ok(dest):
+            if progress:
+                progress(f"얼굴 모델 이미 있음: {name} ({_size_text(dest.stat().st_size)})")
             got.append(dest)
             continue
+        if should_stop and should_stop():
+            raise _Cancelled("사용자가 취소했습니다")
         if progress:
             progress(f"얼굴 모델 내려받는 중: {name}")
         tmp = dest.with_suffix(dest.suffix + ".받는중")
@@ -168,17 +419,27 @@ def download_models(progress=None, should_stop=None, base=None, timeout=60):
                 done = 0
                 while True:
                     if should_stop and should_stop():
-                        raise RuntimeError("사용자가 취소했습니다")
+                        raise _Cancelled("사용자가 취소했습니다")
                     chunk = r.read(262144)
                     if not chunk:
                         break
                     f.write(chunk)
                     done += len(chunk)
                     if progress and total:
-                        progress(f"얼굴 모델 {int(done * 100 / total)}% "
+                        progress(f"얼굴 모델 {name} {int(done * 100 / total)}% "
                                  f"({done / 1048576:.1f}/{total / 1048576:.1f}MB)")
+            if not _model_ok(tmp):
+                raise RuntimeError("내려받은 파일이 비어 있습니다")
             tmp.replace(dest)
             got.append(dest)
+            if progress:
+                progress(f"  얼굴 모델 받음: {name} ({_size_text(dest.stat().st_size)})")
+        except _Cancelled:
+            raise RuntimeError("사용자가 취소했습니다")
+        except Exception as e:
+            errs.append(f"{name}: {e}")
+            if progress:
+                progress(f"  ✖ {name} 내려받기 실패 — {e}")
         finally:
             try:
                 if tmp.exists():
@@ -186,7 +447,11 @@ def download_models(progress=None, should_stop=None, base=None, timeout=60):
             except OSError:
                 pass
     if not models_ready(base):
-        raise RuntimeError("얼굴 모델을 받지 못했습니다 — 인터넷 연결을 확인해 주세요.")
+        where = str(model_dir(base))
+        raise RuntimeError("얼굴 모델을 받지 못했습니다.\n"
+                           + ("  · " + "\n  · ".join(errs) if errs else "  · 받은 파일이 없습니다")
+                           + f"\n  · 받는 곳: github.com/opencv/opencv_zoo (models 폴더)\n"
+                           f"  · 직접 받은 파일을 이 폴더에 넣어도 됩니다: {where}")
     return got
 
 
@@ -196,8 +461,19 @@ def make_detector(base=None, size=None, score=DETECT_SCORE):
     import cv2
     import numpy as np
 
-    det = cv2.FaceDetectorYN.create(str(model_path("yunet", base)), "", (320, 180),
-                                    float(score), 0.3, 5000)
+    det, err = None, None
+    for path in _load_paths("yunet", base):
+        try:
+            det = cv2.FaceDetectorYN.create(path, "", (320, 180), float(score), 0.3, 5000)
+            break
+        except Exception as e:
+            err = e
+    if det is None:
+        raise RuntimeError(
+            f"얼굴 탐지 모델(YuNet)을 열지 못했습니다 — {err}\n"
+            f"  파일: {model_path('yunet', base)}\n"
+            f"  [⚙ 얼굴 인식 준비]로 다시 받아 보시고, 계속 되면 이 폴더의 모델 파일을 "
+            f"지우고 다시 받아 주세요: {model_dir(base)}")
 
     def detect(rgb):
         img = np.asarray(rgb)
@@ -228,7 +504,19 @@ def make_embedder(base=None):
     import cv2
     import numpy as np
 
-    rec = cv2.FaceRecognizerSF.create(str(model_path("sface", base)), "")
+    rec, err = None, None
+    for path in _load_paths("sface", base):
+        try:
+            rec = cv2.FaceRecognizerSF.create(path, "")
+            break
+        except Exception as e:
+            err = e
+    if rec is None:
+        raise RuntimeError(
+            f"얼굴 인식 모델(SFace)을 열지 못했습니다 — {err}\n"
+            f"  파일: {model_path('sface', base)}\n"
+            f"  [⚙ 얼굴 인식 준비]로 다시 받아 보시고, 계속 되면 이 폴더의 모델 파일을 "
+            f"지우고 다시 받아 주세요: {model_dir(base)}")
 
     def embed(rgb, face):
         img = np.asarray(rgb)
@@ -267,10 +555,19 @@ def similarity(v1, v2):
 
 
 def _photo_rgb(path, max_side=PHOTO_MAX):
-    """사진 파일 → 분석용 RGB 배열 (긴 쪽 max_side 로 축소)"""
+    """사진 파일 → 분석용 RGB 배열 (긴 쪽 max_side 로 축소)
+
+    v2.0.2 — 스마트폰 세로 사진은 EXIF 에 '돌려서 보라'는 표시만 있어, 그대로 열면
+    얼굴이 옆으로 누워 검출되지 않습니다. exif_transpose 로 바로 세운 뒤 분석합니다.
+    """
     import numpy as np
-    from PIL import Image
-    im = Image.open(path).convert("RGB")
+    from PIL import Image, ImageOps
+    im = Image.open(path)
+    try:
+        im = ImageOps.exif_transpose(im)
+    except Exception:
+        pass
+    im = im.convert("RGB")
     w, h = im.size
     scale = min(1.0, float(max_side) / max(1, max(w, h)))
     if scale < 0.999:
@@ -341,8 +638,16 @@ def register(paths, base=None, detector=None, embedder=None, log=None):
     fdir.mkdir(parents=True, exist_ok=True)
     added, failed = [], []
     used = {Path(it["파일"]).name for it in items if it.get("파일")}
-    detector = detector or make_detector(base)
-    embedder = embedder or make_embedder(base)
+    try:
+        detector = detector or make_detector(base)
+        embedder = embedder or make_embedder(base)
+    except Exception as e:
+        why = f"얼굴 인식 엔진을 준비하지 못했습니다 — {e}"
+        for src in paths or []:
+            failed.append((str(src), why))
+        if log:
+            log(f"  ✖ {why}")
+        return added, failed
     for src in paths or []:
         p = Path(src)
         if not p.is_file():
@@ -363,7 +668,8 @@ def register(paths, base=None, detector=None, embedder=None, log=None):
             failed.append((str(src), f"사진을 읽지 못했습니다: {e}"))
             continue
         if emb is None:
-            failed.append((str(src), "사진에서 얼굴을 찾지 못했습니다"))
+            failed.append((str(src), "사진에서 얼굴을 찾지 못했습니다 "
+                                     "(얼굴이 작거나 흐리면 다른 사진으로)"))
             continue
         dest = fdir / name
         try:

@@ -1301,6 +1301,9 @@ class LandscapePanel(tk.Frame):
         등록한 아나운서 얼굴이 **나오는 순간**을 기사 시작, 현장 화면 뒤 **다시 나오는
         순간 바로 직전**을 기사 끝으로 맞춥니다. 사진은 프로그램 폴더
         `아나운서_얼굴/` 에만 두고 배포 파일에는 넣지 않습니다.
+
+        v2.0.2 — 등록 장수(N / 40장 · 권장 3~10장), 엔진 준비 상태(OpenCV · YuNet · SFace),
+        마지막 등록 결과·실패 이유를 이 자리에서 바로 보이게 했습니다.
         """
         box = tk.Frame(parent, bg=CARD)
         box.grid(row=9, column=0, sticky="ew", pady=(3, 0))
@@ -1323,14 +1326,32 @@ class LandscapePanel(tk.Frame):
         self.b_face_prep = ttk.Button(row2, text="⚙ 얼굴 인식 준비",
                                      command=self.prepare_face_engine)
         row2.add(self.b_face_prep)
+        self.b_face_clear = ttk.Button(row2, text="🧹 모두 지우기",
+                                      command=self.clear_face_photos)
+        row2.add(self.b_face_clear)
         row2.add(ttk.Button(row2, text="↻", width=3, command=self.refresh_face_note))
+        # 등록 장수 — "등록됨: 3 / 40장 (방송 캡처 3~10장 권장)"
+        self.face_count = tk.StringVar(value="")
+        self.l_face_count = tk.Label(box, textvariable=self.face_count, bg=CARD, fg=TEXT,
+                                     font=F_BOLD, anchor="w", justify="left")
+        self.l_face_count.pack(fill="x", pady=(2, 0))
+        # 엔진 상태 — "엔진 상태: OpenCV ✓ · 얼굴탐지(YuNet) ✓ 0.2MB · 얼굴인식(SFace) ✓ 36.9MB"
+        self.face_engine = tk.StringVar(value="")
+        self.l_face_engine = tk.Label(box, textvariable=self.face_engine, bg=CARD, fg=MUTED,
+                                      font=F_SMALL, anchor="w", justify="left")
+        self.l_face_engine.pack(fill="x", pady=(1, 0))
+        # 마지막 등록·준비 결과 — 실패한 파일과 이유를 여기에 남깁니다
+        self.face_status = tk.StringVar(value="")
+        self.l_face_status = tk.Label(box, textvariable=self.face_status, bg=CARD, fg="#b00020",
+                                      font=F_SMALL, anchor="w", justify="left")
         self.l_face_hint = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL,
                                     anchor="w", justify="left")
         self.l_face_hint.pack(fill="x", pady=(2, 0))
-        try:
-            uw.bind_wrap(self.l_face_hint, margin=40, lo=200)
-        except Exception:
-            pass
+        for lb in (self.l_face_count, self.l_face_engine, self.l_face_status, self.l_face_hint):
+            try:
+                uw.bind_wrap(lb, margin=40, lo=200)
+            except Exception:
+                pass
         # 등록한 사진 미리보기 — [✕] 로 한 장씩 지웁니다
         self.face_thumbs = tk.Frame(box, bg=CARD)
         self.face_thumbs.pack(fill="x", pady=(2, 0))
@@ -1363,7 +1384,7 @@ class LandscapePanel(tk.Frame):
                 pass
 
     def refresh_face_note(self, save=False):
-        """등록 장수·엔진 상태·미리보기를 다시 그리고 (0.7초 뒤 설정 저장)"""
+        """등록 장수·엔진 상태·미리보기를 다시 그리고 (0.7초 뒤 설정 저장) — v2.0.2"""
         if save:
             try:
                 if getattr(self, "_face_save_job", None) is not None:
@@ -1371,11 +1392,13 @@ class LandscapePanel(tk.Frame):
                 self._face_save_job = self.after(700, self._save_face_opts)
             except Exception:
                 self._save_face_opts()
+        fa = None
         try:
             import face_anchor as fa
             st = fa.engine_state()
         except Exception as e:
-            st = {"등록": 0, "준비": False, "안내": f"얼굴 인식을 불러오지 못했습니다: {e}"}
+            st = {"등록": 0, "준비": False, "안내": f"얼굴 인식을 불러오지 못했습니다: {e}",
+                  "줄": "엔진 상태: 확인하지 못했습니다", "항목": [], "문제": ["확인 실패"]}
         try:
             on = bool(self.v["얼굴인식"].get())
             for w in (getattr(self, "cb_face", None), getattr(self, "b_face_reg", None)):
@@ -1401,8 +1424,41 @@ class LandscapePanel(tk.Frame):
                 pass
         except Exception:
             pass
+        # ---- 등록 장수 · 엔진 상태 (v2.0.2)
+        n = int(st.get("등록") or 0)
+        keep = int(getattr(fa, "FACE_KEEP", 40) or 40)
+        lo, hi = getattr(fa, "FACE_RECOMMEND", (3, 10))
+        try:
+            self.face_count.set(f"등록됨: {n} / {keep}장 (방송 캡처 {lo}~{hi}장 권장)")
+            self.l_face_count.configure(fg=(TEXT if n else MUTED))
+        except Exception:
+            pass
+        try:
+            line = st.get("줄") or "엔진 상태: 확인하지 못했습니다"
+            self.face_engine.set(line)
+            ok_all = bool(st.get("cv2_ok") and st.get("yunet_ok") and st.get("sface_ok"))
+            self.l_face_engine.configure(fg=(GO if ok_all else "#a35200"))
+        except Exception:
+            pass
         self._draw_face_thumbs()
         self._sync_adv_summary()
+
+    def _set_face_status(self, text, error=False):
+        """얼굴 영역의 결과 줄 — 등록·준비 실패 이유를 화면에 남깁니다 (v2.0.2)"""
+        text = str(text or "").strip()
+        try:
+            self.face_status.set(text)
+            if text:
+                self.l_face_status.configure(fg=("#b00020" if error else GO))
+                if not self.l_face_status.winfo_manager():
+                    try:
+                        self.l_face_status.pack(fill="x", pady=(1, 0), after=self.l_face_engine)
+                    except Exception:
+                        self.l_face_status.pack(fill="x", pady=(1, 0))
+            else:
+                self.l_face_status.pack_forget()
+        except Exception:
+            pass
 
     def _draw_face_thumbs(self):
         """등록한 얼굴 사진 작은 미리보기 (최대 12장) — [✕] 로 지우기"""
@@ -1457,20 +1513,50 @@ class LandscapePanel(tk.Frame):
         self.register_face_photos(list(paths))
 
     def register_face_photos(self, paths):
-        """고른 사진들을 등록 — 사진마다 얼굴 특징을 뽑습니다 (백그라운드)"""
+        """고른 사진들을 등록 — 사진마다 얼굴 특징을 뽑습니다 (백그라운드, v2.0.2 결과 표시)"""
         try:
             import face_anchor as fa
             st = fa.engine_state()
         except Exception as e:
             messagebox.showwarning("아나운서 얼굴", f"얼굴 인식을 불러오지 못했습니다: {e}")
+            self._set_face_status(f"얼굴 인식을 불러오지 못했습니다: {e}", error=True)
             return
         if not st.get("cv2") or not st.get("모델"):
+            lack = " · ".join(st.get("문제") or ["OpenCV·모델"])
+            self._set_face_status(f"얼굴 등록 전에 준비가 필요합니다 ({lack}) — "
+                                 "[⚙ 얼굴 인식 준비]를 먼저 눌러 주세요.", error=True)
             if messagebox.askyesno("얼굴 인식 준비",
                                    "얼굴 인식에 필요한 OpenCV·모델이 아직 없습니다.\n"
                                    "지금 준비할까요? (약 60MB, 한 번만)"):
                 self.prepare_face_engine()
             return
+        n_left = max(0, int(getattr(fa, "FACE_KEEP", 40)) - int(st.get("등록") or 0))
+        self._set_face_status(f"얼굴 등록 중… (사진 {len(paths)}장 · 남은 자리 {n_left}장)")
         self.app.log(f"  · 아나운서 얼굴 등록 중… (사진 {len(paths)}장)")
+
+        def done(added, failed):
+            """화면 스레드 — 결과를 상태 줄과 안내 창으로 (v2.0.2)"""
+            n = len(added)
+            if failed:
+                head = failed[:3]
+                why = " · ".join(f"{Path(p).name}: {w}" for p, w in head)
+                if len(failed) > len(head):
+                    why += f" … 외 {len(failed) - len(head)}장"
+                self._set_face_status(f"{n}장 등록 · {len(failed)}장 실패 — {why}", error=True)
+            elif n:
+                self._set_face_status(f"✔ {n}장 등록 — [아나운서 얼굴 인식]을 켜면 씁니다.")
+            else:
+                self._set_face_status("등록한 사진이 없습니다.", error=True)
+            self.refresh_face_note()
+            if failed:
+                detail = "\n".join(f"· {Path(p).name}: {w}" for p, w in failed[:6])
+                more = f"\n… 외 {len(failed) - 6}장" if len(failed) > 6 else ""
+                try:
+                    messagebox.showwarning("아나운서 얼굴 등록",
+                                           f"{len(failed)}장은 등록하지 못했습니다.\n\n"
+                                           f"{detail}{more}")
+                except Exception:
+                    pass
 
         def work():
             try:
@@ -1481,11 +1567,41 @@ class LandscapePanel(tk.Frame):
                                + (f" · {len(failed)}장 실패" if failed else ""))
                 for p, why in failed[:4]:
                     self.app.q.put(f"    ✖ {Path(p).name}: {why}")
-                self.app.q.put(("call", self.refresh_face_note))
+                self.app.q.put(("call", lambda a=added, f=failed: done(a, f)))
             except Exception as e:
                 self.app.q.put(f"  ※ 얼굴 등록 실패: {e}")
+                self.app.q.put(("call", lambda m=str(e): (
+                    self._set_face_status(f"얼굴 등록 실패 — {m}", error=True),
+                    self.refresh_face_note())))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def clear_face_photos(self):
+        """[🧹 모두 지우기] — 등록한 얼굴 사진과 특징을 모두 지웁니다 (v2.0.2)"""
+        try:
+            import face_anchor as fa
+            n = fa.count()
+        except Exception as e:
+            self._set_face_status(f"등록한 얼굴을 확인하지 못했습니다: {e}", error=True)
+            return
+        if n <= 0:
+            self._set_face_status("지울 등록 얼굴이 없습니다.")
+            return
+        try:
+            yes = messagebox.askyesno("아나운서 얼굴",
+                                      f"등록한 얼굴 {n}장을 모두 지울까요?\n"
+                                      "(사진 파일과 목록이 함께 지워집니다. 되돌릴 수 없습니다.)")
+        except Exception:
+            yes = True
+        if not yes:
+            return
+        try:
+            gone = fa.clear()
+            self._set_face_status(f"등록한 얼굴 {gone}장을 지웠습니다.")
+            self.app.log(f"  · 등록한 아나운서 얼굴 {gone}장을 모두 지웠습니다")
+        except Exception as e:
+            self._set_face_status(f"얼굴을 지우지 못했습니다: {e}", error=True)
+        self.refresh_face_note()
 
     def remove_face_photo(self, name):
         try:
@@ -1497,18 +1613,40 @@ class LandscapePanel(tk.Frame):
         self.refresh_face_note()
 
     def prepare_face_engine(self):
-        """[⚙ 얼굴 인식 준비] — OpenCV 설치 + 모델 내려받기 (백그라운드)"""
+        """[⚙ 얼굴 인식 준비] — OpenCV 설치 + 모델 내려받기 (백그라운드, v2.0.2 진행률·실패 표시)"""
         self.b_face_prep.configure(state="disabled")
+        self._set_face_status("얼굴 인식 준비 중… (OpenCV·모델 내려받기, 한 번만)")
         self.app.log("  · 얼굴 인식 준비를 시작합니다 (OpenCV·모델, 한 번만)")
+
+        def say(msg):
+            """진행 기록 + 화면 상태 줄 (v2.0.2)"""
+            self.app.q.put(msg)
+            text = str(msg or "").strip()
+            if text:
+                bad = text.startswith("✖") or "실패" in text
+                self.app.q.put(("call", lambda m=text, b=bad: self._set_face_status(m, error=b)))
 
         def work():
             try:
                 import bootstrap
-                failed = bootstrap.run(["face"], "tiny", lambda s: self.app.q.put(s))
+                failed = bootstrap.run(["face"], "tiny", say)
                 if failed:
+                    try:
+                        import face_anchor as fa
+                        where = str(fa.model_dir())
+                    except Exception:
+                        where = "face_models"
                     self.app.q.put("  ※ 얼굴 인식 준비가 끝나지 않았습니다 — 위 안내를 확인하세요.")
+                    self.app.q.put(("call", lambda w=where: self._set_face_status(
+                        "얼굴 인식 준비가 끝나지 않았습니다 — 위 기록의 이유를 확인하세요. "
+                        f"사내망이면 모델(ONNX 2개)을 직접 넣어도 됩니다: {w}", error=True)))
+                else:
+                    self.app.q.put(("call", lambda: self._set_face_status(
+                        "✔ 얼굴 인식 준비 완료 — 이제 [🖼 아나운서 얼굴 등록…]으로 사진을 넣으세요.")))
             except Exception as e:
                 self.app.q.put(f"  ※ 얼굴 인식 준비 실패: {e}")
+                self.app.q.put(("call", lambda m=str(e): self._set_face_status(
+                    f"얼굴 인식 준비 실패 — {m}", error=True)))
             self.app.q.put(("call", self.refresh_face_note))
 
         threading.Thread(target=work, daemon=True).start()
