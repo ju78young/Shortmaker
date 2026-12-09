@@ -256,7 +256,7 @@ def _studio_runs_near(ffmpeg, video, lo, hi, fps=4.0, min_share=MIN_SHARE):
 
 def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
                     include_start=True, end_window=10.0, start_window=12.0,
-                    min_len=5.0, progress=None, should_stop=None):
+                    min_len=5.0, progress=None, should_stop=None, bounds=None):
     """찾은 구간의 시작·끝을 스튜디오 화면 경계에 맞춥니다 (v1.5.6)
 
     끝  : 기사 마지막 문장 뒤 **스튜디오가 시작되는 순간 직전**으로 당깁니다
@@ -264,11 +264,26 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
     시작: 바로 앞에 스튜디오 화면(앵커 소개)이 있으면 **그 화면이 시작되는 순간**으로 당깁니다
           (`include_start=False` 면 스튜디오가 끝나고 리포트가 시작되는 순간으로)
 
+    v1.5.7 — 보정 결과가 **앞 구간 끝·뒤 구간 시작을 절대 침범하지 않습니다**.
+      (경계를 넘으면 그 보정은 버립니다) 마지막에 tidy_found 로 한 번 더 다듬습니다.
+
     돌려주는 값: (found, [사람이 읽을 설명 줄])
     """
     lines = []
     if not found or not ffmpeg:
         return found or [], lines
+    # 시간 순서로 보며 경계를 넘겨받습니다 — bounds 를 직접 주면 그 값을 먼저 씁니다
+    order = sorted([f for f in found if f.get("찾음")],
+                   key=lambda x: float(x.get("start") or 0.0))
+    limits = dict(bounds or {})
+    prev_end = 0.0
+    for i, f in enumerate(order):
+        if id(f) in limits:
+            lo, hi = limits[id(f)]
+        else:
+            lo = prev_end
+            hi = (float(order[i + 1].get("start") or 0.0) if i + 1 < len(order) else None)
+        f["_경계앞"], f["_경계뒤"] = lo, hi
     for f in found:
         if should_stop and should_stop():
             break
@@ -279,6 +294,9 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
             b = float(f["end"])
         except (KeyError, TypeError, ValueError):
             continue
+        prev_end = float(f.get("_경계앞") or 0.0)
+        nxt = f.get("_경계뒤")
+        nxt = None if nxt is None else float(nxt)
         moved = []
         floor_len = max(float(min_len), min(8.0, max(0.0, (b - a)) * 0.5))
         lo = max(0.0, a - start_window - 1.0)
@@ -305,6 +323,8 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
                              window=1.6, fps=25.0, min_share=min_share)
                 st = st if st is not None else cand["start"]
                 new_b = max(a + floor_len, st - 0.06)
+                if nxt is not None:                      # v1.5.7 — 뒤 구간 시작을 칮범하지 않음
+                    new_b = min(new_b, nxt - 0.2)
                 if abs(new_b - b) >= 0.08 and new_b - a >= floor_len:
                     f["끝보정"] = round(new_b - b, 3)
                     f["end"] = new_b
@@ -335,6 +355,7 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
                                     window=1.6, fps=25.0, min_share=min_share)
                     new_a = new_a if new_a is not None else cand["end"]
                     how = "스튜디오가 끝나는 순간부터"
+                new_a = max(new_a, float(prev_end or 0.0))     # v1.5.7 — 앞 구간 끝을 침범 금지
                 if 0.0 <= new_a < b and abs(new_a - a) >= 0.08 and b - new_a >= min_len:
                     f["시작보정"] = round(new_a - a, 3)
                     f["start"] = new_a
@@ -348,6 +369,15 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
             lines.append(f"  · 구간 {f.get('no')}: 스튜디오 경계 그대로")
         if progress:
             progress(lines[-1])
+    # v1.5.7 — 마지막 보루: 어떤 보정이 있었더라도 겹치는 구간은 남기지 않습니다
+    for f in found or []:
+        f.pop("_경계앞", None)
+        f.pop("_경계뒤", None)
+    try:
+        from article_segments import tidy_found
+        found = tidy_found(found, total=total, min_len=min_len)
+    except Exception:
+        pass
     return found, lines
 
 

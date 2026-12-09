@@ -37,7 +37,8 @@ NAMES = {"ffmpeg": "ffmpeg (영상 처리, 약 100MB)",
          "whisper": "음성 인식 라이브러리 (약 300MB)",
          "model": "음성 인식 모델",
          "youtube": "유튜브 업로드 라이브러리 (약 30MB)",
-         "gpu": "GPU 음성 인식 라이브러리 (cuBLAS·cuDNN, 약 800MB)"}
+         "gpu": "GPU 음성 인식 라이브러리 (cuBLAS·cuDNN, 약 800MB)",
+         "face": "아나운서 얼굴 인식 (OpenCV + 모델, 약 60MB)"}
 MODEL_SIZE = {"small": "약 0.5GB", "medium": "약 1.5GB", "large-v3-turbo": "약 1.6GB", "large-v3": "약 3GB"}
 GPU_PKGS = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]
 # 유튜브 주소로 영상을 받는 도구 (yt-dlp — 쇼츠메이커가 직접 부른다)
@@ -242,6 +243,24 @@ def install_model(name, log):
     log(f"  모델 준비 완료: {path}")
 
 
+def install_face(log):
+    """아나운서 얼굴 인식 준비 — OpenCV(opencv-python-headless) + YuNet·SFace 모델 (v1.5.7)
+
+    · cv2 가 없으면 pip 로 opencv-python-headless 를 받습니다(컴파일 불필요, 약 50MB).
+    · 모델 두 개(YuNet 0.2MB + SFace 37MB)는 `얼굴모델/` 에 한 번만 받습니다.
+    · 실패해도 쇼츠 제작은 그대로 됩니다 — 얼굴 인식만 건너뜁니다.
+    """
+    import face_anchor as fa
+    if not fa.has_cv2():
+        log("얼굴 인식 라이브러리(OpenCV)를 받는 중... (약 50MB)")
+        if _pip(["opencv-python-headless", "numpy"], log) != 0 or not fa.has_cv2():
+            raise RuntimeError("opencv-python-headless 를 설치하지 못했습니다 — "
+                               "인터넷 연결을 확인한 뒤 다시 눌러 주세요.")
+    if not fa.models_ready():
+        fa.download_models(progress=log)
+    log("  얼굴 인식 준비 완료 — [아나운서 얼굴 등록…]으로 사진을 넣어 주세요.")
+
+
 def run(items, model, log):
     """items 순서대로 설치. 실패한 항목 이름 목록을 돌려줌"""
     failed = []
@@ -250,6 +269,7 @@ def run(items, model, log):
              ("whisper", lambda: install_whisper(log)),
              ("youtube", lambda: install_youtube(log)),
              ("gpu", lambda: install_gpu_libs(log)),
+             ("face", lambda: install_face(log)),
              ("model", lambda: install_model(model, log))]
     for key, fn in steps:
         if key not in items:

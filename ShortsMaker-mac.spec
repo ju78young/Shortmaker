@@ -66,7 +66,7 @@ hiddenimports += [
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
-    "net_ssl", "scroll_util", "live_stt", "studio_detect",
+    "net_ssl", "scroll_util", "live_stt", "studio_detect", "face_anchor",
     "certifi",
     "mlx_whisper", "mlx.core", "scipy", "scipy.signal", "numba", "llvmlite",
     "tiktoken",

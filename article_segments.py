@@ -41,6 +41,13 @@ HIT_RATIO_MAX = 0.85
 # v1.5.3 — 다음 기사를 찾을 때 직전 구간 끝에서 이만큼(초)까지 물러나 검색합니다.
 #   1번 끝이 몇 초 늦게 잡혀도 2번 첫 문장이 검색 범위에서 빠지지 않습니다.
 FLOOR_BACKUP = 15.0
+# v1.5.7 — 구간 겹침 차단. 방송 리포트는 **한 번에 한 기사**만 나가므로, 앞 기사에서
+#   찾은 시간대를 다음 기사가 다시 차지하면 그건 잘못 찾은 것입니다(사용자 보고:
+#   "매칭에서 중복시간 체크되고 있네"). 그래서 다음 기사 후보가 앞 구간과
+#   이만큼(초) 넘게, 또는 짧은 구간에서 이 비율 넘게 겹치면 채택하지 않습니다.
+OVERLAP_TOL = 5.0            # 겹침 허용(초) — 이보다 크면 다른 자리로 봅니다
+OVERLAP_RATIO = 0.20         # 구간 길이의 20% 넘게 겹쳐도 다른 자리로 봅니다
+OVERLAP_EPS = 0.2            # 경계를 맞출 때 남기는 틈(초) — 붙어 있는 것도 겹침으로 봄
 
 
 def frame_pad_seconds(fps=None, frames=FRAME_PAD):
@@ -52,6 +59,87 @@ def frame_pad_seconds(fps=None, frames=FRAME_PAD):
     if f <= 0.0:
         f = 30.0
     return float(frames) / max(1.0, f)
+
+
+def overlap_seconds(a_start, a_end, b_start, b_end):
+    """두 구간이 겹치는 길이(초) — 안 겹치면 0 (v1.5.7)"""
+    try:
+        lo = max(float(a_start), float(b_start))
+        hi = min(float(a_end), float(b_end))
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, hi - lo)
+
+
+def find_overlap(start, end, used, tol=OVERLAP_TOL, ratio=OVERLAP_RATIO):
+    """이 자리가 앞서 확정한 구간(used)과 '너무' 겹치는지 → 겹친 구간 dict 또는 None
+
+    돌려주는 값: {'구간': (앞구간 시작, 끝), '겹침': 초, '비율': 0~1, '이유': 한 줄}
+    · tol 초를 넘게 겹치거나, 구간 길이의 ratio 를 넘게 겹치면 '너무 겹친다'로 봅니다.
+    """
+    try:
+        start, end = float(start), float(end)
+    except (TypeError, ValueError):
+        return None
+    span = max(0.1, end - start)
+    worst = None
+    for rng in used or []:
+        try:
+            rs, re_ = float(rng[0]), float(rng[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        ov = overlap_seconds(start, end, rs, re_)
+        if ov <= 0.0:
+            continue
+        share = ov / span
+        if ov > float(tol) or share > float(ratio):
+            if worst is None or ov > worst["겹침"]:
+                worst = {"구간": (rs, re_), "겹침": round(ov, 2), "비율": round(share, 3)}
+    if worst is not None:
+        a, b = worst["구간"]
+        worst["이유"] = (f"앞 구간({clock(a)} ~ {clock(b)})과 {worst['겹침']:.0f}초 겹쳐 "
+                         "제외됨 — 다른 시간대에서 찾지 못했습니다")
+    return worst
+
+
+def words_outside(words, used, pad=0.3):
+    """음성 낱말 중 앞서 확정한 구간(used) 안에 든 것을 뺀 목록 (v1.5.7)
+
+    낱말 시각은 절대 시각이므로, 이 목록으로 다시 찾은 결과도 그대로 쓸 수 있습니다.
+    """
+    blocked = []
+    for rng in used or []:
+        try:
+            blocked.append((float(rng[0]) - float(pad), float(rng[1]) + float(pad)))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if not blocked:
+        return list(words or [])
+    out = []
+    for w in words or []:
+        try:
+            t = float(w[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if any(a <= t <= b for a, b in blocked):
+            continue
+        out.append(w)
+    return out
+
+
+def free_candidates(cands, used):
+    """후보 목록에서 앞 구간과 겹치는 자리만 걸러 냅니다 (v1.5.7)"""
+    out = []
+    for c in cands or []:
+        try:
+            a = float(c.get("start"))
+            b = float(c.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if find_overlap(a, b, used):
+            continue
+        out.append(c)
+    return out
 
 
 def split_articles(text):
@@ -334,7 +422,8 @@ def _cue_bag(text, head=True, limit=30):
 
 def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.0,
                    pad_end=0.0, max_len=300.0, cuts=(), silences=(), tol=4.0,
-                   sequential=True, fps=None, pad_frames=FRAME_PAD, hit_ratio=None):
+                   sequential=True, fps=None, pad_frames=FRAME_PAD, hit_ratio=None,
+                   progress=None):
     """기사 목록 → [{'no','start','end','score','제목','찾음'}]
 
     v1.4.7 — 첫 구간을 놓치던 문제를 고쳤습니다. 예전에는 첫 문장의 낱말이 한 창에
@@ -347,7 +436,7 @@ def match_articles(articles, words, total=None, min_len=8.0, pad_start=0.0,
                                 pad_start=pad_start, pad_end=pad_end, max_len=max_len,
                                 cuts=cuts, silences=silences, tol=tol,
                                 sequential=sequential, fps=fps, pad_frames=pad_frames,
-                                hit_ratio=hit_ratio)
+                                hit_ratio=hit_ratio, progress=progress)
 
 
 # ================================================================ 문장 단위 맞춤 (v1.4.7)
@@ -905,7 +994,8 @@ def _prev_hit_of(hits, cursor, max_gap=150.0):
 
 def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0,
                          pad_end=0.0, max_len=300.0, cuts=(), silences=(), tol=4.0,
-                         sequential=True, fps=None, pad_frames=FRAME_PAD, hit_ratio=None):
+                         sequential=True, fps=None, pad_frames=FRAME_PAD, hit_ratio=None,
+                         progress=None):
     """문장 단위(차례차례) 맞춤 — v1.4.7 본체"""
     rows = []
     for no, text in articles or []:
@@ -919,34 +1009,87 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
     #   after 제한 때문에 줄줄이 실패하지 않게 합니다.
     # v1.5.3 — 직전 끝에서 **15초 앞까지만** 물러나 찾습니다(예전에는 0.5초).
     #   1번 끝이 2~3초 늦게 잡혀도 2번 첫 문장이 검색 범위에서 빠지지 않습니다.
-    #   그렇게도 못 찾으면 0.0(전체 영상)에서 한 번 더 찾고, 겹침은 tidy_found 가 정리합니다.
-    found, floor, search_from, last_ok_start = [], 0.0, 0.0, 0.0
+    # v1.5.7 — 그래도 앞 기사 시간대에 걸리면 **그 대역을 뺀 음성으로만** 다시 찾고,
+    #   다른 시간대가 없으면 억지로 겹쳐 넣지 않고 '찾지 못함'으로 내립니다.
+    found, floor, search_from = [], 0.0, 0.0
+    used = []                     # 확정된 앞 기사 구간 — 겹치는 자리는 다음 기사로 쓰지 않음
+    used_rows = []                # 그 구간의 결과 행 (앞 구간 끝을 당겨야 할 때 함께 고칩니다)
     for no, text in rows:
         plan = plan_article(text, words, floor=search_from, min_len=min_len,
                             max_len=max_len, hit_ratio=hit_ratio)
         retried = False
-        if not plan.get("찾음") and sequential and search_from > 0.5:
-            # 15초 여유에서도 못 찾았으면 놓친 구간을 전체 범위에서 한 번 더 찾습니다
-            alt = plan_article(text, words, floor=0.0, min_len=min_len,
-                               max_len=max_len, hit_ratio=hit_ratio)
+        overlap_why = ""
+        if not plan.get("찾음") and sequential and (search_from > 0.5 or used):
+            # 직전 구간 둘레에서 못 찾았으면 0.0(전체 영상)에서 한 번 더 찾되, 앞 구간과
+            #   겹치는 대역은 뺍니다(_plan_outside). 그래도 없으면 겹쳐 넣지 않고 못 찾음.
+            alt = _plan_outside(text, words, used, min_len=min_len, max_len=max_len,
+                                hit_ratio=hit_ratio)
             if alt.get("찾음"):
                 plan, retried = alt, True
+            elif used:
+                # 전체 영상에서는 보이는데 앞 구간과 겹치는 자리뿐인지 확인 — 이유를 그대로 알려 줍니다
+                probe = plan_article(text, words, floor=0.0, min_len=min_len,
+                                     max_len=max_len, hit_ratio=hit_ratio)
+                if probe.get("찾음"):
+                    p_s = max(0.0, float(probe["start"]) - pad_start)
+                    p_e = float(probe["end"]) + pad_end
+                    if _trim_prev_for_nested(used, used_rows, p_s, p_e, min_len):
+                        plan, retried = probe, True     # 앞 구간 끝을 당겨 이 자리를 살립니다
+                    else:
+                        clash = find_overlap(p_s, p_e, used)
+                        if clash:
+                            plan = dict(probe)
+                            plan["찾음"] = False    # 겹치는 자리뿐 — 확정하지 않음
+                            overlap_why = clash["이유"]
         if not plan.get("찾음"):
-            cands = plan.get("후보") or []
+            cands = free_candidates(plan.get("후보") or [], used)
             found.append({"no": no, "start": None, "end": None, "score": 0.0,
                           "제목": article_title(text), "찾음": False,
-                          "이유": plan.get("이유") or "영상 음성에서 기사를 찾지 못했습니다",
+                          "이유": overlap_why or plan.get("이유")
+                          or "영상 음성에서 기사를 찾지 못했습니다",
+                          "겹침제외": bool(overlap_why),
                           "후보": [{"start": c["start"], "end": c["end"],
                                     "score": c["score"]} for c in cands],
                           "후보이유": [c.get("왜") for c in cands]})
+            if overlap_why and progress:
+                progress(f"  · 구간 {no}: {overlap_why}")
             continue
         start = max(0.0, float(plan["start"]) - pad_start)
         end = float(plan["end"]) + pad_end
-        if sequential and not retried and start < search_from:
+        if sequential and not retried and search_from > 0.5 and start < search_from:
             start = search_from
-        if retried:
-            # 전체 재탐색 — 순서(앞 기사 → 뒤 기사)는 지키고, 겹침은 tidy_found 가 다듬습니다
-            start = max(start, max(0.0, last_ok_start))
+        # v1.5.7 — 앞 기사와 겹치면 그 대역을 뺀 음성으로 다시 찾고, 그래도 겹치면 못 찾음
+        if used:
+            last_end = used[-1][1]
+            clash = None
+            # 머리만 살짝 물린 경우(앵커 소개가 앞 기사 끝 멘트와 겹침)는 잘라서 씁니다.
+            #   잘라 낸 뒤에도 기사로 볼 만큼 길 때만입니다(짧은 토막은 중복으로 봅니다).
+            if start < last_end < end and (end - last_end) >= max(8.0, float(min_len) * 2):
+                start = last_end
+            elif _trim_prev_for_nested(used, used_rows, start, end, min_len):
+                last_end = used[-1][1]
+            else:
+                clash = find_overlap(start, end, used)
+            if clash:
+                alt = _plan_outside(text, words, used, min_len=min_len, max_len=max_len,
+                                    hit_ratio=hit_ratio)
+                a_s = max(0.0, float(alt["start"]) - pad_start) if alt.get("찾음") else None
+                a_e = float(alt["end"]) + pad_end if alt.get("찾음") else None
+                if alt.get("찾음") and not find_overlap(a_s, a_e, used):
+                    plan, retried = alt, True
+                    start, end = a_s, a_e
+                else:
+                    cands = free_candidates(plan.get("후보") or [], used)
+                    found.append({"no": no, "start": None, "end": None, "score": 0.0,
+                                  "제목": article_title(text), "찾음": False,
+                                  "이유": clash["이유"], "겹침제외": True,
+                                  "겹친구간": [clash["구간"][0], clash["구간"][1]],
+                                  "후보": [{"start": c["start"], "end": c["end"],
+                                            "score": c["score"]} for c in cands],
+                                  "후보이유": [c.get("왜") for c in cands]})
+                    if progress:
+                        progress(f"  · 구간 {no}: {clash['이유']}")
+                    continue
         if end <= start + 1.0:
             end = start + am.estimate_duration(text)
         if end - start > max_len:
@@ -975,10 +1118,32 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
             end = end + pad
         if total:
             end = min(float(total), end)
-        last_ok_start = float(start)
+        # v1.5.7 — 화면 전환 스냅(±4초)으로 시작이 다시 물릴 수 있으니 확정 전에 한 번 더 막습니다
+        if used:
+            last_end = used[-1][1]
+            if start < last_end < end:
+                start = last_end
+            if end <= start + 1.0:
+                end = start + am.estimate_duration(text)
         if sequential:
             floor = max(floor, end - FLOOR_BACKUP)
             search_from = max(search_from, floor)
+        # v1.5.7 — 경계를 맞춘 뒤(앞 구간 끝으로 밀린 뒤) 너무 짧아졌으면 확정하지 않습니다.
+        #   1번 끝에 붙은 5초짜리 '토막'이 2번으로 올라가던 것을 막습니다.
+        if end - start < _short_guard(min_len) and not plan.get("최소길이예외"):
+            why = (f"앞 구간과 겹쳐 남는 구간이 {max(0.0, end - start):.0f}초로 너무 짧습니다 — "
+                   "다른 시간대에서 찾지 못했습니다")
+            found.append({"no": no, "start": None, "end": None, "score": 0.0,
+                          "제목": article_title(text), "찾음": False, "이유": why,
+                          "겹침제외": True,
+                          "후보": [{"start": c["start"], "end": c["end"],
+                                    "score": c["score"]}
+                                   for c in free_candidates(plan.get("후보") or [], used)],
+                          "후보이유": [c.get("왜") for c in (plan.get("후보") or [])]})
+            if progress:
+                progress(f"  · 구간 {no}: {why}")
+            continue
+        used.append((float(start), float(end)))
         found.append({"no": no, "start": round(max(0.0, start), 2),
                       "end": round(max(0.0, end), 2), "score": round(plan["score"], 3),
                       "제목": article_title(text), "찾음": True,
@@ -995,7 +1160,54 @@ def _match_articles_v147(articles, words, total=None, min_len=8.0, pad_start=0.0
                       "끝일치": float(plan.get("끝일치") or 0.0),
                       "경쟁": plan.get("경쟁"),
                       "후보": plan.get("후보", [])})
+        used_rows.append(found[-1])
     return tidy_found(found, total=total, min_len=min_len, max_len=max_len)
+
+
+def _trim_prev_for_nested(used, used_rows, start, end, min_len=8.0):
+    """앞 구간이 너무 길게 잡혀 그 안에 **짧은 다음 기사**가 들어 있으면 앞 끝을 당깁니다 (v1.5.7)
+
+    · 끝 멘트가 늦게 한 번 더 들려 1번이 300초까지 늘어난 경우, 그 안쪽의 짧은 2번을 살립니다.
+    · 반대로 1번 안쪽에서 거의 같은 길이로 잡힌 2번(1:10~2:40 / 1:12~2:45)은 중복이므로 건드리지 않습니다.
+    돌려주는 값: 당겼으면 True
+    """
+    if not used or not used_rows:
+        return False
+    prev_start, prev_end = used[-1]
+    if not (float(start) >= float(prev_start) and float(end) <= float(prev_end)):
+        return False
+    prev_span = max(0.1, float(prev_end) - float(prev_start))
+    span = max(0.1, float(end) - float(start))
+    if span >= prev_span * 0.25:
+        return False
+    if (float(start) - float(prev_start)) < max(8.0, float(min_len)):
+        return False
+    cut = round(float(start) - OVERLAP_EPS, 2)
+    if cut - float(prev_start) < max(4.0, float(min_len) * 0.5):
+        return False
+    row = used_rows[-1]
+    try:
+        row["겹침정리"] = round(float(row.get("겹침정리", 0.0)) + max(0.0, prev_end - cut), 2)
+        row["end"] = cut
+    except Exception:
+        pass
+    used[-1] = (float(prev_start), cut)
+    return True
+
+
+def _plan_outside(text, words, used, min_len=8.0, max_len=300.0, hit_ratio=None,
+                  floor=0.0):
+    """앞 기사 구간(used)을 뺀 음성만으로 기사 자리를 다시 찾습니다 (v1.5.7)
+
+    · 겹치지 않는 대역에서만 찾으므로, 결과는 원래 구간과 겹치지 않습니다.
+    · 뺀 뒤 남은 낱말이 너무 적으면 '찾지 못함'을 돌려줍니다.
+    """
+    free = words_outside(words, used)
+    if len(free) < 6:
+        return {"찾음": False, "후보": [],
+                "이유": "앞 기사 구간을 뺀 뒤 남은 음성이 없어 다른 시간대를 찾지 못했습니다"}
+    return plan_article(text, free, floor=floor, min_len=min_len, max_len=max_len,
+                        hit_ratio=hit_ratio)
 
 
 def _merge_candidates(*groups, limit=3):
@@ -1012,19 +1224,44 @@ def _merge_candidates(*groups, limit=3):
     return out
 
 
-def tidy_found(found, total=None, min_len=8.0, max_len=300.0):
+def tidy_found(found, total=None, min_len=8.0, max_len=300.0, drop_overlaps=True):
     """찾은 구간 다듬기 — 겹치지 않게 · 영상 밖으로 안 나가게 · 너무 짧/긴 구간 정리
 
     경계 스냅 뒤에 한 번 더 부를 수 있게 따로 두었습니다(v1.4.2).
+    v1.5.7 — **겹침을 확실히 막습니다.** 예전에는 앞 구간 끝을 `nxt - 0.2` 로 자를 때
+    `start + min_len` 을 하한으로 두어, 그 하한이 다음 구간 시작을 넘으면 끝이 다음 구간을
+    뚫고 나갔습니다(‘1:10~2:40’ 다음에 ‘1:12~2:45’). 이제는
+      · 끝만 살짝 물렸으면 다음 구간 시작 - 0.2 로 깔끔히 자르고,
+      · 시작점 자체가 겹쳐 자를 수 없으면 **뒤 기사를 '찾지 못함'** 으로 내립니다.
     """
-    ok = [f for f in found or [] if f.get("찾음")]
-    ok.sort(key=lambda f: f["start"])
-    for i, f in enumerate(ok):
-        nxt = ok[i + 1]["start"] if i + 1 < len(ok) else None
+    rows = list(found or [])
+    ok = [f for f in rows if f.get("찾음")]
+    ok.sort(key=lambda f: (float(f.get("start") or 0.0), int(f.get("no") or 0)))
+    keep = []
+    for f in ok:
         # 너무 짧게 잡힌 구간만 살짝 늘림 — 멀쩡히 찾은 구간을 늘리지는 않습니다(v1.4.2)
         f["end"] = max(f["start"] + min(4.0, min_len), f["end"])
-        if nxt is not None and f["end"] > nxt - 0.2:
-            f["end"] = max(f["start"] + min_len, nxt - 0.2)
+        if drop_overlaps and keep:
+            prev = keep[-1]
+            if f["start"] < prev["end"] - OVERLAP_EPS:
+                cut = f["start"] - OVERLAP_EPS
+                # 자로 후 앞 구간이 살아남는 길이 — 4초(또는 최소길이)를 못 넘기면 중복으로 봄
+                alive = max(4.0, min(float(min_len), 8.0))
+                if cut - prev["start"] >= alive:
+                    prev["겹침정리"] = round(float(prev.get("겹침정리", 0.0))
+                                                + max(0.0, prev["end"] - cut), 2)
+                    prev["end"] = round(cut, 2)
+                else:
+                    f["원래구간"] = [f.get("start"), f.get("end")]
+                    f["찾음"] = False
+                    f["겹침제외"] = True
+                    f["start"], f["end"] = None, None
+                    f["score"] = 0.0
+                    f["이유"] = (f"앞 구간({clock(prev['start'])} ~ {clock(prev['end'])})과 "
+                                 "시작점이 겹쳐 제외됨 — 다른 시간대에서 찾지 못했습니다")
+                    f["후보"] = free_candidates(f.get("후보") or [],
+                                               [(prev["start"], prev["end"])])
+                    continue
         if f["end"] - f["start"] > max_len:
             f["end"] = f["start"] + max_len
         if total:
@@ -1032,9 +1269,10 @@ def tidy_found(found, total=None, min_len=8.0, max_len=300.0):
             f["end"] = max(f["start"] + min(4.0, min_len), min(f["end"], float(total)))
         f["start"] = round(f["start"], 2)
         f["end"] = round(f["end"], 2)
-    ok.sort(key=lambda f: f["no"])
-    misses = [f for f in found or [] if not f.get("찾음")]
-    return ok + misses
+        keep.append(f)
+    keep.sort(key=lambda f: int(f.get("no") or 0))
+    misses = [f for f in rows if not f.get("찾음")]
+    return keep + misses
 
 
 # ================================================================ 2차 검증 (v1.5.4)
@@ -1101,6 +1339,7 @@ def verify_and_refine_segments(found, words, total=None, min_report_sec=REPORT_M
         max_sec = 0.0
     if max_sec and max_sec < min_sec:
         max_sec = min_sec
+    # v1.5.7 — 앞 구간 끝(prev_end)·뒤 구간 시작(next_start)은 **시간**으로 정합니다(번호 순서로 처리).
     ok = sorted([f for f in rows if f.get("찾음")],
                 key=lambda f: (int(f.get("no") or 0), float(f.get("start") or 0.0)))
     for f in ok:                        # 이번에 다시 판정하므로 지난 표시는 지웁니다
@@ -1112,10 +1351,13 @@ def verify_and_refine_segments(found, words, total=None, min_report_sec=REPORT_M
         return rows
     lim = max(HIT_RATIO_MIN, min(HIT_RATIO_MAX, float(hit_ratio or HIT_RATIO)))
     for i, f in enumerate(ok):
+        # 앞·뒤는 **번호 순서**로 봅니다 (기사 1 → 2 → 3). 남는 겹침은 마지막 tidy_found 가 정리합니다.
         prev_end = float(ok[i - 1].get("end") or 0.0) if i else 0.0
         nxt = float(ok[i + 1].get("start") or 0.0) if i + 1 < len(ok) else None
         if nxt is None and total:
             nxt = float(total)
+        # v1.5.7 — 앞 구간 끝과 뒤 구간 시작을 절대 넘지 않게 (마지막 보루)
+        limit_hi = (nxt - OVERLAP_EPS) if nxt is not None else None
         start0 = float(f.get("start") or 0.0)
         end0 = float(f.get("end") or 0.0)
         start, end = start0, end0
@@ -1140,12 +1382,16 @@ def verify_and_refine_segments(found, words, total=None, min_report_sec=REPORT_M
                                             ceil=band[1], hit_ratio=lim)
                     pick = _pick_hit(hits, early=True)
                     if pick and abs(float(pick[1]) - end) > 1.0:
-                        notes.append(f"끝 {clock(end)} → {clock(pick[1])}"
-                                     f"(끝 문장 {_pct(pick[2])})")
-                        end = float(pick[1])
-                        f["끝일치"] = round(float(pick[2]), 3)
-                        f["끝문장찾음"] = True
-                        moved = True
+                        new_end = float(pick[1])
+                        if limit_hi is not None:
+                            new_end = min(new_end, limit_hi)
+                        if new_end - start >= min_sec * REPORT_MIN_RATIO:
+                            notes.append(f"끝 {clock(end)} → {clock(new_end)}"
+                                         f"(끝 문장 {_pct(pick[2])})")
+                            end = new_end
+                            f["끝일치"] = round(float(pick[2]), 3)
+                            f["끝문장찾음"] = True
+                            moved = True
             dur = end - start
             short = dur < min_sec - 0.5
             overlap = start < prev_end - 0.2
@@ -1158,14 +1404,23 @@ def verify_and_refine_segments(found, words, total=None, min_report_sec=REPORT_M
                                             ceil=band[1], hit_ratio=lim)
                     pick = _pick_hit(hits, early=True)
                     if pick and abs(float(pick[0]) - start) > 1.0:
-                        notes.append(f"시작 {clock(start)} → {clock(pick[0])}"
-                                     f"(시작 문장 {_pct(pick[2])})")
-                        start = float(pick[0])
-                        f["시작일치"] = round(float(pick[2]), 3)
-                        f["첫문장찾음"] = True
-                        moved = True
+                        new_start = max(float(pick[0]), float(prev_end))
+                        if end - new_start >= min_sec * REPORT_MIN_RATIO:
+                            notes.append(f"시작 {clock(start)} → {clock(new_start)}"
+                                         f"(시작 문장 {_pct(pick[2])})")
+                            start = new_start
+                            f["시작일치"] = round(float(pick[2]), 3)
+                            f["첫문장찾음"] = True
+                            moved = True
             if not moved:
                 break
+        # v1.5.7 — 마지막 확인: 앞 구간 끝·뒤 구간 시작을 넘지 않게 다듬고, 넘어서면 되돌립니다
+        if nxt is not None and end > nxt - OVERLAP_EPS:
+            end = max(start + 1.0, nxt - OVERLAP_EPS)
+        if prev_end and start < prev_end:
+            start = prev_end
+        if end - start < 1.0:                      # 경계에 깔려 설 자리가 없으면 원래 값으로
+            start, end = start0, end0
         if abs(end - end0) > 0.01 or abs(start - start0) > 0.01:
             f["원래시작"], f["원래끝"] = round(start0, 2), round(end0, 2)
             f["start"], f["end"] = round(max(0.0, start), 2), round(max(0.0, end), 2)
@@ -1651,6 +1906,12 @@ def apply_opening_rule(found, words, cue=OPENING_CUE, greet=OPENING_GREET,
     old = float(f.get("start") or 0.0)
     end = float(f.get("end") or 0.0)
     new_start = float(got["start"])
+    # v1.5.7 — 앞에 다른 구간이 있으면 그 끝을 넘지 않게 (오프닝 규칙이 겹침을 만들지 않도록)
+    prev_end = max([float(x.get("end") or 0.0) for x in rows
+                    if x.get("찾음") and float(x.get("start") or 0.0) < old - 0.5],
+                   default=0.0)
+    if prev_end and new_start < prev_end:
+        new_start = prev_end
     only_min = bool(got.get("최소") is not None and use_min and not (use_cue or use_greet))
     if only_min and old >= new_start:
         got["이유"] = f"첫 구간이 이미 {clock(old)} 부터라 그대로 두었습니다"

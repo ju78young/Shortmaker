@@ -56,9 +56,9 @@ def base_found(start, end, head="", tail="", start_hit=0.9, end_hit=0.9,
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.4 · 문서 · 릴리즈 노트")
-    check("APP_VERSION = 1.5.4", sm.APP_VERSION in ("1.5.4", "1.5.5", "1.5.6"), sm.APP_VERSION)
+    check("APP_VERSION = 1.5.4", sm.APP_VERSION in ("1.5.4", "1.5.5", "1.5.6", "1.5.7"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.5.4", bi.VERSION in ("1.5.4", "1.5.5", "1.5.6"), bi.VERSION)
+    check("빌드 버전 1.5.4", bi.VERSION in ("1.5.4", "1.5.5", "1.5.6", "1.5.7"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.4", "v1.5.4" in text_of("README.md"))
     check("사용법에 v1.5.4", "v1.5.4" in text_of("사용법.txt"))
@@ -395,6 +395,9 @@ def test_screen():
               getattr(p, "_build_errors", None))
         if p is None:
             return
+        # v1.5.7 — 세부 옵션은 기본으로 접혀 있습니다. 위젯을 보는 검사는 펼쳐서 합니다.
+        p.toggle_adv(True)
+        _pump(root, 20)
         check("2차 검증 기본 켜짐", bool(p.v["검증사용"].get()) is True)
         check("최소 기본 80", p.v["리포트최소"].get() == "80", p.v["리포트최소"].get())
         check("최대 기본 300", p.v["리포트최대"].get() == "300", p.v["리포트최대"].get())

@@ -51,10 +51,10 @@ NEW_KEYS = ("첫구간규칙", "첫구간최소사용", "첫구간최소시각",
 def test_version_docs():
     section("1) 버전 v1.5.1 · 문서 · 설정.ini 새 키 · 설치 목록")
     check("APP_VERSION = 1.5.1 이상",
-          sm.APP_VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.6.0"), sm.APP_VERSION)
+          sm.APP_VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0"), sm.APP_VERSION)
     import build_installer as bi
     check("빌드 버전 1.5.1 이상",
-          bi.VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.6.0"), bi.VERSION)
+          bi.VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.1", "v1.5.1" in text_of("README.md"))
     check("사용법에 v1.5.1", "v1.5.1" in text_of("사용법.txt"))
@@ -560,6 +560,9 @@ def test_opening_ui():
         app.set_mode("land")
         t149._pump(root, 40)
         p = app.land_panel
+        # v1.5.7 — 세부 옵션은 기본으로 접혀 있습니다. 이 검사는 펼친 상태를 봅니다.
+        p.toggle_adv(True)
+        t149._pump(root, 20)
         check("가로 패널 — 규칙 변수 7개", all(k in p.v for k in
                                             ("첫규칙", "첫규칙최소사용", "첫규칙최소시각",
                                              "첫규칙시보사용", "첫규칙시보",

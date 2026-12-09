@@ -319,6 +319,16 @@ class LandscapePanel(tk.Frame):
         self.v["스튜디오비중"] = sv("스튜디오비중", f"{_stu:g}")
         self.v["스튜디오시작포함"] = bv("스튜디오시작포함",
                                        lm._b(S.get("스튜디오시작포함"), True))
+        # v1.5.7 — 아나운서 얼굴 등록·인식 (값은 설정.ini [가로영상] 에 저장)
+        try:
+            _face_sim = float(S.get("얼굴유사도") or 36.3)
+        except (TypeError, ValueError):
+            _face_sim = 36.3
+        self.v["얼굴인식"] = bv("얼굴인식", lm._b(S.get("얼굴인식"), True))
+        self.v["얼굴유사도"] = sv("얼굴유사도", f"{_face_sim:g}")
+        self._face_save_job = None
+        # v1.5.7 — 세부 검증·얼굴 인식 옵션은 기본으로 접어 둡니다 (구간 카드가 길어짐)
+        self._adv_open = bool(st.get("adv_open", False))
         self._stu_save_job = None
         self._rep_save_job = None
         self._found_all = []
@@ -899,9 +909,7 @@ class LandscapePanel(tk.Frame):
                                  command=self.load_articles_bundle))
         tools.add(uw.BigCheck(tools, text="범위 지정 인식", variable=self.v["범위지정"],
                               bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
-        self._build_report_verify(b)
-        self._build_studio_boundary(b)
-        self._build_opening_rule(b)
+        self._build_adv_group(b)
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
                  justify="left").grid(row=3, column=0, sticky="ew", pady=(3, 0))
         self.l_art_note = tk.Label(b, textvariable=self.article_note, bg=CARD, fg=ACCENT,
@@ -920,6 +928,299 @@ class LandscapePanel(tk.Frame):
         self._hide_if_empty(self.l_found, self.found_text)
         self._build_cand_panel(b)
         self._update_add_button()
+
+    def _build_adv_group(self, parent):
+        """세부 검증·얼굴 인식 옵션 — 하나로 묶어 기본은 접어 둡니다 (v1.5.7)
+
+        구간 카드가 너무 길어졌습니다(오프닝 규칙 · 2차 검증 · 스튜디오 보정 · 얼굴 등록).
+        평소에는 **한 줄 요약 + 열기 단추만** 보이고, 누르면 아래에 펼쳐집니다.
+        접혀 있어도 값은 그대로 적용되고 설정.ini 에 저장됩니다.
+        """
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=2, column=0, sticky="ew", pady=(3, 0))
+        self.adv_box = box
+        self.b_adv = ttk.Button(box, text=self.ADV_CLOSED, command=self.toggle_adv)
+        self.b_adv.pack(fill="x")
+        self.l_adv = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                              justify="left")
+        self.l_adv.pack(fill="x", pady=(2, 0))
+        try:
+            uw.bind_wrap(self.l_adv, margin=40, lo=200)
+        except Exception:
+            pass
+        self.adv_detail = tk.Frame(box, bg=CARD)
+        self.adv_detail.grid_columnconfigure(0, weight=1)   # 카드 폭까지 늘어나게 (v1.5.7)
+        self._build_report_verify(self.adv_detail)
+        self._build_opening_rule(self.adv_detail)
+        self._build_studio_boundary(self.adv_detail)
+        self._build_face_anchor(self.adv_detail)
+        self._apply_adv_state()
+        self._sync_adv_summary()
+
+    ADV_CLOSED = "▶ 세부 검증·얼굴 인식 옵션 열기"
+    ADV_OPEN = "▼ 세부 검증·얼굴 인식 옵션 접기"
+
+    def toggle_adv(self, force=None):
+        """접기/펼치기 — 고른 상태는 창설정.json 에 남습니다"""
+        self._adv_open = (not bool(self._adv_open)) if force is None else bool(force)
+        self._apply_adv_state()
+        try:
+            if hasattr(self.app, "_schedule_save_state"):
+                self.app._schedule_save_state()
+        except Exception:
+            pass
+
+    def _apply_adv_state(self):
+        try:
+            if self._adv_open:
+                self.adv_detail.pack(fill='x', pady=(2, 0))
+                self.b_adv.configure(text=self.ADV_OPEN)
+            else:
+                self.adv_detail.pack_forget()
+                self.b_adv.configure(text=self.ADV_CLOSED)
+        except Exception:
+            pass
+
+    def adv_summary(self):
+        """접혀 있을 때 보여 줄 한 줄 — 지금 켜진 상태 그대로 (v1.5.7)"""
+        parts = ["오프닝 " + ("ON" if self.v["첫규칙"].get() else "OFF")]
+        if self.v["검증사용"].get():
+            parts.append(f"2차검증 {self.v['리포트최소'].get()}~{self.v['리포트최대'].get()}초")
+        else:
+            parts.append("2차검증 OFF")
+        parts.append("스튜디오 " + ("ON" if self.v["스튜디오보정"].get() else "OFF"))
+        n = 0
+        try:
+            import face_anchor as fa
+            n = fa.count()
+        except Exception:
+            n = 0
+        parts.append(f"얼굴 {n}장" + ("" if self.v["얼굴인식"].get() else " (OFF)"))
+        return " · ".join(parts)
+
+    def _sync_adv_summary(self):
+        try:
+            self.l_adv.configure(text=self.adv_summary())
+        except Exception:
+            pass
+
+    def _build_face_anchor(self, parent):
+        """[✓] 아나운서 얼굴로 시작·끝 맞추기 · [아나운서 얼굴 등록…] (v1.5.7)
+
+        등록한 아나운서 얼굴이 **나오는 순간**을 기사 시작, 현장 화면 뒤 **다시 나오는
+        순간 바로 직전**을 기사 끝으로 맞춥니다. 사진은 프로그램 폴더
+        `아나운서_얼굴/` 에만 두고 배포 파일에는 넣지 않습니다.
+        """
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=9, column=0, sticky="ew", pady=(3, 0))
+        row = _flow(box, gap=6)
+        row.pack(fill="x")
+        self.cb_face = uw.BigCheck(row, text="아나운서 얼굴 인식",
+                                   variable=self.v["얼굴인식"], bg=CARD, fg=TEXT,
+                                   font=F_SMALL, pady=1)
+        row.add(self.cb_face)
+        row.add(tk.Label(row, text="유사도", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_face_sim = ttk.Entry(row, textvariable=self.v["얼굴유사도"], width=4,
+                                    font=F_SMALL, justify="center")
+        row.add(self.e_face_sim)
+        row.add(tk.Label(row, text="% 이상", bg=CARD, fg=MUTED, font=F_SMALL))
+        row2 = _flow(box, gap=6)
+        row2.pack(fill="x", pady=(2, 0))
+        self.b_face_reg = ttk.Button(row2, text="🖼 아나운서 얼굴 등록…",
+                                    command=self.open_face_register)
+        row2.add(self.b_face_reg)
+        self.b_face_prep = ttk.Button(row2, text="⚙ 얼굴 인식 준비",
+                                     command=self.prepare_face_engine)
+        row2.add(self.b_face_prep)
+        row2.add(ttk.Button(row2, text="↻", width=3, command=self.refresh_face_note))
+        self.l_face_hint = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL,
+                                    anchor="w", justify="left")
+        self.l_face_hint.pack(fill="x", pady=(2, 0))
+        try:
+            uw.bind_wrap(self.l_face_hint, margin=40, lo=200)
+        except Exception:
+            pass
+        # 등록한 사진 미리보기 — [✕] 로 한 장씩 지웁니다
+        self.face_thumbs = tk.Frame(box, bg=CARD)
+        self.face_thumbs.pack(fill="x", pady=(2, 0))
+        self._face_photos = []
+        for key in ("얼굴인식", "얼굴유사도"):
+            self.v[key].trace_add("write", lambda *_a: self._on_face_opt_change())
+        self.refresh_face_note()
+
+    def face_options(self):
+        """화면의 얼굴 인식 값 → {'사용','유사도'} (범위 안으로) """
+        try:
+            sim = float(str(self.v["얼굴유사도"].get()).strip().replace("%", ""))
+        except (TypeError, ValueError):
+            sim = 36.3
+        return {"사용": bool(self.v["얼굴인식"].get()),
+                "유사도": max(20.0, min(90.0, sim))}
+
+    def _on_face_opt_change(self):
+        self.refresh_face_note(save=True)
+
+    def _save_face_opts(self):
+        self._face_save_job = None
+        opt = self.face_options()
+        try:
+            lm.save_land_settings({"얼굴인식": opt["사용"], "얼굴유사도": opt["유사도"]})
+        except Exception as e:
+            try:
+                self.app.log(f"※ 얼굴 인식 설정을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+
+    def refresh_face_note(self, save=False):
+        """등록 장수·엔진 상태·미리보기를 다시 그리고 (0.7초 뒤 설정 저장)"""
+        if save:
+            try:
+                if getattr(self, "_face_save_job", None) is not None:
+                    self.after_cancel(self._face_save_job)
+                self._face_save_job = self.after(700, self._save_face_opts)
+            except Exception:
+                self._save_face_opts()
+        try:
+            import face_anchor as fa
+            st = fa.engine_state()
+        except Exception as e:
+            st = {"등록": 0, "준비": False, "안내": f"얼굴 인식을 불러오지 못했습니다: {e}"}
+        try:
+            on = bool(self.v["얼굴인식"].get())
+            for w in (getattr(self, "cb_face", None), getattr(self, "b_face_reg", None)):
+                try:
+                    w.configure(fg=(TEXT if on else "#a8b2bf"))
+                except Exception:
+                    pass
+            try:
+                self.e_face_sim.configure(state=("normal" if on else "disabled"))
+            except Exception:
+                pass
+            rule = ("등록한 얼굴이 화면에 나오면 시작, 현장 화면 뒤 다시 나오면 "
+                    "끝 바로 직전에서 자릅니다.")
+            note = st.get("안내") or ""
+            if not on:
+                note = "얼굴 인식을 끄면 v1.5.6 스튜디오 화면 보정 결과를 그대로 씁니다."
+            else:
+                note = rule + " " + note
+            self.l_face_hint.configure(text=note)
+            try:
+                self.b_face_prep.configure(state=("normal" if not st.get("준비") else "disabled"))
+            except Exception:
+                pass
+        except Exception:
+            pass
+        self._draw_face_thumbs()
+        self._sync_adv_summary()
+
+    def _draw_face_thumbs(self):
+        """등록한 얼굴 사진 작은 미리보기 (최대 12장) — [✕] 로 지우기"""
+        try:
+            for w in self.face_thumbs.winfo_children():
+                w.destroy()
+            self._face_photos = []
+            import face_anchor as fa
+            photos = fa.registered_photos()
+            if not photos:
+                tk.Label(self.face_thumbs, text="등록한 얼굴 사진이 없습니다", bg=CARD,
+                         fg=MUTED, font=F_SMALL).pack(side="left")
+                return
+            try:
+                from PIL import Image, ImageTk
+            except Exception:
+                Image = ImageTk = None
+            for p in photos[:12]:
+                cell = tk.Frame(self.face_thumbs, bg=CARD)
+                cell.pack(side="left", padx=(0, 6))
+                img = None
+                if ImageTk is not None:
+                    try:
+                        im = Image.open(p).convert("RGB")
+                        im.thumbnail((64, 64))
+                        img = ImageTk.PhotoImage(im)
+                    except Exception:
+                        img = None
+                if img is not None:
+                    self._face_photos.append(img)
+                    lb = tk.Label(cell, image=img, bg=CARD, bd=1, relief="solid")
+                else:
+                    lb = tk.Label(cell, text="🖼", bg=CARD, fg=TEXT, font=F_SMALL,
+                                  width=6, height=2)
+                lb.pack()
+                tk.Button(cell, text="✕", font=F_SMALL, bd=0, bg=CARD, fg="#b00020",
+                          cursor="hand2",
+                          command=lambda n=p.name: self.remove_face_photo(n)).pack()
+            if len(photos) > 12:
+                tk.Label(self.face_thumbs, text=f"+{len(photos) - 12}", bg=CARD,
+                         fg=MUTED, font=F_SMALL).pack(side="left")
+        except Exception:
+            pass
+
+    def open_face_register(self):
+        """[아나운서 얼굴 등록…] — 사진 여러 장을 한 번에 고릅니다"""
+        paths = filedialog.askopenfilenames(
+            title="아나운서 얼굴 사진 고르기 (여러 장 가능)",
+            filetypes=[("사진", "*.jpg *.jpeg *.png *.bmp *.webp"), ("모든 파일", "*.*")])
+        if not paths:
+            return
+        self.register_face_photos(list(paths))
+
+    def register_face_photos(self, paths):
+        """고른 사진들을 등록 — 사진마다 얼굴 특징을 뽑습니다 (백그라운드)"""
+        try:
+            import face_anchor as fa
+            st = fa.engine_state()
+        except Exception as e:
+            messagebox.showwarning("아나운서 얼굴", f"얼굴 인식을 불러오지 못했습니다: {e}")
+            return
+        if not st.get("cv2") or not st.get("모델"):
+            if messagebox.askyesno("얼굴 인식 준비",
+                                   "얼굴 인식에 필요한 OpenCV·모델이 아직 없습니다.\n"
+                                   "지금 준비할까요? (약 60MB, 한 번만)"):
+                self.prepare_face_engine()
+            return
+        self.app.log(f"  · 아나운서 얼굴 등록 중… (사진 {len(paths)}장)")
+
+        def work():
+            try:
+                import face_anchor as fa2
+                added, failed = fa2.register(paths,
+                                             log=lambda m: self.app.q.put("  " + m.strip()))
+                self.app.q.put(f"  · 아나운서 얼굴 {len(added)}장 등록"
+                               + (f" · {len(failed)}장 실패" if failed else ""))
+                for p, why in failed[:4]:
+                    self.app.q.put(f"    ✖ {Path(p).name}: {why}")
+                self.app.q.put(("call", self.refresh_face_note))
+            except Exception as e:
+                self.app.q.put(f"  ※ 얼굴 등록 실패: {e}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def remove_face_photo(self, name):
+        try:
+            import face_anchor as fa
+            if fa.remove(name):
+                self.app.log(f"  · 등록한 얼굴 사진을 지웠습니다: {name}")
+        except Exception as e:
+            self.app.log(f"  ※ 얼굴 사진을 지우지 못했습니다: {e}")
+        self.refresh_face_note()
+
+    def prepare_face_engine(self):
+        """[⚙ 얼굴 인식 준비] — OpenCV 설치 + 모델 내려받기 (백그라운드)"""
+        self.b_face_prep.configure(state="disabled")
+        self.app.log("  · 얼굴 인식 준비를 시작합니다 (OpenCV·모델, 한 번만)")
+
+        def work():
+            try:
+                import bootstrap
+                failed = bootstrap.run(["face"], "tiny", lambda s: self.app.q.put(s))
+                if failed:
+                    self.app.q.put("  ※ 얼굴 인식 준비가 끝나지 않았습니다 — 위 안내를 확인하세요.")
+            except Exception as e:
+                self.app.q.put(f"  ※ 얼굴 인식 준비 실패: {e}")
+            self.app.q.put(("call", self.refresh_face_note))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _build_report_verify(self, parent):
         """[✓] 2차 검증 — 리포트 최소·최대 길이 · 부족 시 정밀 재인식 (v1.5.4)
@@ -1028,6 +1329,7 @@ class LandscapePanel(tk.Frame):
             self.l_rep_hint.configure(text=msg)
         except Exception:
             pass
+        self._sync_adv_summary()
 
     def _build_studio_boundary(self, parent):
         """[✓] 스튜디오 화면 경계 보정 — 앵커 화면을 알아보고 기사 끝·시작을 화면에 맞춥니다 (v1.5.6)
@@ -1125,6 +1427,7 @@ class LandscapePanel(tk.Frame):
             self.l_stu_hint.configure(text=msg)
         except Exception:
             pass
+        self._sync_adv_summary()
 
     def _build_opening_rule(self, parent):
         """[✓] 첫 구간 오프닝 규칙 — 조건 세 가지를 각각 켜고 끕니다 (v1.5.1)
@@ -1233,6 +1536,7 @@ class LandscapePanel(tk.Frame):
                          "(‘현재시간…’처럼 조금 다르게 읽어도 같은 문구로 봅니다).")
         except Exception:
             pass
+        self._sync_adv_summary()
 
     def opening_rule(self):
         """화면의 오프닝 규칙 → 조건 세 가지 (켜기·문구·시각)"""
@@ -3508,6 +3812,10 @@ class LandscapePanel(tk.Frame):
         S["스튜디오보정"] = bool(stu["사용"])
         S["스튜디오비중"] = stu["비중"]
         S["스튜디오시작포함"] = bool(stu["시작포함"])
+        # v1.5.7 — 아나운서 얼굴 인식
+        face = self.face_options()
+        S["얼굴인식"] = bool(face["사용"])
+        S["얼굴유사도"] = face["유사도"]
         # v1.4.0 — 쇼츠 탭의 [편집] 옵션(무음 컷·음량·출력 검증)을 함께 넘깁니다
         try:
             main = self.app.settings() if hasattr(self.app, "settings") else {}
@@ -3533,6 +3841,8 @@ class LandscapePanel(tk.Frame):
                for k, var in self.v.items()}
         # v1.4.0 — 기사 원고(여러 줄)는 창설정.json 에 그대로 담아 둡니다
         out["articles"] = {str(i): (self._articles.get(i) or "") for i in range(1, NSEG + 1)}
+        # v1.5.7 — 세부 옵션 접기/펴기 상태
+        out["adv_open"] = bool(getattr(self, "_adv_open", False))
         return out
 
     def summary(self):

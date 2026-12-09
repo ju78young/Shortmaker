@@ -78,6 +78,8 @@ DEFAULT = {
     "리포트정밀재인식": True,
     # v1.5.6 — 스튜디오(앵커) 화면 경계 보정 — 기사 끝은 스튜디오 전환 직전, 시작은 스튜디오부터
     "스튜디오보정": True, "스튜디오비중": 50.0, "스튜디오시작포함": True,
+    # v1.5.7 — 아나운서 얼굴 등록·인식 (얼굴 나오면 시작 · 다시 나오면 끝 직전)
+    "얼굴인식": True, "얼굴유사도": 36.3, "얼굴스캔간격": 2.0, "얼굴뒤여유": 25.0,
     # v1.5.6 — AUTO(폴더 감시)에서 녹화 중 실시간 받아쓰기
     "실시간받아쓰기": True,
 }
@@ -160,7 +162,8 @@ def load_land_settings(path=None, base=None):
     S["출력크기"] = str(S.get("출력크기") or "1920x1080")
     for k in ("구간시작", "구간끝", "로고1크기", "로고1가로", "로고1세로",
               "로고2크기", "로고2가로", "로고2세로", "자막여백",
-              "2단계여유초", "검토일치하한", "검토최소길이", "검토최대길이", "후보일치하한"):
+              "2단계여유초", "검토일치하한", "검토최소길이", "검토최대길이", "후보일치하한",
+              "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유"):
         S[k] = _f(S.get(k), DEFAULT[k])
     # v1.5.0 — 2단계 인식·검토 판정 값은 범위를 넘지 않게
     S["2단계인식"] = str(S.get("2단계인식") or "자동").strip()
@@ -192,6 +195,11 @@ def load_land_settings(path=None, base=None):
     S["스튜디오보정"] = _b(S.get("스튜디오보정"), DEFAULT["스튜디오보정"])
     S["스튜디오비중"] = max(30.0, min(90.0, _f(S.get("스튜디오비중"), DEFAULT["스튜디오비중"])))
     S["스튜디오시작포함"] = _b(S.get("스튜디오시작포함"), DEFAULT["스튜디오시작포함"])
+    # v1.5.7 — 아나운서 얼굴 인식
+    S["얼굴인식"] = _b(S.get("얼굴인식"), DEFAULT["얼굴인식"])
+    S["얼굴유사도"] = max(20.0, min(90.0, _f(S.get("얼굴유사도"), DEFAULT["얼굴유사도"])))
+    S["얼굴스캔간격"] = max(1.0, min(5.0, _f(S.get("얼굴스캔간격"), DEFAULT["얼굴스캔간격"])))
+    S["얼굴뒤여유"] = max(5.0, min(60.0, _f(S.get("얼굴뒤여유"), DEFAULT["얼굴뒤여유"])))
     # v1.5.6 — 녹화 중 실시간 받아쓰기 (AUTO)
     S["실시간받아쓰기"] = _b(S.get("실시간받아쓰기"), DEFAULT["실시간받아쓰기"])
     # 구간 1~8 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
@@ -981,7 +989,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     t0 = time.time()
     fps = _video_fps(ffmpeg, video)          # v1.4.9 — 앞뒤 15프레임 여유
     rating = analysis_config(S)['판정하한'] if hit_ratio is None else float(hit_ratio)
-    found = match_articles(articles, words, total=total, fps=fps, hit_ratio=rating)
+    found = match_articles(articles, words, total=total, fps=fps, hit_ratio=rating,
+                           progress=progress)
     times["기사 대조"] = time.time() - t0
     # v1.4.9 — 못 찾은 구간은 후보 자리에서 실제로 인식된 말을 함께 보여 줍니다
     from article_segments import snippet_at
@@ -1073,6 +1082,37 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
             if progress:
                 progress(f"스튜디오 화면 경계 보정을 건너뜁니다: {e}")
         ok = [f for f in found if f.get("찾음")]
+    # 3e) 아나운서 얼굴 앵커 (v1.5.7) — 등록한 얼굴이 나오면 시작, 다시 나오면 끝 버로 직전
+    #   cv2·모델·등록 사진이 없으면 아무것도 하지 않고 위 스튜디오 보정 결과를 그대로 씁니다.
+    if cfg["얼굴인식"] and any(f.get("찾음") for f in found) \
+            and not (should_stop and should_stop()):
+        try:
+            import face_anchor as fa
+            st = fa.engine_state()
+            if st["준비"]:
+                if on_stage:
+                    try:
+                        on_stage("🙂 아나운서 얼굴 확인 중",
+                                 f"등록한 얼굴 {st['등록']}장으로 시작·끝을 맞추는 중")
+                    except Exception:
+                        pass
+                t0 = time.time()
+                found, face_lines = fa.apply_face_anchor(
+                    found, ffmpeg, video, total=total, min_len=cfg["리포트최소"],
+                    end_window=cfg["얼굴뒤여유"], threshold=cfg["얼굴유사도"],
+                    fps=cfg["얼굴스캔간격"], progress=progress, should_stop=should_stop)
+                times["얼굴"] = time.time() - t0
+                if progress:
+                    for line in face_lines:
+                        progress(line)
+                    progress(fa.summary_line(found))
+                found = art.tidy_found(found, total=total)   # 겹침 0 보장
+                ok = [f for f in found if f.get("찾음")]
+            elif progress:
+                progress("아나운서 얼굴 인식을 건너뜁니다 — " + (st.get("안내") or ""))
+        except Exception as e:
+            if progress:
+                progress(f"아나운서 얼굴 인식을 건너뜁니다: {e}")
     # 4) 신뢰도 판정 — 자동 업로드를 해도 되는 구간인지 (v1.5.0)
     found, reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
                                      max_len=cfg["최대길이"], video=video,
@@ -1097,7 +1137,7 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                 cut=(f" (전체 {fmt_clock(total)} 중 {fmt_clock(times['_재인식길이'])} 재인식)"
                      if times.get("_재인식길이") else ""))
         progress("단계별 소요: [1. 음성추출 {a:.1f}초] [2. 음성인식({who}) {b:.1f}초] "
-                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] [5. 2차검증 {e:.1f}초]{st} · "
+                 "[3. 기사매칭 {c:.1f}초] [4. 경계맞춤 {d:.1f}초] [5. 2차검증 {e:.1f}초]{st}{fa} · "
                  "합계 {tot:.1f}초{two}".format(
                      a=float(times.get("소리 추출") or 0.0),
                      who=engine_detail(engine),
@@ -1107,6 +1147,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                      e=float(times.get("2차 검증") or 0.0),
                      st=(f" [6. 스튜디오 {float(times['스튜디오']):.1f}초]"
                          if times.get("스튜디오") else ""),
+                     fa=(f" [7. 얼굴 {float(times['얼굴']):.1f}초]"
+                         if times.get("얼굴") else ""),
                      tot=time.time() - t_all, two=two_step))
     return found
 
@@ -1453,7 +1495,12 @@ def analysis_config(S=None):
             # v1.5.6 — 스튜디오(앵커) 화면 경계 보정
             "스튜디오보정": _b(S.get("스튜디오보정"), True),
             "스튜디오비중": num("스튜디오비중", 50.0, 30.0, 90.0) / 100.0,
-            "스튜디오시작포함": _b(S.get("스튜디오시작포함"), True)}
+            "스튜디오시작포함": _b(S.get("스튜디오시작포함"), True),
+            # v1.5.7 — 아나운서 얼굴 등록·인식
+            "얼굴인식": _b(S.get("얼굴인식"), True),
+            "얼굴유사도": num("얼굴유사도", 36.3, 20.0, 90.0) / 100.0,
+            "얼굴스캔간격": num("얼굴스캔간격", 2.0, 1.0, 5.0),
+            "얼굴뒤여유": num("얼굴뒤여유", 25.0, 5.0, 60.0)}
 
 
 def two_stage_plan(S=None, engine=None):

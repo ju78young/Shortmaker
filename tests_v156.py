@@ -47,9 +47,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.6 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 1.5.6", sm.APP_VERSION == "1.5.6", sm.APP_VERSION)
+    check("APP_VERSION = 1.5.6 이상", sm.APP_VERSION in ("1.5.6", "1.5.7"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.5.6", bi.VERSION == "1.5.6", bi.VERSION)
+    check("빌드 버전 1.5.6 이상", bi.VERSION in ("1.5.6", "1.5.7"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.6", "v1.5.6" in text_of("README.md"))
     check("사용법에 v1.5.6", "v1.5.6" in text_of("사용법.txt"))
@@ -517,6 +517,9 @@ def test_screen():
         _pump(root, 50)
         p = app.land_panel
         check("가로 패널 있음", p is not None)
+        # v1.5.7 — 세부 검증·얼굴 옵션은 기본으로 접힙니다. 이 검사는 펼친 상태를 봅니다.
+        p.toggle_adv(True)
+        _pump(root, 20)
         if p is None:
             return
         check("스튜디오 보정 체크박스", getattr(p, "cb_studio", None) is not None)
@@ -641,6 +644,9 @@ def test_screen():
             root.geometry("1440x900+0+0")
             _pump(root, 70)
             p3 = app3.land_panel
+            if p3 is not None:          # v1.5.7 — 접힌 세부 옵션을 펼쳐서 봅니다
+                p3.toggle_adv(True)
+                _pump(root, 20)
             check("3단에서도 스튜디오 체크박스", p3 is not None and getattr(p3, "cb_studio", None) is not None)
             if p3 is not None and getattr(p3, "cb_studio", None) is not None:
                 check("3단 안내 줄 있음", p3.l_stu_hint.cget("text") != "")
