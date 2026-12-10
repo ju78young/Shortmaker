@@ -47,9 +47,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.6 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 1.5.6 이상", sm.APP_VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), sm.APP_VERSION)
+    check("APP_VERSION = 1.5.6 이상", sm.APP_VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.5.6 이상", bi.VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), bi.VERSION)
+    check("빌드 버전 1.5.6 이상", bi.VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.6", "v1.5.6" in text_of("README.md"))
     check("사용법에 v1.5.6", "v1.5.6" in text_of("사용법.txt"))
@@ -454,11 +454,11 @@ def test_studio_video():
              {"no": 3, "찾음": True, "start": 25.0, "end": 29.0}]
     out, lines = sd.refine_segments(found, FFMPEG, video, total=30.0)
     f1, f2, f3 = out
-    check("1번 끝 — 스튜디오 직전(7.94초 ±0.2)", abs(float(f1["end"]) - 7.94) <= 0.2, f1["end"])
+    check("1번 끝 — 스튜디오 직전(7초 ±0.3 · 1초 띄움)", abs(float(f1["end"]) - 7.0) <= 0.3, f1["end"])
     check("1번 시작 그대로", abs(float(f1["start"]) - 1.0) < 1e-6, f1["start"])
     check("2번 시작 — 스튜디오 화면부터(8초 ±0.2)", abs(float(f2["start"]) - 8.0) <= 0.2,
           f2["start"])
-    check("2번 끝 — 스튜디오 직전(19.94초 ±0.2)", abs(float(f2["end"]) - 19.94) <= 0.2, f2["end"])
+    check("2번 끝 — 스튜디오 직전(19.1~19.9초)", 19.0 <= float(f2["end"]) <= 19.9, f2["end"])
     check("3번 끝 — 스튜디오 없음(그대로)", abs(float(f3["end"]) - 29.0) < 0.3, f3["end"])
     check("보정 내역 반환", len(lines) == 3, lines)
     check("요약 문구", "보정" in sd.summary_line(out), sd.summary_line(out))

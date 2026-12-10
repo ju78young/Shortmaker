@@ -319,7 +319,7 @@ def test_nav_real_tk():
         for _ in range(20):
             root.update()
         btns = panel._nav_buttons
-        check("단추 9개", len(btns) == 9, str(len(btns)))
+        check("단추 13개", len(btns) == 13, str(len(btns)))
         # v1.5.2 — 4열: 시간 이동 네 개가 한 줄, 나머지는 아래 줄(지금 미리보기는 네 칸)
         widths = [b.winfo_width() for b in btns[:4]]
         check("4열 단추 폭이 같음(±1px)", max(widths) - min(widths) <= 1, str(sorted(widths)))

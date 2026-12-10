@@ -48,6 +48,13 @@ FLOOR_BACKUP = 15.0
 OVERLAP_TOL = 5.0            # 겹침 허용(초) — 이보다 크면 다른 자리로 봅니다
 OVERLAP_RATIO = 0.20         # 구간 길이의 20% 넘게 겹쳐도 다른 자리로 봅니다
 OVERLAP_EPS = 0.2            # 경계를 맞출 때 남기는 틈(초) — 붙어 있는 것도 겹침으로 봄
+# v2.1.0 — 구간 경계 최소 간격(초). 사용자 보고:
+#   "첫번째 끝 3:20 == 두번째 시작 3:20" — 앞 구간 끝에서 0.06초만 빼고 자르면
+#   초 단위 표시·컷에서 두 구간이 같은 시각에 물려, 앞 기사 끝과 다음 기사 시작이 겹칩니다.
+#   이제 앞 구간 끝과 뒤 구간 시작을 **최소 1초** 떨어뜨립니다(표시도 3:19 / 3:20 처럼 갈립니다).
+MIN_BOUNDARY_GAP = 1.0
+# 구간이 이보다 짧아지면 차라리 뒤 구간을 '못 찾음'으로 내립니다(4초 토막 방지)
+MIN_ALIVE = 4.0
 
 
 def frame_pad_seconds(fps=None, frames=FRAME_PAD):
@@ -1182,7 +1189,7 @@ def _trim_prev_for_nested(used, used_rows, start, end, min_len=8.0):
         return False
     if (float(start) - float(prev_start)) < max(8.0, float(min_len)):
         return False
-    cut = round(float(start) - OVERLAP_EPS, 2)
+    cut = round(float(start) - MIN_BOUNDARY_GAP, 2)
     if cut - float(prev_start) < max(4.0, float(min_len) * 0.5):
         return False
     row = used_rows[-1]
@@ -1224,7 +1231,82 @@ def _merge_candidates(*groups, limit=3):
     return out
 
 
-def tidy_found(found, total=None, min_len=8.0, max_len=300.0, drop_overlaps=True):
+def separate_boundaries(found, gap=None, min_len=8.0):
+    """앞 구간 끝과 뒤 구간 시작을 **최소 gap 초**(기본 1초) 떨어뜨립니다 (v2.1.0)
+
+    왜 필요한가
+      예전에는 앞 구간 끝을 `다음 시작 - 0.2`(스튜디오·얼굴 보정은 `- 0.06`)로 잘랐습니다.
+      그러면 3:19.94 에 끝나고 3:20.00 에 시작해 **둘 다 3:20 으로 보이고**, 잘라 낸 영상도
+      앞 기사 끝에 다음 기사 첫 화면이 1프레임 붙습니다. 이제 최소 1초를 띄웁니다.
+
+    순서
+      1) 앞 구간 끝을 당길 수 있으면(남는 길이가 MIN_ALIVE 이상) 당깁니다.
+      2) 앞 구간이 이미 짧으면 뒤 구간 시작을 1초 뒤로 밀어 봅니다.
+      3) 둘 다 안 되면 뒤 구간을 '찾지 못함'으로 내립니다(같은 시각 두 구간 방지).
+    돌려주는 값: 같은 목록(행을 고쳐 돌려줍니다)
+    """
+    rows = list(found or [])
+    try:
+        gap = float(MIN_BOUNDARY_GAP if gap is None else gap)
+    except (TypeError, ValueError):
+        gap = MIN_BOUNDARY_GAP
+    if gap <= 0:
+        return rows
+    try:
+        alive = max(MIN_ALIVE, min(float(min_len or 8.0), 8.0))
+    except (TypeError, ValueError):
+        alive = MIN_ALIVE
+    ok = [f for f in rows if f.get("찾음")]
+    ok.sort(key=lambda f: (float(f.get("start") or 0.0), int(f.get("no") or 0)))
+    for i, prev in enumerate(ok[:-1]):
+        cur = ok[i + 1]
+        if not cur.get("찾음"):
+            continue
+        try:
+            ps, pe = float(prev["start"]), float(prev["end"])
+            cs, ce = float(cur["start"]), float(cur["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if cs - pe >= gap - 1e-6:
+            continue
+        # 1) 앞 구간 끝을 당긴다
+        cut = round(cs - gap, 2)
+        if cut - ps >= alive:
+            prev["겹침정리"] = round(float(prev.get("겹침정리", 0.0)) + max(0.0, pe - cut), 2)
+            prev["경계분리"] = round(pe - cut, 2)
+            prev["end"] = cut
+            continue
+        # 2) 뒤 구간 시작을 민다 — 뒤 구간이 살아남고, 그 다음 구간도 침범하지 않을 때만
+        push = round(pe + gap, 2)
+        later = None
+        for nxt in ok:
+            if nxt is cur or not nxt.get("찾음"):
+                continue
+            try:
+                ns = float(nxt["start"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if ns > cs and (later is None or ns < later):
+                later = ns
+        room = (ce - push >= alive) and (later is None or later - push >= gap - 1e-6)
+        if room:
+            cur["시작분리"] = round(push - cs, 2)
+            cur["start"] = push
+            continue
+        # 3) 자리가 없다 — 뒤 구간을 내린다
+        cur["원래구간"] = [cur.get("start"), cur.get("end")]
+        cur["찾음"] = False
+        cur["겹침제외"] = True
+        cur["start"], cur["end"] = None, None
+        cur["score"] = 0.0
+        cur["이유"] = (f"앞 구간({clock(ps)} ~ {clock(pe)})과 경계가 {gap:g}초 안에 붙어 "
+                     "제외됨 — 다른 시간대에서 찾지 못했습니다")
+        cur["후보"] = free_candidates(cur.get("후보") or [], [(ps, pe)])
+    return rows
+
+
+def tidy_found(found, total=None, min_len=8.0, max_len=300.0, drop_overlaps=True,
+               gap=None):
     """찾은 구간 다듬기 — 겹치지 않게 · 영상 밖으로 안 나가게 · 너무 짧/긴 구간 정리
 
     경계 스냅 뒤에 한 번 더 부를 수 있게 따로 두었습니다(v1.4.2).
@@ -1233,6 +1315,8 @@ def tidy_found(found, total=None, min_len=8.0, max_len=300.0, drop_overlaps=True
     뚫고 나갔습니다(‘1:10~2:40’ 다음에 ‘1:12~2:45’). 이제는
       · 끝만 살짝 물렸으면 다음 구간 시작 - 0.2 로 깔끔히 자르고,
       · 시작점 자체가 겹쳐 자를 수 없으면 **뒤 기사를 '찾지 못함'** 으로 내립니다.
+    v2.1.0 — 자르는 틈을 `MIN_BOUNDARY_GAP`(1초)으로 넓혔습니다. 마지막에 separate_boundaries
+      로 한 번 더 확인해, 초 단위 표시에서도 두 구간이 같은 시각(3:20 == 3:20)에 물리지 않게 합니다.
     """
     rows = list(found or [])
     ok = [f for f in rows if f.get("찾음")]
@@ -1243,8 +1327,9 @@ def tidy_found(found, total=None, min_len=8.0, max_len=300.0, drop_overlaps=True
         f["end"] = max(f["start"] + min(4.0, min_len), f["end"])
         if drop_overlaps and keep:
             prev = keep[-1]
-            if f["start"] < prev["end"] - OVERLAP_EPS:
-                cut = f["start"] - OVERLAP_EPS
+            want_gap = float(MIN_BOUNDARY_GAP if gap is None else gap)
+            if f["start"] - want_gap < prev["end"] - OVERLAP_EPS:
+                cut = f["start"] - want_gap
                 # 자로 후 앞 구간이 살아남는 길이 — 4초(또는 최소길이)를 못 넘기면 중복으로 봄
                 alive = max(4.0, min(float(min_len), 8.0))
                 if cut - prev["start"] >= alive:
@@ -1270,8 +1355,14 @@ def tidy_found(found, total=None, min_len=8.0, max_len=300.0, drop_overlaps=True
         f["start"] = round(f["start"], 2)
         f["end"] = round(f["end"], 2)
         keep.append(f)
+    if drop_overlaps and len(keep) > 1:
+        before = list(keep)
+        keep = [f for f in separate_boundaries(keep, gap=gap, min_len=min_len) if f.get("찾음")]
+        dropped = [f for f in before if not f.get("찾음")]     # 분리 자리가 없어 내린 구간
+    else:
+        dropped = []
     keep.sort(key=lambda f: int(f.get("no") or 0))
-    misses = [f for f in rows if not f.get("찾음")]
+    misses = [f for f in rows if not f.get("찾음")] + dropped
     return keep + misses
 
 
@@ -1357,7 +1448,8 @@ def verify_and_refine_segments(found, words, total=None, min_report_sec=REPORT_M
         if nxt is None and total:
             nxt = float(total)
         # v1.5.7 — 앞 구간 끝과 뒤 구간 시작을 절대 넘지 않게 (마지막 보루)
-        limit_hi = (nxt - OVERLAP_EPS) if nxt is not None else None
+        # v2.1.0 — 틈을 1초로 (같은 시각에 물리지 않게)
+        limit_hi = (nxt - MIN_BOUNDARY_GAP) if nxt is not None else None
         start0 = float(f.get("start") or 0.0)
         end0 = float(f.get("end") or 0.0)
         start, end = start0, end0
@@ -1415,8 +1507,8 @@ def verify_and_refine_segments(found, words, total=None, min_report_sec=REPORT_M
             if not moved:
                 break
         # v1.5.7 — 마지막 확인: 앞 구간 끝·뒤 구간 시작을 넘지 않게 다듬고, 넘어서면 되돌립니다
-        if nxt is not None and end > nxt - OVERLAP_EPS:
-            end = max(start + 1.0, nxt - OVERLAP_EPS)
+        if nxt is not None and end > nxt - MIN_BOUNDARY_GAP:
+            end = max(start + 1.0, nxt - MIN_BOUNDARY_GAP)
         if prev_end and start < prev_end:
             start = prev_end
         if end - start < 1.0:                      # 경계에 깔려 설 자리가 없으면 원래 값으로

@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "2.0.4"
+VERSION = "2.1.0"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -54,7 +54,9 @@ PY_URL = ("https://github.com/astral-sh/python-build-standalone/releases/downloa
 
 # 미리 넣어 둘 윈도우 휠 (바로 화면이 떠야 하므로)
 #   yt-dlp — 유튜브 링크로 영상을 받는 도구 (설치형은 pip 로 못 받으므로 미리 넣는다)
-PREINSTALL = ["Pillow>=10.0", "yt-dlp"]
+# v2.1.0 — onnxruntime 을 함께 넣습니다: 정밀 얼굴 인식(InsightFace)이 첫 실행부터 바로 됩니다
+#   (모델 182MB 는 [얼굴 인식 준비]를 누를 때 한 번 받습니다)
+PREINSTALL = ["Pillow>=10.0", "yt-dlp", "onnxruntime"]
 
 # v1.3.0 — ffmpeg·ffprobe 를 설치 파일에 기본으로 넣습니다 (맥 .dmg 처럼 첫 실행부터 바로 동작)
 #   처음 실행 준비 창에서는 이 폴더(bin)의 ffmpeg 를 찾아 그대로 쓰고, 다시 받지 않습니다.
@@ -70,7 +72,8 @@ APP_FILES = [
     "landscape_maker.py", "cohere_stt.py",
     "edit_tools.py", "nle_export.py", "article_segments.py",
     "pattern_segments.py", "article_match.py",
-    "watcher.py", "live_stt.py", "studio_detect.py", "face_anchor.py", "gdrive_copy.py",
+    "watcher.py", "live_stt.py", "studio_detect.py", "face_anchor.py", "face_insight.py",
+    "newsdesk_sync.py", "preview_play.py", "gdrive_copy.py",
     "help_ui.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",
     "youtube_uploader.py", "updater.py", "bootstrap.py", "build_check.py",

@@ -30,6 +30,8 @@ import youtube_uploader as yu
 import gdrive_copy as gd             # v2.0.0 — 제작 뒤 구글 드라이브로 자동 복사
 import ui_widgets as uw
 import layout_prefs
+import newsdesk_sync as nd          # v2.1.0 — 뉴스데스크(Auto-News) 큐시트 불러오기
+import preview_play as pp           # v2.1.0 — 미리보기 구간 재생
 
 FONT_NAME = "맑은 고딕"
 F_BODY = (FONT_NAME, 13)
@@ -392,6 +394,16 @@ class LandscapePanel(tk.Frame):
             _face_sim = 36.3
         self.v["얼굴인식"] = bv("얼굴인식", lm._b(S.get("얼굴인식"), True))
         self.v["얼굴유사도"] = sv("얼굴유사도", f"{_face_sim:g}")
+        # v2.1.0 — 얼굴 엔진(정밀 InsightFace / 가벼움 YuNet+SFace)과 정밀 기준
+        try:
+            _face_sim_p = float(S.get("얼굴유사도정밀") or 42)
+        except (TypeError, ValueError):
+            _face_sim_p = 42.0
+        self.v["얼굴유사도정밀"] = sv("얼굴유사도정밀", f"{_face_sim_p:g}")
+        _eng_raw = str(S.get("얼굴엔진") or "").strip().lower()
+        self.v["얼굴엔진UI"] = sv("얼굴엔진UI",
+                                   "가벼움 (OpenCV)" if _eng_raw in ("opencv", "sface", "yunet", "가벼움")
+                                   else "정밀 (InsightFace)")
         self._face_save_job = None
         # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (값은 설정.ini [가로영상] 에 저장)
         try:
@@ -1001,12 +1013,16 @@ class LandscapePanel(tk.Frame):
         if self._compact:               # 좁은 칸 — 한 줄에 짧게 (찾기는 카드 머리 단추)
             tools.add(ttk.Button(tools, text="📄 기사 여러 개",
                                  command=self.load_articles_bundle))
+            tools.add(ttk.Button(tools, text="📰 뉴스데스크",
+                                 command=self.open_newsdesk))
         else:
             self.b_find_tools = ttk.Button(tools, text=self.FIND_BTN,
                                            command=self.find_segments)
             tools.add(self.b_find_tools)
             tools.add(ttk.Button(tools, text="📄 기사 여러 개",
                                  command=self.load_articles_bundle))
+            tools.add(ttk.Button(tools, text="📰 뉴스데스크 불러오기",
+                                 command=self.open_newsdesk))
         self._build_face_only_line(tools)   # v2.0.0 — 찾기 단추 바로 앞 한 줄
         tools.add(uw.BigCheck(tools, text="범위 지정 인식", variable=self.v["범위지정"],
                               bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
@@ -1490,10 +1506,22 @@ class LandscapePanel(tk.Frame):
                                    variable=self.v["얼굴인식"], bg=CARD, fg=TEXT,
                                    font=F_SMALL, pady=1)
         row.add(self.cb_face)
+        # v2.1.0 — 엔진 선택 (정밀 InsightFace / 가벼움 YuNet+SFace)
+        row.add(tk.Label(row, text="엔진", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.cb_face_engine = ttk.Combobox(row, textvariable=self.v["얼굴엔진UI"],
+                                           values=["정밀 (InsightFace)", "가벼움 (OpenCV)"],
+                                           state="readonly", width=(16 if self._compact else 18),
+                                           font=F_SMALL)
+        row.add(self.cb_face_engine)
         row.add(tk.Label(row, text="유사도", bg=CARD, fg=MUTED, font=F_SMALL))
         self.e_face_sim = ttk.Entry(row, textvariable=self.v["얼굴유사도"], width=4,
                                     font=F_SMALL, justify="center")
         row.add(self.e_face_sim)
+        try:                    # v2.1.0 — 고른 엔진의 기준값을 보여 줍니다
+            if self.face_engine_key() == "정밀":
+                self.e_face_sim.configure(textvariable=self.v["얼굴유사도정밀"])
+        except Exception:
+            pass
         row.add(tk.Label(row, text="% 이상", bg=CARD, fg=MUTED, font=F_SMALL))
         row2 = _flow(box, gap=6)
         row2.pack(fill="x", pady=(2, 0))
@@ -1533,18 +1561,46 @@ class LandscapePanel(tk.Frame):
         self.face_thumbs = tk.Frame(box, bg=CARD)
         self.face_thumbs.pack(fill="x", pady=(2, 0))
         self._face_photos = []
-        for key in ("얼굴인식", "얼굴유사도"):
+        for key in ("얼굴인식", "얼굴유사도", "얼굴유사도정밀", "얼굴엔진UI"):
             self.v[key].trace_add("write", lambda *_a: self._on_face_opt_change())
+        try:
+            self.cb_face_engine.bind("<<ComboboxSelected>>",
+                                     lambda _e: self._on_face_engine_change())
+        except Exception:
+            pass
         self.refresh_face_note()
 
-    def face_options(self):
-        """화면의 얼굴 인식 값 → {'사용','유사도'} (범위 안으로) """
+    def face_engine_key(self):
+        """화면의 엔진 콤보 → 설정 값 ('정밀' / '가벼움')"""
+        label = str(self.v["얼굴엔진UI"].get() or "")
+        return "가벼움" if "OpenCV" in label or "가벼움" in label else "정밀"
+
+    def _on_face_engine_change(self):
+        """엔진을 바꾸면 유사도 칸을 그 엔진의 기준으로 바꿔 보여 줍니다 (v2.1.0)"""
         try:
-            sim = float(str(self.v["얼굴유사도"].get()).strip().replace("%", ""))
-        except (TypeError, ValueError):
-            sim = 36.3
+            if self.face_engine_key() == "정밀":
+                self.e_face_sim.configure(textvariable=self.v["얼굴유사도정밀"])
+            else:
+                self.e_face_sim.configure(textvariable=self.v["얼굴유사도"])
+        except Exception:
+            pass
+        self.refresh_face_note(save=True)
+
+    def face_options(self):
+        """화면의 얼굴 인식 값 → {'사용','유사도','엔진','유사도정밀'} (범위 안으로)"""
+        def _num(var, default):
+            try:
+                return float(str(self.v[var].get()).strip().replace("%", ""))
+            except (TypeError, ValueError):
+                return default
+        sim = _num("얼굴유사도", 36.3)
+        sim_p = _num("얼굴유사도정밀", 42.0)
+        eng = self.face_engine_key()
         return {"사용": bool(self.v["얼굴인식"].get()),
-                "유사도": max(20.0, min(90.0, sim))}
+                "엔진": eng,
+                "유사도": max(20.0, min(90.0, sim if eng == "가벼움" else sim_p)),
+                "유사도정밀": max(20.0, min(90.0, sim_p)),
+                "유사도가벼움": max(20.0, min(90.0, sim))}
 
     def _on_face_opt_change(self):
         self.refresh_face_note(save=True)
@@ -1553,7 +1609,10 @@ class LandscapePanel(tk.Frame):
         self._face_save_job = None
         opt = self.face_options()
         try:
-            lm.save_land_settings({"얼굴인식": opt["사용"], "얼굴유사도": opt["유사도"]})
+            lm.save_land_settings({"얼굴인식": opt["사용"],
+                                   "얼굴엔진": opt["엔진"],
+                                   "얼굴유사도": opt["유사도가벼움"],
+                                   "얼굴유사도정밀": opt["유사도정밀"]})
         except Exception as e:
             try:
                 self.app.log(f"※ 얼굴 인식 설정을 저장하지 못했습니다: {e}")
@@ -1572,7 +1631,7 @@ class LandscapePanel(tk.Frame):
         fa = None
         try:
             import face_anchor as fa
-            st = fa.engine_state()
+            st = fa.engine_state(engine=self.face_engine_key())
         except Exception as e:
             st = {"등록": 0, "준비": False, "안내": f"얼굴 인식을 불러오지 못했습니다: {e}",
                   "줄": "엔진 상태: 확인하지 못했습니다", "항목": [], "문제": ["확인 실패"]}
@@ -1613,7 +1672,7 @@ class LandscapePanel(tk.Frame):
         try:
             line = st.get("줄") or "엔진 상태: 확인하지 못했습니다"
             self.face_engine.set(line)
-            ok_all = bool(st.get("cv2_ok") and st.get("yunet_ok") and st.get("sface_ok"))
+            ok_all = bool(st.get("cv2_ok") and st.get("준비"))
             self.l_face_engine.configure(fg=(GO if ok_all else "#a35200"))
         except Exception:
             pass
@@ -2585,6 +2644,11 @@ class LandscapePanel(tk.Frame):
             line1.add(self._seg_entry_group(line1, i, text, key, width))
         line1.add(self._article_button(line1, i))
         line1.add(self._clear_button(line1, i))
+        # v2.1.0 — 이 구간을 소리까지 들으며 바로 재생 (사용자 요청)
+        line1.add(self._nav_button(line1, ("▶" if self._compact else "▶ 재생"),
+                                   lambda i=i: self.play_clip("구간", row=i),
+                                   padx=(3 if self._compact else 5),
+                                   pady=(3 if self._compact else 4)))
         lb = tk.Label(line1, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w")
         line1.add(lb)
         self.seg_labels[i] = lb
@@ -3167,6 +3231,8 @@ class LandscapePanel(tk.Frame):
     def _build_seg_upload_card(self, parent=None):
         host = parent if parent is not None else self
         b = card(host, "구간별 제목 · 썸네일", "비우면 공통 값", compact=self._compact,
+                 action=(("🧹 비우기" if self._compact else "🧹 제목·썸네일 비우기"),
+                         self.clear_seg_titles),
                  toggle=(("▸ 펼치기" if self._compact else "▾ 접기"), self._toggle_segup))
         self._register("segup", b)
         b.grid_columnconfigure(0, weight=1)
@@ -3193,6 +3259,50 @@ class LandscapePanel(tk.Frame):
         self.b_segup = getattr(b, "_toggle_btn", None)
         if self._compact:
             self._segup_box.grid_remove()
+
+    def clear_seg_titles(self):
+        """[🧹 제목·썸네일 비우기] — 모든 구간의 유튜브 제목·썸네일 지정값을 한 번에 지움 (v2.1.0)
+
+        사용자 요청: 제목·썸네일 영역 위에 목록을 한 번에 지우는 단추.
+        기사·시작·끝 같은 다른 값은 건드리지 않습니다.
+        """
+        n = 0
+        for i in range(1, NSEG_MAX + 1):
+            if self.v.get(f"yt{i}_title") is None or self.v.get(f"yt{i}_thumb") is None:
+                continue
+            if (self.v[f"yt{i}_title"].get() or "").strip() or \
+                    (self.v[f"yt{i}_thumb"].get() or "").strip():
+                n += 1
+        if not n:
+            try:
+                self.app.log("  · 비울 구간별 제목·썸네일이 없습니다.")
+            except Exception:
+                pass
+            return
+        try:
+            if not messagebox.askyesno(
+                    "제목·썸네일 비우기",
+                    f"구간별 유튜브 제목·썸네일 지정값 {n}개를 모두 비웁니다.\n"
+                    "기사·시작·끝은 그대로 둡니다.\n\n계속할까요?", parent=self):
+                return
+        except Exception:
+            pass
+        for i in range(1, NSEG_MAX + 1):
+            for key in (f"yt{i}_title", f"yt{i}_thumb"):
+                try:
+                    if self.v.get(key) is not None:
+                        self.v[key].set("")
+                except Exception:
+                    pass
+        try:
+            self.refresh_seg_thumbs()
+        except Exception:
+            pass
+        try:
+            self.app.log(f"  · 구간별 제목·썸네일 {n}개를 비웠습니다.")
+            self.seg_hint.set(f"구간별 제목·썸네일 {n}개를 비웠습니다.")
+        except Exception:
+            pass
 
     def _toggle_segup(self):
         """[▸ 펼치기] — 구간별 제목·썸네일 줄을 펼치고 접습니다 (v1.4.5)"""
@@ -3798,6 +3908,58 @@ class LandscapePanel(tk.Frame):
         self.set_article(i, text)
         self.app.save_state()
 
+    def open_newsdesk(self):
+        """[📰 뉴스데스크 불러오기] — 큐시트의 리포트를 구간으로 한 번에 (v2.1.0)"""
+        NewsDeskDialog(self)
+
+    def apply_newsdesk(self, items, info=None):
+        """뉴스데스크 항목들 → 구간 수·기사 본문·유튜브 제목을 한 번에
+
+        · 비어 있던 칸을 먼저 모두 비우고(남은 지난 큐시트 값 삭제) 채웁니다.
+        · 시작·끝 시각은 지우지 않고 그대로 둡니다 — [🔍 구간 찾기]가 다시 채웁니다.
+        """
+        import newsdesk_sync as nd
+        items = list(items or [])[:NSEG_MAX]
+        if not items:
+            return 0
+        self.ensure_seg_rows(len(items), force=True)
+        for i in range(1, NSEG_MAX + 1):
+            try:
+                self.v[f"yt{i}_title"].set("")
+                self.v[f"yt{i}_thumb"].set("")
+                self.v[f"s{i}_on"].set(False)
+                self._articles[i] = ""
+                self.v[f"art{i}"].set("")
+            except Exception:
+                pass
+        filled = 0
+        for k, it in enumerate(items, 1):
+            try:
+                self.v[f"s{k}_on"].set(True)
+                self.v[f"yt{k}_title"].set(str(it.get("제목") or "")[:100])
+                self.set_article(k, nd.item_article_text(it), quiet=True)
+                self._paint_article_button(k)
+                filled += 1
+            except Exception:
+                continue
+        try:
+            self.refresh_article_note()
+            self.refresh_seg_thumbs()
+            self._update_seg_labels()
+            self.seg_hint.set(nd.summary_line(items, info))
+        except Exception:
+            pass
+        try:
+            self.app.log("  · " + nd.summary_line(items, info))
+            for it in items[:6]:
+                self.app.log(f"    구간 {it.get('순번')}: [{it.get('배지') or '-'}] "
+                             f"{str(it.get('제목') or '')[:40]}"
+                             + ("" if str(it.get("본문") or "").strip() else "  (본문 없음)"))
+            self.app.save_state()
+        except Exception:
+            pass
+        return filled
+
     def load_articles_bundle(self):
         """기사 4개를 한 파일에 --- 로 구분해 넣은 .txt — 구간 1~4 에 차례로 채웁니다"""
         path = filedialog.askopenfilename(
@@ -3896,6 +4058,11 @@ class LandscapePanel(tk.Frame):
         if event is not None and getattr(event, "widget", None) is not self:
             return
         self.stop_play(silent=True)
+        try:                       # v2.1.0 — ffplay 미리보기도 함께 정리
+            import preview_play as pp
+            pp.stop(getattr(self, "_player", None))
+        except Exception:
+            pass
 
     def nudge(self, delta):
         """◀ -10초 · ◀ -1초 · +1초 ▶ · +10초 ▶ — 활성 칸과 미리보기가 함께 움직입니다"""
@@ -4132,6 +4299,12 @@ class LandscapePanel(tk.Frame):
                  font=(FONT_NAME, 10)).pack(side="left")
         tk.Label(head, textvariable=self.pv_clock, bg=self.NAV_BG, fg="#ffffff",
                  font=(FONT_NAME, 15, "bold")).pack(side="left", padx=(6, 10))
+        # v2.1.0 — '미리보기 기준'을 머리 줄로 옮겼습니다: 조작부에 재생 줄이 하나 늘어
+        #   아래에 두면 좁은 창에서 이 줄이 10px 로 눌렸습니다(글자 잘림).
+        self.l_pv_basis = tk.Label(head, textvariable=self.pv_basis_text, bg=self.NAV_BG,
+                                   fg=self.NAV_MUTED, font=F_SMALL, anchor="w",
+                                   justify="left", wraplength=_wrap_len(240))
+        self.l_pv_basis.pack(side="left", padx=(0, 8))
         self.found_btn = uw.make_button(head, textvariable=self.found_btn_text,
                                         command=self.jump_found_end, relief="flat", bd=0,
                                         highlightthickness=0, cursor="hand2",
@@ -4181,21 +4354,108 @@ class LandscapePanel(tk.Frame):
                     self._nav["apply_start"] = btn
                 elif r == 2 and col == 4:
                     self._nav["apply_end"] = btn
+        # v2.1.0 — 구간을 소리까지 들으며 바로 재생 (시작 5초 · 끝 5초 · 구간 전체 · 정지)
+        clip_row = [("clip_start", "▶ 시작 5초", lambda: self.play_clip("시작")),
+                    ("clip_end", "▶ 끝 5초", lambda: self.play_clip("끝")),
+                    ("clip_all", "▶ 구간", lambda: self.play_clip("구간")),
+                    ("clip_stop", "⏹ 정지", self.stop_clip)]
+        for c, (key, text, cmd) in enumerate(clip_row):
+            btn = self._nav_button(grid, text, cmd, padx=4, pady=4)
+            btn.grid(row=3, column=c, columnspan=1, sticky="nsew", padx=2, pady=(3, 2))
+            self._nav_buttons.append(btn)
+            self._nav[key] = btn
         play = self._nav_button(grid, "지금 미리보기", lambda: self.app.start_preview(),
                                accent=True)
-        play.grid(row=3, column=0, columnspan=4, sticky="nsew", padx=2, pady=(4, 2))
+        play.grid(row=4, column=0, columnspan=4, sticky="nsew", padx=2, pady=(4, 2))
         self._nav_buttons.append(play)
         self._nav["preview"] = play
 
         self._nav["play"] = getattr(self.app, "b_play", None)
         self.pv_basis_text.set(lm.basis_label(1, "시작", 0.0))
-        tk.Label(nav, textvariable=self.pv_basis_text, bg=self.NAV_BG, fg=self.NAV_MUTED,
-                 font=F_SMALL, anchor="w", justify="left").pack(fill="x", padx=10,
-                                                                pady=(0, 6))
+        try:
+            _auto_wrap(self.l_pv_basis)
+        except Exception:
+            pass
         self._refresh_basis_buttons()
         self._refresh_found_button()
         self.refresh_clock_text()
         self._sync_play_label()
+
+    def _seg_range(self, i=None):
+        """구간 번호 → (시작, 끝) 초 — 비어 있으면 지금 보는 시각/영상 끝으로 채움 (v2.1.0)"""
+        try:
+            i = int(i if i is not None else (self.pv_row.get() or 1))
+        except Exception:
+            i = 1
+        start = 0.0
+        end = 0.0
+        try:
+            start = lm.parse_timecode(self.v[f"s{i}_start"].get()) if self.v[
+                f"s{i}_start"].get().strip() else 0.0
+        except Exception:
+            start = 0.0
+        try:
+            raw_end = self.v[f"s{i}_end"].get().strip()
+            end = lm.parse_timecode(raw_end) if raw_end else 0.0
+        except Exception:
+            end = 0.0
+        total = self.video_total()
+        if not end:
+            end = total if total else start + 5.0
+        if end <= start:
+            end = start + 5.0
+            if total:
+                end = min(end, total)
+        return float(start), float(end)
+
+    def play_clip(self, which="시작", row=None):
+        """[▶ 시작 5초 / ▶ 끝 5초 / ▶ 구간] — 소리 포함 바로 재생 (v2.1.0)
+
+        ffplay 가 있으면 자르지 않고 그 자리에서, 없으면 그 대역만 잘라 기본 플레이어로 엽니다.
+        """
+        video = self.video_path()
+        ff = getattr(self.app, "ffmpeg", None)
+        if video is None:
+            try:
+                self.app.log("  · 먼저 원본 영상을 골라 주세요.")
+            except Exception:
+                pass
+            return
+        a, b = self._seg_range(row)
+        span = max(1.0, b - a)
+        if which == "시작":
+            start, dur = a, min(5.0, span)
+        elif which == "끝":
+            dur = min(5.0, span)
+            start = max(a, b - dur)
+        else:
+            start, dur = a, min(span, 300.0)
+
+        def work():
+            try:
+                import preview_play as pp
+                handle = pp.play(ff, video, start, dur, base=sm.BASE,
+                                 title=f"구간 {row or self.pv_row.get()} {which}",
+                                 log=lambda s: self.app.q.put("  " + s.strip()))
+                self._player = handle
+                self.app.q.put(("call", lambda: self.seg_hint.set(
+                    f"▶ 미리보기 재생 — {pp.span_text(start, dur)} ({handle.get('방법')})")))
+            except Exception as e:
+                self.app.q.put(f"  ※ 미리보기 재생이 안 됩니다(ffmpeg 확인): {e}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def stop_clip(self):
+        """[⏹ 정지] — ffplay 로 재생 중인 미리보기를 끝냅니다."""
+        try:
+            import preview_play as pp
+            done = pp.stop(getattr(self, "_player", None))
+        except Exception:
+            done = False
+        try:
+            self.seg_hint.set("미리보기를 멈췄습니다." if done else "재생 중인 미리보기가 없습니다.")
+        except Exception:
+            pass
 
     def _sync_play_label(self):
         """[1초 넘김] 단추 글자를 재생 상태에 맞춥니다 (미리보기 머리 줄의 단추)"""
@@ -4828,7 +5088,9 @@ class LandscapePanel(tk.Frame):
         # v1.5.7 — 아나운서 얼굴 인식
         face = self.face_options()
         S["얼굴인식"] = bool(face["사용"])
-        S["얼굴유사도"] = face["유사도"]
+        S["얼굴엔진"] = face["엔진"]                       # v2.1.0 — 정밀 / 가벼움
+        S["얼굴유사도"] = face["유사도가벼움"]
+        S["얼굴유사도정밀"] = face["유사도정밀"]
         # v2.0.0 — 기사 없이 얼굴만으로 찾기 · 제작 뒤 드라이브 자동 복사
         fo = self.face_only_options()
         S["얼굴단독"] = bool(fo["사용"])
@@ -6394,6 +6656,308 @@ class ModelDialog(tk.Toplevel):
 
 
 # ================================================================ 기사 넣기 창 (v1.5.3)
+class NewsDeskDialog(tk.Toplevel):
+    """[📰 뉴스데스크 불러오기] — 큐시트의 리포트를 구간으로 한 번에 채웁니다 (v2.1.0)
+
+    세 가지 길: 서버(HTTP) · 자료 폴더 · 내보낸 JSON 파일.
+    불러온 항목은 목록에서 하나씩 체크를 풀어 뺄 수 있고, [구간에 채우기]를 누르면
+    구간 수·기사 본문(첫/끝 문장)·유튜브 제목이 한꺼번에 들어갑니다.
+    """
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self.app = panel.app
+        self.title("뉴스데스크 큐시트 불러오기")
+        self.configure(bg=CARD)
+        try:
+            self.transient(panel.winfo_toplevel())
+        except Exception:
+            pass
+        S = lm.load_land_settings()
+        self.url = tk.StringVar(value=str(S.get("뉴스데스크주소") or nd.DEFAULT_URL))
+        self.folder = tk.StringVar(value=str(S.get("뉴스데스크자료폴더") or ""))
+        self.date = tk.StringVar(value=time.strftime("%Y-%m-%d"))
+        self.program = tk.StringVar(value=str(S.get("뉴스데스크프로그램") or ""))
+        self.name = tk.StringVar(value="")
+        self.pin = tk.StringVar(value="")
+        self.pw = tk.StringVar(value="")
+        self.only_report = tk.BooleanVar(value=lm._b(S.get("뉴스데스크리포트만"), True))
+        self.skip_skip = tk.BooleanVar(value=True)
+        self.status = tk.StringVar(value="서버에서 [🔄 불러오기]를 누르거나, 자료 폴더·JSON 파일을 고르세요.")
+        self.items = []
+        self.info = {}
+        self.checked = set()
+        self._programs = []
+        self._build()
+        self._fit()
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ 화면
+    def _build(self):
+        top = tk.Frame(self, bg=CARD, padx=12, pady=10)
+        top.pack(fill="both", expand=True)
+        top.grid_columnconfigure(1, weight=1)
+        r = 0
+        tk.Label(top, text="서버 주소", bg=CARD, fg=TEXT, font=F_BOLD).grid(
+            row=r, column=0, sticky="w")
+        ttk.Entry(top, textvariable=self.url, font=F_INPUT).grid(
+            row=r, column=1, sticky="ew", padx=(6, 6))
+        ttk.Button(top, text="📁 폴더 고르기", command=self.pick_folder).grid(row=r, column=2)
+        r += 1
+        tk.Label(top, text="자료 폴더", bg=CARD, fg=TEXT, font=F_BOLD).grid(
+            row=r, column=0, sticky="w")
+        ttk.Entry(top, textvariable=self.folder, font=F_SMALL).grid(
+            row=r, column=1, columnspan=2, sticky="ew", padx=(6, 0))
+        r += 1
+        tk.Label(top, text="로그인 (데스크 비밀번호 또는 이름+PIN)", bg=CARD, fg=MUTED,
+                 font=F_SMALL).grid(row=r, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        r += 1
+        lf = tk.Frame(top, bg=CARD)
+        lf.grid(row=r, column=0, columnspan=3, sticky="ew")
+        tk.Label(lf, text="비밀번호", bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
+        ttk.Entry(lf, textvariable=self.pw, show="●", width=14, font=F_SMALL).pack(
+            side="left", padx=(4, 10))
+        tk.Label(lf, text="이름", bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
+        ttk.Entry(lf, textvariable=self.name, width=10, font=F_SMALL).pack(side="left", padx=(4, 8))
+        tk.Label(lf, text="PIN", bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
+        ttk.Entry(lf, textvariable=self.pin, show="●", width=7, font=F_SMALL).pack(
+            side="left", padx=(4, 0))
+        r += 1
+        df = tk.Frame(top, bg=CARD)
+        df.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        tk.Label(df, text="날짜", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        ttk.Entry(df, textvariable=self.date, width=12, font=F_SMALL).pack(side="left", padx=(4, 10))
+        tk.Label(df, text="프로그램", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        self.cb_program = ttk.Combobox(df, textvariable=self.program, width=18, font=F_SMALL)
+        self.cb_program.pack(side="left", padx=(4, 0))
+        r += 1
+        bf = tk.Frame(top, bg=CARD)
+        bf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self.b_load = ttk.Button(bf, text="🔄 서버에서 불러오기", command=self.load_server)
+        self.b_load.pack(side="left")
+        ttk.Button(bf, text="📁 자료 폴더에서", command=self.load_folder).pack(side="left", padx=(6, 0))
+        ttk.Button(bf, text="📄 JSON 파일에서", command=self.load_file).pack(side="left", padx=(6, 0))
+        r += 1
+        of = tk.Frame(top, bg=CARD)
+        of.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        uw.BigCheck(of, text="리포트만 (단신·대담·스팟 등 빼기)", variable=self.only_report,
+                    bg=CARD, fg=TEXT, font=F_SMALL, pady=1).pack(side="left")
+        uw.BigCheck(of, text="SKIP 항목 빼기", variable=self.skip_skip,
+                    bg=CARD, fg=TEXT, font=F_SMALL, pady=1).pack(side="left", padx=(10, 0))
+        ttk.Button(of, text="↻", width=3, command=self.refresh_list_note).pack(side="right")
+        r += 1
+        box = tk.Frame(top, bg=CARD)
+        box.grid(row=r, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        top.grid_rowconfigure(r, weight=1)
+        self.tree = ttk.Treeview(box, columns=("chk", "no", "kind", "len", "title"),
+                                 show="headings", height=10)
+        for key, text, width in (("chk", "✔", 30), ("no", "순번", 40), ("kind", "구분", 55),
+                                 ("len", "길이", 55), ("title", "기사 제목", 420)):
+            self.tree.heading(key, text=text)
+            self.tree.column(key, width=width, anchor=("center" if key != "title" else "w"),
+                             stretch=(key == "title"))
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.tree.bind("<Button-1>", self._on_click)
+        r += 1
+        tk.Label(top, textvariable=self.status, bg=CARD, fg=MUTED, font=F_SMALL,
+                 anchor="w", justify="left", wraplength=_wrap_len(620)).grid(
+            row=r, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        r += 1
+        foot = tk.Frame(top, bg=CARD)
+        foot.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self.b_fill = ttk.Button(foot, text="✅ 구간에 채우기", command=self.apply)
+        self.b_fill.pack(side="right")
+        ttk.Button(foot, text="닫기", command=self.destroy).pack(side="right", padx=(0, 6))
+
+    def _fit(self):
+        try:
+            self.update_idletasks()
+            w = max(720, min(1100, self.winfo_reqwidth()))
+            h = max(560, min(900, self.winfo_reqheight()))
+            self.geometry(f"{int(w)}x{int(h)}")
+            parent = self.panel.winfo_toplevel()
+            x = parent.winfo_rootx() + max(0, (parent.winfo_width() - int(w)) // 2)
+            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - int(h)) // 3)
+            self.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ 입력·불러오기
+    def pick_folder(self):
+        d = filedialog.askdirectory(title="뉴스데스크 자료 폴더 (cuesheets·articles 가 있는 곳)",
+                                    initialdir=self.folder.get() or None, parent=self)
+        if d:
+            self.folder.set(d)
+
+    def _types(self):
+        return nd.REPORT_TYPES if self.only_report.get() else ()
+
+    def load_server(self):
+        url = self.url.get().strip()
+        date = self.date.get().strip()
+        program = self.program.get().strip()
+        pw = self.pw.get().strip()
+        name = self.name.get().strip()
+        pin = self.pin.get().strip()
+        self.status.set("뉴스데스크에서 불러오는 중…")
+        try:
+            self.b_load.configure(state="disabled")
+        except Exception:
+            pass
+
+        def work():
+            try:
+                token = None
+                if pw or (name and pin):
+                    token, _user = nd.login(url, password=pw, name=name, pin=pin)
+                programs = []
+                try:
+                    programs = nd.list_programs(url, token)
+                except Exception:
+                    programs = []
+                news = program
+                if not news and programs:
+                    news = programs[0]["id"]
+                if not news:
+                    cues = nd.list_cuesheets(url, token, date)
+                    if cues:
+                        news = str(cues[0].get("news_id") or "")
+                if not news:
+                    raise nd.NewsDeskError("불러올 뉴스(프로그램)를 찾지 못했습니다 — 이름을 적어 주세요")
+                items, info = nd.server_items(url, token, date, news, types=self._types(),
+                                              skip_skip=self.skip_skip.get())
+                self.app.q.put(("call", lambda: self.show_items(items, info, programs, news)))
+            except Exception as e:
+                msg = str(e)
+                self.app.q.put(("call", lambda: self.fail(msg)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def load_folder(self):
+        folder = self.folder.get().strip()
+        if not folder:
+            messagebox.showinfo("뉴스데스크", "자료 폴더를 먼저 골라 주세요.\n"
+                                "(뉴스데스크의 data 폴더 — cuesheets·articles 가 있는 곳)",
+                                parent=self)
+            return
+        try:
+            items, info = nd.folder_items(folder, date=self.date.get().strip(),
+                                          news=self.program.get().strip(),
+                                          types=self._types(),
+                                          skip_skip=self.skip_skip.get())
+            self.show_items(items, info)
+        except Exception as e:
+            self.fail(str(e))
+
+    def load_file(self):
+        path = filedialog.askopenfilename(
+            title="뉴스데스크 큐시트 JSON (송출 리스트 내보내기)",
+            filetypes=[("JSON", "*.json"), ("모든 파일", "*.*")], parent=self)
+        if not path:
+            return
+        try:
+            items, info = nd.folder_items(self.folder.get().strip(), path=path,
+                                          types=self._types(),
+                                          skip_skip=self.skip_skip.get())
+            self.show_items(items, info)
+            if items and not any(str(i.get("본문") or "").strip() for i in items):
+                self.status.set((self.status.get() + "  ※ 이 파일에는 본문이 없습니다 — "
+                                 "서버나 자료 폴더로 불러오면 본문(첫/끝 문장)까지 채워집니다."))
+        except Exception as e:
+            self.fail(str(e))
+
+    # ------------------------------------------------------------ 목록
+    def show_items(self, items, info=None, programs=None, news=None):
+        try:
+            self.b_load.configure(state="normal")
+        except Exception:
+            pass
+        self.items = list(items or [])
+        self.info = dict(info or {})
+        self.checked = {int(i.get("순번") or k + 1) for k, i in enumerate(self.items)}
+        if programs:
+            self._programs = programs
+            try:
+                self.cb_program.configure(values=[f"{p['name']} ({p['id']})" for p in programs])
+            except Exception:
+                pass
+        if news and not self.program.get().strip():
+            self.program.set(str(news))
+        self.refresh_list_note()
+
+    def refresh_list_note(self):
+        try:
+            for row in self.tree.get_children():
+                self.tree.delete(row)
+        except Exception:
+            pass
+        for it in self.items:
+            no = int(it.get("순번") or 0)
+            dur = int(it.get("길이") or 0)
+            mark = "✔" if no in self.checked else ""
+            body = "" if str(it.get("본문") or "").strip() else "  (본문 없음)"
+            self.tree.insert("", "end", iid=str(no),
+                             values=(mark, no, it.get("배지") or it.get("구분") or "",
+                                     f"{dur // 60}:{dur % 60:02d}",
+                                     str(it.get("제목") or "") + body))
+        self.status.set(nd.summary_line(self.items, self.info)
+                        + ("  · 줄을 누르면 넣고/빼기" if self.items else ""))
+        try:
+            self.b_fill.configure(state=("normal" if self._picked() else "disabled"))
+        except Exception:
+            pass
+
+    def _picked(self):
+        return [i for i in self.items if int(i.get("순번") or 0) in self.checked]
+
+    def _on_click(self, event):
+        try:
+            row = self.tree.identify_row(event.y)
+            if not row:
+                return
+            no = int(row)
+            if no in self.checked:
+                self.checked.discard(no)
+            else:
+                self.checked.add(no)
+            self.refresh_list_note()
+        except Exception:
+            pass
+
+    def fail(self, msg):
+        try:
+            self.b_load.configure(state="normal")
+        except Exception:
+            pass
+        self.status.set("⚠ " + str(msg))
+
+    def apply(self):
+        picked = self._picked()
+        if not picked:
+            messagebox.showinfo("뉴스데스크", "넣을 항목을 하나 이상 골라 주세요.", parent=self)
+            return
+        try:
+            lm.save_land_settings({"뉴스데스크주소": self.url.get().strip(),
+                                   "뉴스데스크자료폴더": self.folder.get().strip(),
+                                   "뉴스데스크프로그램": self.program.get().strip(),
+                                   "뉴스데스크리포트만": bool(self.only_report.get())})
+        except Exception:
+            pass
+        n = self.panel.apply_newsdesk(picked, self.info)
+        try:
+            self.app.log(f"  · 뉴스데스크에서 {n}개 항목을 구간에 채웠습니다")
+        except Exception:
+            pass
+        self.destroy()
+
+
 class ArticleDialog:
     """구간 기사 — 제목·시작 문장·끝 문장·본문을 칸으로 나눠 받습니다 (v1.5.3)
 

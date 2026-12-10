@@ -45,9 +45,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.4 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.0.4", sm.APP_VERSION == "2.0.4", sm.APP_VERSION)
+    check("APP_VERSION = 2.0.4", sm.APP_VERSION == "2.1.0", sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.4", bi.VERSION == "2.0.4", bi.VERSION)
+    check("빌드 버전 2.0.4", bi.VERSION == "2.1.0", bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
@@ -71,7 +71,7 @@ def test_version_docs():
         check(f"버전 이력 — {why}", need in vh, need)
 
     readme = text_of("README.md")
-    check("README 제목 v2.0.4", readme.splitlines()[0].rstrip().endswith("v2.0.4"),
+    check("README 제목 v2.0.4 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.4", "v2.1.0")),
           readme.splitlines()[0])
     check("README v2.0.4 절", "## v2.0.4" in readme)
     for need, why in (("찾기 방식", "찾기 방식"), ("🔍 구간 찾기", "단추 이름"),
@@ -79,13 +79,14 @@ def test_version_docs():
         check(f"README — {why}", need in readme, need)
 
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.0.4", "v2.0.4 사용법" in usage.splitlines()[0], usage.splitlines()[0])
+    check("사용법 제목 v2.0.4 이상", any(f"v{v} 사용법" in usage.splitlines()[0]
+                                      for v in ("2.0.4", "2.1.0")), usage.splitlines()[0])
     for need, why in (("찾기 방식", "찾기 방식"), ("🔍 구간 찾기", "단추 이름"),
                       ("구간9사용", "KeyError"), ("venvwlauncher", "venv 런처")):
         check(f"사용법 — {why}", need in usage, need)
 
     mac = text_of("맥_사용법.txt")
-    check("맥_사용법 제목 v2.0.4", mac.splitlines()[0].strip().startswith("쇼츠 메이커 v2.0.4"),
+    check("맥_사용법 제목 v2.0.4 이상", mac.splitlines()[0].strip().startswith(("쇼츠 메이커 v2.0.4", "쇼츠 메이커 v2.1.0")),
           mac.splitlines()[0])
 
     check("설정.ini 기본 복합판단 = 예", "복합판단 = 예" in sm.DEFAULT_INI)

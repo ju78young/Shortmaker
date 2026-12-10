@@ -41,9 +41,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.2 · 문서 · 설치 목록")
-    check("APP_VERSION = 1.5.2 이상", sm.APP_VERSION in ("1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), sm.APP_VERSION)
+    check("APP_VERSION = 1.5.2 이상", sm.APP_VERSION in ("1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.5.2 이상", bi.VERSION in ("1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), bi.VERSION)
+    check("빌드 버전 1.5.2 이상", bi.VERSION in ("1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.2", "v1.5.2" in text_of("README.md"))
     check("사용법에 v1.5.2", "v1.5.2" in text_of("사용법.txt"))
@@ -453,7 +453,7 @@ def test_nav_4col():
         for _ in range(20):
             root.update()
         btns = panel._nav_buttons
-        check("단추 9개", len(btns) == 9, len(btns))
+        check("단추 13개", len(btns) == 13, len(btns))
         four = btns[:4]
         ys = {b.winfo_rooty() for b in four}
         check("-10초·-1초·+1초·+10초가 같은 Y", len(ys) == 1, ys)

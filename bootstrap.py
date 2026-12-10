@@ -384,29 +384,53 @@ def install_model(name, log):
 
 
 def install_face(log):
-    """아나운서 얼굴 인식 준비 — OpenCV(opencv-python-headless) + YuNet·SFace 모델 (v1.5.7)
+    """아나운서 얼굴 인식 준비 — 정밀(InsightFace) 먼저, 안 되면 OpenCV YuNet+SFace (v2.1.0)
 
     · cv2 가 없으면 pip 로 opencv-python-headless 를 받습니다(컴파일 불필요, 약 50MB).
-    · 모델 두 개(YuNet 0.2MB + SFace 37MB)는 `face_models/` 에 한 번만 받습니다.
-      v2.0.2 — 예전 `얼굴모델/` 에 있는 파일은 옮겨서 그대로 씁니다(한글 경로 문제).
-    · 실패해도 쇼츠 제작은 그대로 됩니다 — 얼굴 인식만 건너뜁니다.
+    · **1순위** InsightFace: onnxruntime(약 20MB) + SCRFD(16MB) · ArcFace(166MB) 모델을
+      `face_models/` 에 한 번만 받습니다. 측면·작은 얼굴 인식률이 좋습니다.
+    · onnxruntime·모델을 못 받으면(사내망 등) **자동으로 YuNet+SFace**(약 38MB)로 넘어갑니다.
+      얼굴 인식 자체를 끄지 않으므로 쇼츠 제작은 그대로 됩니다.
     """
     import face_anchor as fa
-    st = fa.engine_state()
-    log("  OpenCV " + ("✓ 있음" if st.get("cv2_ok") else "✗ 없음 — 설치합니다")
-        + " · YuNet " + ("✓ " + fa._size_text(st.get("yunet_size") or 0)
-                         if st.get("yunet_ok") else "✗ 없음")
-        + " · SFace " + ("✓ " + fa._size_text(st.get("sface_size") or 0)
-                         if st.get("sface_ok") else "✗ 없음"))
+
     if not fa.has_cv2():
         log("얼굴 인식 라이브러리(OpenCV)를 받는 중... (약 50MB)")
         if _pip(["opencv-python-headless", "numpy"], log) != 0 or not fa.has_cv2():
             raise RuntimeError("opencv-python-headless 를 설치하지 못했습니다 — "
                                "인터넷 연결을 확인한 뒤 다시 눌러 주세요.")
         log("  OpenCV 설치 완료")
-    if not fa.models_ready():
-        log(f"얼굴 모델(YuNet·SFace, 약 38MB)을 내려받습니다 — 폴더: {fa.model_dir()}")
-        fa.download_models(progress=log)
+
+    # ── 1순위: InsightFace (SCRFD + ArcFace)
+    precise_ok = False
+    try:
+        import face_insight as fi
+        if not fi.has_ort():
+            log("정밀 얼굴 엔진(InsightFace) 라이브러리를 받는 중... (onnxruntime, 약 20MB)")
+            _pip(["onnxruntime"], log)
+        if fi.has_ort():
+            if not fi.models_ready():
+                log(f"정밀 얼굴 모델(SCRFD 16MB + ArcFace 166MB)을 내려받습니다 — 폴더: {fi.model_dir_once()}")
+                fi.download_models(progress=log)
+            st = fi.engine_state()
+            precise_ok = bool(st.get("준비"))
+            log("  " + (st.get("줄") or ""))
+        else:
+            log("  ✖ onnxruntime 을 설치하지 못했습니다 — YuNet+SFace 로 계속합니다")
+    except Exception as e:
+        log(f"  ※ 정밀 얼굴 엔진을 준비하지 못했습니다: {e}")
+        log("    사내망이면 모델을 직접 넣어도 됩니다 — [도움말]의 '얼굴 모델' 탭 참고")
+
+    # ── 폴백: YuNet + SFace (정밀 엔진이 준비됐어도 남겨 둡니다 — 가벼운 쪽 선택용)
+    try:
+        if not fa.models_ready():
+            log(f"얼굴 모델(YuNet·SFace, 약 38MB)을 내려받습니다 — 폴더: {fa.model_dir()}")
+            fa.download_models(progress=log)
+    except Exception as e:
+        if not precise_ok:
+            raise RuntimeError(f"얼굴 모델을 받지 못했습니다 — {e}")
+        log(f"  ※ YuNet+SFace 는 받지 못했습니다(정밀 엔진은 준비됨): {e}")
+
     st = fa.engine_state()
     log("  " + (st.get("줄") or ""))
     if not st.get("준비") and (not st.get("cv2_ok") or not st.get("모델")):

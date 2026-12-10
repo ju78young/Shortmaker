@@ -80,10 +80,15 @@ DEFAULT = {
     "스튜디오보정": True, "스튜디오비중": 50.0, "스튜디오시작포함": True,
     # v1.5.7 — 아나운서 얼굴 등록·인식 (얼굴 나오면 시작 · 다시 나오면 끝 직전)
     "얼굴인식": True, "얼굴유사도": 36.3, "얼굴스캔간격": 2.0, "얼굴뒤여유": 25.0,
+    # v2.1.0 — 얼굴 엔진 (정밀 InsightFace / 가벼움 YuNet+SFace · 빈 값이면 자동)과 정밀 기준
+    "얼굴엔진": "정밀", "얼굴유사도정밀": 42.0, "복합보조유사도정밀": 35.0,
     # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (최소 길이 60초 · 찾은 만큼 구간 늘리기)
     "얼굴단독": False, "얼굴최소길이": 60.0, "얼굴최대길이": 300.0, "얼굴단독늘리기": True,
     # v2.0.0 — 제작이 끝나면 구글 드라이브로 자동 복사 (폴더 ID·URL·이름)
     "드라이브자동복사": False, "드라이브폴더": "Shortmaker 완성",
+    # v2.1.0 — 뉴스데스크(Auto-News) 큐시트 불러오기 (서버 주소·자료 폴더·프로그램)
+    "뉴스데스크주소": "http://127.0.0.1:8765", "뉴스데스크자료폴더": "",
+    "뉴스데스크프로그램": "", "뉴스데스크리포트만": True,
     # v2.0.3 — 복합 판단(중복 체크) — 켜 둔 신호를 함께 따져 구간을 확정합니다
     #   v2.0.4 — '찾기 방식' 기본값(① 복합 판단)에 맞춰 기본을 켬으로 바꿈
     "복합판단": True,
@@ -174,7 +179,8 @@ def load_land_settings(path=None, base=None):
     for k in ("구간시작", "구간끝", "로고1크기", "로고1가로", "로고1세로",
               "로고2크기", "로고2가로", "로고2세로", "자막여백",
               "2단계여유초", "검토일치하한", "검토최소길이", "검토최대길이", "후보일치하한",
-              "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유"):
+              "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유",
+              "얼굴유사도정밀", "복합보조유사도정밀"):
         S[k] = _f(S.get(k), DEFAULT[k])
     # v1.5.0 — 2단계 인식·검토 판정 값은 범위를 넘지 않게
     S["2단계인식"] = str(S.get("2단계인식") or "자동").strip()
@@ -209,6 +215,12 @@ def load_land_settings(path=None, base=None):
     # v1.5.7 — 아나운서 얼굴 인식
     S["얼굴인식"] = _b(S.get("얼굴인식"), DEFAULT["얼굴인식"])
     S["얼굴유사도"] = max(20.0, min(90.0, _f(S.get("얼굴유사도"), DEFAULT["얼굴유사도"])))
+    # v2.1.0 — 얼굴 엔진·정밀 기준
+    S["얼굴엔진"] = str(S.get("얼굴엔진") or DEFAULT["얼굴엔진"]).strip()
+    S["얼굴유사도정밀"] = max(20.0, min(90.0, _f(S.get("얼굴유사도정밀"),
+                                               DEFAULT["얼굴유사도정밀"])))
+    S["복합보조유사도정밀"] = max(15.0, min(90.0, _f(S.get("복합보조유사도정밀"),
+                                                    DEFAULT["복합보조유사도정밀"])))
     S["얼굴스캔간격"] = max(1.0, min(5.0, _f(S.get("얼굴스캔간격"), DEFAULT["얼굴스캔간격"])))
     S["얼굴뒤여유"] = max(5.0, min(60.0, _f(S.get("얼굴뒤여유"), DEFAULT["얼굴뒤여유"])))
     # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 · 구글 드라이브 자동 복사
@@ -1076,6 +1088,7 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     times["경계 맞춤"] = time.time() - t0
     # 3b) 첫 구간 오프닝 규칙 (v1.5.1) — '현재시간을 알려드립니다' 다음 '여러분 안녕하십니까'
     cfg = analysis_config(S)
+    op = {}
     if cfg["첫구간규칙"]:
         found, op = art.apply_opening_rule(
             found, words, cue=cfg["첫구간시보"], greet=cfg["첫구간멘트"],
@@ -1084,6 +1097,12 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
             hit_ratio=cfg["판정하한"], min_len=cfg["최소길이"], max_len=cfg["최대길이"])
         if progress:
             progress(opening_report_line(op))
+        # 3b-2) v2.1.0 — 선행 문구 직후을 **프레임(장면 전환)** 으로 확정
+        #   음성 타임스탬프는 0.5~1.5초 늦게 찍혀, 선행 문구 뒤 시작이 늘 1초쯤 밀렸습니다.
+        #   선행 문구가 끝난 0~8초 안에서 오프닝·시보 그래픽 → 앵커 스튜디오로 바뀌는
+        #   **첫 프레임**을 찾아 시작으로 씁니다. 못 찾으면 기존 값에서 0.5초 안전 오프셋.
+        found = refine_opening_start(found, ffmpeg, video, op, cfg, total=total,
+                                     progress=progress)
     # 3c) 2차 검증 (v1.5.4) — 리포트 길이 기준으로 모든 구간의 시작·끝을 다시 따집니다.
     #    짧으면(최소 미만) 끝 문장을 뒤에서, 겹치거나 짧으면 시작 문장을 앞에서 다시 찾고,
     #    그래도 부족하면(옵션) 그 대역만 정밀 모델로 다시 읽어 한 번 더 보정합니다.
@@ -1169,10 +1188,12 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                     except Exception:
                         pass
                 t0 = time.time()
+                face_engine, face_thr, _face_comp = face_setup(cfg, None)
                 found, face_lines = fa.apply_face_anchor(
                     found, ffmpeg, video, total=total, min_len=cfg["리포트최소"],
-                    end_window=cfg["얼굴뒤여유"], threshold=cfg["얼굴유사도"],
-                    fps=cfg["얼굴스캔간격"], progress=progress, should_stop=should_stop)
+                    end_window=cfg["얼굴뒤여유"], threshold=face_thr,
+                    fps=cfg["얼굴스캔간격"], progress=progress, should_stop=should_stop,
+                    engine=face_engine)
                 times["얼굴"] = time.time() - t0
                 if progress:
                     for line in face_lines:
@@ -1256,6 +1277,24 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     return found
 
 
+def face_setup(cfg, base=None):
+    """설정값 → (엔진, 같은 사람 기준, 복합 보조 기준) — 엔진별 기본값을 알아서 골라 줍니다 (v2.1.0)
+
+    InsightFace(ArcFace)는 42%, YuNet+SFace 는 36.3% 가 기본입니다. 설정.ini 에 예전
+    기본값(36.3)이 남아 있어도, 정밀 엔진을 쓰면 정밀 기준을 씁니다(사용자가 자신의
+    값을 넣었으면 `얼굴유사도정밀` 이 그 값을 갖습니다).
+    """
+    import face_anchor as fa
+    eng = fa.effective_engine((cfg or {}).get("얼굴엔진") or None, base)
+    if eng == "insightface":
+        thr = float((cfg or {}).get("얼굴유사도정밀") or fa.SIM_MIN_INSIGHT)
+        comp = float((cfg or {}).get("복합보조유사도정밀") or fa.SIM_MIN_INSIGHT_COMPANION)
+    else:
+        thr = float((cfg or {}).get("얼굴유사도") or fa.SIM_MIN)
+        comp = float((cfg or {}).get("복합보조유사도") or fa.SIM_MIN_COMPANION)
+    return eng, thr, comp
+
+
 def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progress=None,
                       should_stop=None, base=None, total=None, detector=None,
                       embedder=None, refs=None, refine=True):
@@ -1278,6 +1317,7 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
     limit = max(1, min(int(fa.FACE_MAX_REPORTS), limit))
     st = fa.engine_state(base)
     combo = bool(cfg["복합판단"] and cfg["복합스튜디오"])
+    face_engine, face_thr, face_comp = face_setup(cfg, base)
     if not st.get("준비") and not combo:
         raise RuntimeError(st.get("안내") or "아나운서 얼굴 인식을 쓸 수 없습니다.")
     if not st.get("준비") and progress:
@@ -1300,10 +1340,11 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
     reports, skipped, note = fa.face_only_find(
         ffmpeg, video, total=total, t0=t0, min_len=cfg["얼굴최소길이"],
         max_len=cfg["얼굴최대길이"], fps=cfg["얼굴스캔간격"], base=base,
-        detector=detector, embedder=embedder, refs=refs, threshold=cfg["얼굴유사도"],
+        detector=detector, embedder=embedder, refs=refs, threshold=face_thr,
         limit=limit, refine=refine, progress=progress, should_stop=should_stop,
-        companion=(cfg["복합보조유사도"] if cfg["복합판단"] else None),
-        classify=cfg["파랑단신"], blue_min=cfg["파랑기준"], min_share=cfg["스튜디오비중"])
+        companion=(face_comp if cfg["복합판단"] else None),
+        classify=cfg["파랑단신"], blue_min=cfg["파랑기준"], min_share=cfg["스튜디오비중"],
+        engine=face_engine)
     if not reports and combo and not (should_stop and should_stop()):
         # v2.0.3 — 얼굴로 못 찾았으면 화면(파란 단신 앞 리포트)만으로 다시 찾습니다
         if progress and note:
@@ -1465,6 +1506,68 @@ def engine_detail(engine):
     if "GPU" in label and name:
         who = f"{who} {name}"
     return f"{who} · {model}" if model else who
+
+
+OPENING_FRAME_SPAN = 8.0       # 선행 문구 뒤 장면 전환을 찾는 거리(초) — v2.1.0
+OPENING_SAFETY = 0.5           # 장면 전환을 못 찾았을 때 앞으로 당기는 안전 오프셋(초)
+
+
+def refine_opening_start(found, ffmpeg, video, op, cfg=None, total=None, progress=None):
+    """첫 구간 시작을 **선행 문구 직후의 장면 전환 프레임**으로 확정합니다 (v2.1.0)
+
+    왜 필요한가
+      음성 인식(STT) 타임스탬프는 실제 발성보다 0.5~1.5초 늦게 찍힙니다. 그래서
+      `현재시각을 알려드립니다` 다음에 시작을 잡으면 늘 1초쯤 밀렸습니다.
+    어떻게
+      선행 문구가 끝난 0 ~ +8초에서 **오프닝·시보 그래픽 → 앵커 스튜디오**로 바뀌는
+      첫 장면 전환(프레임)을 찾아 그 시각을 시작으로 씁니다.
+      전환이 안 잡히면 기존 값에서 0.5초 앞으로 당긴 안전 오프셋을 씁니다(선행 문구 끝보다 앞은 안 감).
+    돌려주는 값: found (첫 구간 행을 고쳐서)
+    """
+    rows = [f for f in (found or []) if f.get("찾음")]
+    if not rows or not op or not op.get("찾음"):
+        return found or []
+    first = None
+    for f in rows:
+        if int(f.get("no") or 0) == 1:
+            first = f
+            break
+    if first is None:
+        first = min(rows, key=lambda f: float(f.get("start") or 0.0))
+    try:
+        old = float(first.get("start") or 0.0)
+        end = float(first.get("end") or 0.0)
+    except (TypeError, ValueError):
+        return found or []
+    cue_end = op.get("시보끝")
+    cut = None
+    if (cfg is None or cfg.get("첫구간시보사용")) and cue_end is not None \
+            and ffmpeg and video:
+        try:
+            import studio_detect as sd
+            cut = sd.opening_start_frame(ffmpeg, video, float(cue_end),
+                                         span=OPENING_FRAME_SPAN, total=total)
+        except Exception:
+            cut = None
+    if cut is not None and abs(float(cut) - old) <= 25.0:
+        new = max(0.0, round(float(cut), 2))
+        how = (f"장면 전환 프레임 {new:.2f}초 "
+               f"({'앞당김' if new < old else '늦춤'} {abs(new - old):.1f}초)")
+    elif "시작 인사" in str(op.get("어디") or ""):
+        # 시작 인사('여러분 안녕하십니까')로 잡힌 자리는 이미 실제 발성 시각입니다 —
+        #   장면 전환이 안 잡히면 손대지 않습니다(안전 오프셋으로 0.5초 더 당기면 오히려 짧아짐).
+        return found or []
+    else:
+        floor = (float(cue_end) + 0.15) if cue_end is not None else 0.0
+        new = round(max(floor, old - OPENING_SAFETY), 2)
+        how = "장면 전환을 못 찾아 안전 오프셋 0.5초"
+    if abs(new - old) >= 0.05 and (end - new) >= 5.0:
+        first["start"] = new
+        first["오프닝프레임"] = how
+        op["프레임보정"] = how
+        if progress:
+            progress(f"  · 첫 구간 시작 {fmt_clock(old)} → {fmt_clock(new)} ({how})")
+    return found
 
 
 def opening_report_line(op):
@@ -1686,6 +1789,10 @@ def analysis_config(S=None):
             # v1.5.7 — 아나운서 얼굴 등록·인식
             "얼굴인식": _b(S.get("얼굴인식"), True),
             "얼굴유사도": num("얼굴유사도", 36.3, 20.0, 90.0) / 100.0,
+            # v2.1.0 — 얼굴 엔진 (정밀 InsightFace / 가벼움 YuNet+SFace · 빈 값이면 자동)
+            "얼굴엔진": str(S.get("얼굴엔진") or DEFAULT.get("얼굴엔진") or "").strip().lower(),
+            "얼굴유사도정밀": num("얼굴유사도정밀", 42.0, 20.0, 90.0) / 100.0,
+            "복합보조유사도정밀": num("복합보조유사도정밀", 35.0, 15.0, 90.0) / 100.0,
 
             # v2.0.3 — 복합 판단(중복 체크)
             "복합판단": _b(S.get("복합판단"), True),
@@ -2454,23 +2561,24 @@ def combo_context(ffmpeg, video, S=None, total=None, base=None, detector=None,
 
     cfg = analysis_config(S)
     on = art.combo_signals(cfg)
+    face_engine, face_thr, face_comp = face_setup(cfg, base)
     ctx = {"켠": sorted(on), "cfg": cfg, "얼굴rows": None, "스튜디오rows": None,
-           "얼굴진단": "", "스튜디오진단": "", "전체": float(total or 0.0)}
+           "얼굴진단": "", "스튜디오진단": "", "전체": float(total or 0.0),
+           "얼굴엔진": face_engine, "얼굴기준": face_thr, "얼굴보조": face_comp}
     if not ffmpeg or not ctx["전체"]:
         ctx["얼굴진단"] = ctx["스튜디오진단"] = "영상 길이를 알 수 없어 화면 신호를 건너뜁니다"
         return ctx
     if "얼굴" in on:
-        use = list(refs if refs is not None else fa.reference_embeddings(base))
+        use = list(refs if refs is not None else fa.reference_embeddings(base, face_engine))
         if use:
             try:
                 rows = fa.scan(ffmpeg, video, 0.0, ctx["전체"], fps=cfg["얼굴스캔간격"],
                                base=base, detector=detector, embedder=embedder, refs=use,
-                               threshold=cfg["얼굴유사도"], progress=progress,
+                               threshold=face_thr, progress=progress,
                                should_stop=should_stop,
-                               companion=cfg["복합보조유사도"])
+                               companion=face_comp, engine=face_engine)
                 ctx["얼굴rows"] = rows
-                ctx["얼굴진단"] = fa.diag_line(rows, cfg["얼굴유사도"],
-                                               cfg["복합보조유사도"])
+                ctx["얼굴진단"] = fa.diag_line(rows, face_thr, face_comp)
             except Exception as e:
                 ctx["얼굴진단"] = f"얼굴을 확인하지 못했습니다: {e}"
         else:
@@ -2527,8 +2635,11 @@ def combo_row_signals(f, ctx, ffmpeg=None, video=None, words=None, total=None):
             matched=bool(v >= floor))
     # ── 아나운서 얼굴
     if "얼굴" in on and ctx.get("얼굴rows") is not None:
-        fs = fa.face_signal(ctx["얼굴rows"], a, b, cfg.get("얼굴유사도") or fa.SIM_MIN,
-                            cfg.get("복합보조유사도"))
+        thr = ctx.get("얼굴기준") or cfg.get("얼굴유사도") or fa.SIM_MIN
+        comp = ctx.get("얼굴보조")
+        if comp is None:                        # 검사·옛 호출 — 설정의 보조 기준을 씁니다
+            comp = cfg.get("복합보조유사도") or fa.SIM_MIN_COMPANION
+        fs = fa.face_signal(ctx["얼굴rows"], a, b, thr, comp)
         sig["얼굴"] = art.combo_entry(fs["값"], fs["글자"], matched=fs["맞음"],
                                       present=fs["있음"])
     # ── 스튜디오(앵커) 화면

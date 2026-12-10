@@ -248,6 +248,197 @@ def boundary(ffmpeg, video, t, kind="studio_start", window=4.0, coarse_fps=4.0,
     return fine if fine is not None else hit
 
 
+# ================================================================ 프레임 단위 정밀 경계 (v2.1.0)
+# 사용자 보고
+#   "첫번째 끝 3:20 == 두번째 시작 3:20" — 예전에는 스튜디오 시작 시각에서 0.06초만 빼고
+#   잡아, 초 단위로 보면 앞 기사 끝과 다음 기사 시작이 같은 시각에 물렸습니다.
+# 이제 경계 부근(±2초)을 **프레임 단위**로 다시 봅니다.
+#   · 장면 전환(히스토그램 급변 = ffmpeg scene 점수) 시각을 1순위로 찾고,
+#   · 그 자리에서 스튜디오 화면이 실제로 바뀌는지 확인한 뒤 그 프레임을 씁니다.
+#   · 끝은 스튜디오 첫 프레임에서 FRAME_TAIL(0.5초) 앞에서 자르고, 앞 끝과 뒤 시작은
+#     최소 MIN_SEPARATION(1초) 떨어뜨립니다 (초 단위 표시도 3:19 / 3:20 으로 갈립니다).
+FRAME_WINDOW = 2.0          # 경계 앞뒤로 프레임 단위로 보는 거리(초)
+FRAME_TAIL = 0.5            # 끝 — 스튜디오 첫 프레임에서 이만큼 앞
+MIN_SEPARATION = 1.0        # 앞 구간 끝과 뒤 구간 시작의 최소 간격(초)
+SCENE_THRESHOLD = 0.22      # 장면 전환으로 볼 히스토그램 변화량 (ffmpeg scene 점수)
+OPENING_SPAN = 8.0          # 선행 문구 뒤 장면 전환을 찾는 거리(초)
+
+
+def probe_fps(ffmpeg, video, default=30.0):
+    """영상 프레임레이트 → float (ffprobe 가 없으면 default)
+
+    studio_detect 는 ffmpeg 경로만 받으므로, 같은 폴더의 ffprobe 를 먼저 찾고
+    없으면 PATH 의 ffprobe 를 씁니다. 실패해도 30fps 로 계속합니다.
+    """
+    try:
+        video = str(video)
+    except Exception:
+        return float(default)
+    names = ("ffprobe", "ffprobe.exe")
+    cands = []
+    try:
+        import shutil as _sh
+        exe = str(ffmpeg or "")
+        if exe:
+            base = Path(exe).parent
+            cands += [str(base / n) for n in names]
+        for n in names:
+            got = _sh.which(n)
+            if got:
+                cands.append(got)
+    except Exception:
+        pass
+    for probe in cands:
+        if not Path(probe).is_file():
+            continue
+        try:
+            r = subprocess.run([probe, "-v", "error", "-select_streams", "v:0",
+                                "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0",
+                                video], capture_output=True, text=True, creationflags=NOWIN,
+                               timeout=25)
+            raw = (r.stdout or "").strip().splitlines()
+            if not raw:
+                continue
+            frac = raw[0].strip()
+            if "/" in frac:
+                a, b = frac.split("/", 1)
+                fps = float(a) / max(1.0, float(b))
+            else:
+                fps = float(frac)
+            if 1.0 <= fps <= 240.0:
+                return round(fps, 3)
+        except Exception:
+            continue
+    return float(default)
+
+
+def frame_step(fps=None):
+    """한 프레임 길이(초) — fps 를 모르면 1/30"""
+    try:
+        f = float(fps or 0.0)
+    except (TypeError, ValueError):
+        f = 0.0
+    if f <= 0.0:
+        f = 30.0
+    return 1.0 / f
+
+
+def quantize_down(t, fps=None):
+    """프레임 경계로 내림 — 끝을 자를 때 (영상보다 늦게 끝나지 않게)"""
+    step = frame_step(fps)
+    try:
+        t = float(t)
+    except (TypeError, ValueError):
+        return 0.0
+    return round(max(0.0, (int(t / step + 1e-6)) * step), 3)
+
+
+def quantize_up(t, fps=None):
+    """프레임 경계로 올림 — 시작을 잡을 때 (장면 첫 프레임보다 앞서지 않게)"""
+    step = frame_step(fps)
+    try:
+        t = float(t)
+    except (TypeError, ValueError):
+        return 0.0
+    return round(max(0.0, (int(t / step + 0.999999)) * step), 3)
+
+
+def scene_cuts(ffmpeg, video, t0, t1, threshold=SCENE_THRESHOLD, width=320, timeout=180):
+    """[t0, t1] 안에서 화면이 바뀌는 시각 목록 — **프레임 단위** (v2.1.0)
+
+    ffmpeg 의 scene 점수(히스토그램 급변)를 원래 프레임레이트로 봅니다.
+    반환하는 시각은 바뀐 장면의 **첫 프레임**입니다(초, 영상 전체 기준).
+    """
+    if not ffmpeg or not video:
+        return []
+    t0 = max(0.0, float(t0))
+    t1 = float(t1)
+    dur = max(0.0, t1 - t0)
+    if dur <= 0.03:
+        return []
+    import re
+    cmd = [str(ffmpeg), "-hide_banner", "-loglevel", "info", "-nostats", "-an", "-sn",
+           "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+           "-vf", f"scale={int(width)}:-2,select='gt(scene,{float(threshold):.3f})',showinfo",
+           "-f", "null", "-"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NOWIN,
+                          timeout=timeout)
+        text = (r.stderr or "") + (r.stdout or "")
+    except Exception:
+        return []
+    out = []
+    for m in re.finditer(r"pts_time:\s*([0-9]+(?:\.[0-9]+)?)", text):
+        out.append(round(t0 + float(m.group(1)), 3))
+    return sorted(set(out))
+
+
+def _state_at(ffmpeg, video, t, min_share=MIN_SHARE):
+    """한 순간이 스튜디오 화면인지 — 프레임 한 장만 봅니다 (없으면 None)"""
+    frames = grab_frames(ffmpeg, video, max(0.0, float(t)), max(0.0, float(t)) + 0.04,
+                         fps=25.0, timeout=60)
+    if not frames:
+        return None
+    try:
+        return bool(analyze_frame(frames[0][1], None, min_share=min_share).get("studio"))
+    except Exception:
+        return None
+
+
+def precise_studio_time(ffmpeg, video, t, want_studio=True, window=FRAME_WINDOW,
+                        min_share=MIN_SHARE, threshold=SCENE_THRESHOLD):
+    """경계 부근(±2초)에서 스튜디오 화면이 바뀌는 **정확한 프레임 시각** (v2.1.0)
+
+    돌려주는 값: (시각, 근거) — 못 찾으면 (None, "")
+      1) 장면 전환 시각(scene cut) 중 그 자리에서 스튜디오 여부가 실제로 바뀌는 첫 컷
+      2) 없으면 25fps 로 한 장씩 보며 상태가 바뀌는 첫 프레임
+    """
+    t = max(0.0, float(t))
+    lo = max(0.0, t - float(window))
+    hi = t + float(window)
+    step = frame_step(probe_fps(ffmpeg, video))
+    for cut in scene_cuts(ffmpeg, video, lo, hi, threshold=threshold):
+        before = _state_at(ffmpeg, video, max(0.0, cut - max(0.06, step * 1.5)), min_share=min_share)
+        after = _state_at(ffmpeg, video, cut + max(0.02, step * 0.5), min_share=min_share)
+        if before is None or after is None:
+            continue
+        if bool(after) == bool(want_studio) and bool(before) != bool(after):
+            return round(float(cut), 3), "장면 전환 프레임"
+    fine = _refine(ffmpeg, video, t, want_studio, window=float(window), fps=25.0,
+                   min_share=min_share)
+    if fine is not None:
+        return round(float(fine), 3), "25fps 상태 변화"
+    return None, ""
+
+
+def opening_start_frame(ffmpeg, video, cue_end, span=OPENING_SPAN, total=None, fps=None,
+                       threshold=SCENE_THRESHOLD):
+    """선행 문구가 끝난 직후(0 ~ +span초)의 **장면 전환 첫 프레임** (v2.1.0)
+
+    "현재시각을 알려드립니다" 뒤에는 오프닝·시보 그래픽에서 앵커 스튜디오로 화면이 바뀝니다.
+    음성 타임스탬프(0.5~1.5초 오차) 대신 그 **화면 전환 프레임**을 시작으로 삼습니다.
+    장면 전환이 없으면 None → 부르는 쪽이 기존 보정 + 안전 오프셋으로 넘어갑니다.
+    """
+    if not ffmpeg or not video or cue_end is None:
+        return None
+    try:
+        cue_end = max(0.0, float(cue_end))
+    except (TypeError, ValueError):
+        return None
+    lo = cue_end + 0.10
+    hi = cue_end + max(0.5, float(span))
+    if total:
+        hi = min(float(total), hi)
+    if hi <= lo:
+        return None
+    cuts = scene_cuts(ffmpeg, video, lo, hi, threshold=threshold)
+    if not cuts:
+        return None
+    use_fps = fps if fps else probe_fps(ffmpeg, video)
+    return quantize_up(float(cuts[0]), use_fps)
+
+
+
 def _studio_runs_near(ffmpeg, video, lo, hi, fps=4.0, min_share=MIN_SHARE):
     """[lo, hi] 를 훑어 '스튜디오인가' 가 이어지는 구간 목록 (0.25초 간격)"""
     rows = detect(ffmpeg, video, max(0.0, lo), max(0.0, hi), fps=fps, min_share=min_share)
@@ -266,6 +457,11 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
 
     v1.5.7 — 보정 결과가 **앞 구간 끝·뒤 구간 시작을 절대 침범하지 않습니다**.
       (경계를 넘으면 그 보정은 버립니다) 마지막에 tidy_found 로 한 번 더 다듬습니다.
+
+    v2.1.0 — 경계를 **프레임 단위**로 잡습니다.
+      · 끝: 스튜디오가 시작되는 첫 프레임에서 FRAME_TAIL(0.5초) 앞,
+      · 시작: 그 첫 프레임, 그리고 앞 끝과 최소 MIN_SEPARATION(1초) 떨어뜨립니다.
+      예전의 `st - 0.06` 은 초 단위로 볼 때 다음 구간 시작(3:20)과 같은 시각이 됐습니다.
 
     돌려주는 값: (found, [사람이 읽을 설명 줄])
     """
@@ -319,17 +515,21 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
                     cand = r
                     break
             if cand is not None:
-                st = _refine(ffmpeg, video, max(0.0, cand["start"] - 0.2), True,
-                             window=1.6, fps=25.0, min_share=min_share)
+                st, how = precise_studio_time(ffmpeg, video, max(0.0, cand["start"]),
+                                              want_studio=True, window=FRAME_WINDOW,
+                                              min_share=min_share)
                 st = st if st is not None else cand["start"]
-                new_b = max(a + floor_len, st - 0.06)
-                if nxt is not None:                      # v1.5.7 — 뒤 구간 시작을 칮범하지 않음
-                    new_b = min(new_b, nxt - 0.2)
-                if abs(new_b - b) >= 0.08 and new_b - a >= floor_len:
+                fps_v = probe_fps(ffmpeg, video)
+                new_b = quantize_down(st - FRAME_TAIL, fps_v)
+                new_b = max(a + floor_len, new_b)
+                if nxt is not None:                      # v1.5.7 — 뒤 구간 시작을 침범하지 않음
+                    new_b = min(new_b, nxt - MIN_SEPARATION)
+                if abs(new_b - b) >= 0.03 and new_b - a >= floor_len:
                     f["끝보정"] = round(new_b - b, 3)
                     f["end"] = new_b
                     b = new_b
-                    moved.append(f"끝 {st:.2f}초(스튜디오 시작) 직전")
+                    moved.append(f"끝 {st:.2f}초(스튜디오 시작 {how}) 직전"
+                                 + (f" · 앞뒤 {MIN_SEPARATION:g}초 띄움" if nxt is not None else ""))
         except Exception:
             pass
         # ── 시작: 바로 앞(또는 시작이 들어 있는) 스튜디오(앵커 소개) 화면
@@ -341,25 +541,35 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
                 if r["start"] - 0.25 <= a <= r["end"] + 0.35:      # 시작이 이미 스튜디오 안
                     cand = r
                     break
-                if a - start_window <= r["end"] <= a + 1.0:        # 바로 앞이 스튜디오
+                # v2.1.0 — '바로 앞'을 3초로 좁힘. 12초짜리 창을 그대로 쓰면
+                #   리포트 중간에서 찾은 시작이 몇 초 앞 스튜디오까지 끌려와
+                #   앞 구간 끝을 불필요하게 당겼습니다.
+                if a - min(3.0, float(start_window)) <= r["end"] <= a + 1.0:
                     cand = r
                     break
             if cand is not None and a - cand["start"] <= start_window + 0.5:
+                fps_v = probe_fps(ffmpeg, video)
                 if include_start:
-                    new_a = _refine(ffmpeg, video, max(0.0, cand["start"] - 0.2), True,
-                                    window=1.6, fps=25.0, min_share=min_share)
+                    new_a, how2 = precise_studio_time(ffmpeg, video, max(0.0, cand["start"]),
+                                                      want_studio=True, window=FRAME_WINDOW,
+                                                      min_share=min_share)
                     new_a = new_a if new_a is not None else cand["start"]
+                    new_a = quantize_up(new_a, fps_v)
                     how = "스튜디오 화면부터"
                 else:
-                    new_a = _refine(ffmpeg, video, cand["end"] + 0.2, False,
-                                    window=1.6, fps=25.0, min_share=min_share)
+                    new_a, how2 = precise_studio_time(ffmpeg, video, max(0.0, cand["end"]),
+                                                      want_studio=False, window=FRAME_WINDOW,
+                                                      min_share=min_share)
                     new_a = new_a if new_a is not None else cand["end"]
+                    new_a = quantize_up(new_a, fps_v)
                     how = "스튜디오가 끝나는 순간부터"
                 new_a = max(new_a, float(prev_end or 0.0))     # v1.5.7 — 앞 구간 끝을 침범 금지
-                if 0.0 <= new_a < b and abs(new_a - a) >= 0.08 and b - new_a >= min_len:
+                # v2.1.0 — 1초 간격은 마지막 tidy_found(separate_boundaries)가 앞 끝을 당겨서 맞춥니다.
+                #   (여기서 시작을 뒤로 밀면 멀쩡한 리포트 첫 화면을 0.5~1초 잃습니다)
+                if 0.0 <= new_a < b and abs(new_a - a) >= 0.03 and b - new_a >= min_len:
                     f["시작보정"] = round(new_a - a, 3)
                     f["start"] = new_a
-                    moved.append(f"시작 {new_a:.2f}초({how})")
+                    moved.append(f"시작 {new_a:.2f}초({how} · {how2})")
         except Exception:
             pass
         if moved:
@@ -374,8 +584,8 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
         f.pop("_경계앞", None)
         f.pop("_경계뒤", None)
     try:
-        from article_segments import tidy_found
-        found = tidy_found(found, total=total, min_len=min_len)
+        from article_segments import tidy_found, MIN_BOUNDARY_GAP
+        found = tidy_found(found, total=total, min_len=min_len, gap=MIN_BOUNDARY_GAP)
     except Exception:
         pass
     return found, lines
@@ -640,8 +850,8 @@ def anchor_runs(rows, min_len=1.0):
     return keep
 
 
-def anchor_reports(rows, total=None, min_len=60.0, max_len=300.0, eps=0.06):
-    """화면만으로 리포트 구간 잡기 (v2.0.3)
+def anchor_reports(rows, total=None, min_len=60.0, max_len=300.0, eps=MIN_SEPARATION):
+    """화면만으로 리포트 구간 잡기 (v2.0.3 · v2.1.0 경계 1초 띄움)
 
     아나운서가 화면에 나오는 자리(리포트 시작) → 다음에 앵커가 다시 나오거나
     **파란 배경 단신**이 시작되는 순간 직전까지가 한 리포트입니다.

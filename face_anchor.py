@@ -1,6 +1,14 @@
 # -*- coding: utf-8 -*-
 """아나운서(앵커) 얼굴 앵커 — 등록한 얼굴로 기사 구간의 시작·끝을 화면에 맞춥니다 (v1.5.7)
 
+v2.1.0 — **1순위 엔진을 InsightFace(SCRFD + ArcFace w600k_r50)로 바꿨습니다.**
+    기존 `YuNet + SFace` 는 측면·작은 얼굴 인식률이 낮다는 사용자 제보가 있었습니다.
+      · 정밀(기본)  : InsightFace — onnxruntime 만 있으면 됩니다(dlib 불필요)
+      · 가벼움(폴백): OpenCV YuNet + SFace — 설치가 안 되거나 가벼운 쪽을 고를 때
+    등록한 사진은 두 엔진의 특징(128차원 SFace · 512차원 ArcFace)을 **함께** 저장해,
+    엔진을 바꿔도 사진을 다시 등록할 필요가 없습니다(예전 등록은 사진에서 다시 뽑습니다).
+    onnxruntime·모델이 없으면 자동으로 YuNet + SFace 로 넘어갑니다(얼굴 인식을 끄지 않음).
+
 v2.0.0 — **기사 없이 얼굴만으로 리포트 구간 찾기** (find_face_only · face_only_find)
     기사 원고를 한 줄도 넣지 않아도, 등록한 아나운서 얼굴이 나오는 자리만으로
     `F_0 · F_1 · F_2 …` 리포트 구간을 만들어 냅니다.
@@ -24,9 +32,9 @@ v2.0.0 — **기사 없이 얼굴만으로 리포트 구간 찾기** (find_face_
   v1.5.6 의 '스튜디오 화면' 감지보다 훨씬 정확합니다 — 사람이 아니라 그 아나운서만 봅니다.
 
 무엇으로 알아보나 (dlib 같은 컴파일 라이브러리 없이)
-  · 얼굴 찾기   : OpenCV `cv2.FaceDetectorYN` (YuNet, ONNX 약 0.2MB)
-  · 얼굴 특징   : OpenCV `cv2.FaceRecognizerSF` (SFace, ONNX 약 37MB)
-  · 두 모델은 처음 쓸 때 한 번만 내려받아 `face_models/` 에 둡니다(프로그램 폴더 · 배포 파일에는 없음).
+  · 정밀 엔진 : InsightFace SCRFD(얼굴 탐지 16MB) + ArcFace w600k_r50(얼굴 특징 166MB)
+  · 폴백 엔진 : OpenCV `cv2.FaceDetectorYN` (YuNet, 약 0.2MB) + `cv2.FaceRecognizerSF` (SFace, 약 37MB)
+  · 두 엔진의 모델은 처음 쓸 때 한 번만 내려받아 `face_models/` 에 둡니다(프로그램 폴더 · 배포 파일에는 없음).
     v2.0.2 — 폴더 이름을 영문으로 바꿨습니다. 윈도우 OpenCV 로더가 한글 경로의 ONNX 를
     열지 못해 '얼굴 등록 실패' 가 나던 문제 때문입니다. 예전 `얼굴모델/` 은 그대로 찾아 쓰고
     처음 볼 때 `face_models/` 로 옮깁니다. 그래도 경로에 한글이 남으면(계정명 등) 8.3 짧은
@@ -73,16 +81,21 @@ MODEL_FILES = {
 }
 # SFace 논문·OpenCV 예제가 쓰는 같은 사람 판정 임계값 (코사인 유사도)
 SIM_MIN = 0.363
+# v2.1.0 — InsightFace(ArcFace) 1:1 검증 기준. 같은 사람이 보통 0.55~0.75, 남이 0.1~0.25 로 나옵니다.
+SIM_MIN_INSIGHT = 0.42
 # v2.0.3 — 복합 판단(중복 체크)의 보조 기준. 실방송 원거리·조명 차이에서는 같은 사람도
 #   0.28~0.33 이 나오는 일이 많아, 36.3% 하나만 보면 '0건' 이 됩니다. 복합 판단을 켜면
 #   다른 신호(기사·스튜디오·끝 멘트)와 함께 볼 때만 이 값까지 받아 줍니다.
 SIM_MIN_COMPANION = 0.28
+SIM_MIN_INSIGHT_COMPANION = 0.35
 SIM_SUGGEST = 30.0              # 새 설정의 권장 기본값 (예전 저장값 36.3 은 그대로 존중)
 DETECT_SCORE = 0.6               # 얼굴 검출 신뢰도 하한
 SCAN_FPS = 2.0                   # 초당 몇 장을 볼지 (2 = 0.5초 간격)
 START_WINDOW = 12.0             # 시작을 되짚어 볼 최대 거리(초)
 END_WINDOW = 25.0               # 끝 뒤로 다시 나오는 얼굴을 볼 최대 거리(초)
-EPS = 0.06                      # '바로 직전' — 얼굴이 나오는 순간에서 이만큼 앞
+# v2.1.0 — '바로 직전'을 0.5초로. 예전 0.06초는 초 단위로 볼 때 다음 구간 시작(3:20)과
+#   같은 시각으로 보여, '앞 기사 끝 == 다음 기사 시작' 으로 겹쳐 보였습니다.
+EPS = 0.5
 MIN_RUN = 1                     # 이만큼 연속으로 잡혀야 '얼굴이 나온 것'으로 봄
 PHOTO_MAX = 720                 # 등록 사진을 이 크기로 줄여서 분석(빠르게)
 FACE_KEEP = 40                  # 등록 사진 최대 장수
@@ -93,6 +106,7 @@ FACE_MAX_LEN = 300.0            # 이보다 길면 자릅니다(상한)
 FACE_MAX_REPORTS = 20           # 한 영상에서 채울 수 있는 리포트 수 상한
 REFINE_FPS = 5.0                # 경계 정밀 확인 — 초당 5장(0.2초 간격)
 REFINE_SPAN = 1.5               # 경계 앞뒤로 다시 보는 거리(초)
+MIN_GAP = 1.0                   # 앞 구간 끝과 뒤 구간 시작의 최소 간격(초) — v2.1.0
 
 
 # ---------------------------------------------------------------- 폴더
@@ -371,13 +385,86 @@ def models_ready(base=None):
     return all(_model_ok(model_path(k, base)) for k in MODEL_FILES)
 
 
-def engine_state(base=None):
-    """얼굴 인식을 지금 쓸 수 있는지 → dict (화면 안내용, v2.0.2 세부 상태 포함)
+# ---------------------------------------------------------------- 엔진 선택 (v2.1.0)
+FACE_ENGINES = ("insightface", "opencv")
+ENGINE_LABEL = {"insightface": "InsightFace (SCRFD+ArcFace)",
+                "opencv": "OpenCV (YuNet+SFace)"}
+EMB_KEYS = {"opencv": "특징", "insightface": "특징_arcface"}   # 등록 목록의 특징 칸 이름
+
+
+def precise_state(base=None):
+    """InsightFace 엔진 상태 — 없으면 빈 dict (face_insight 를 부를 때만 읽음)"""
+    try:
+        import face_insight as fi
+        return fi.engine_state(base)
+    except Exception as e:
+        return {"ort": False, "모델": False, "준비": False,
+                "줄": f"InsightFace 상태를 읽지 못했습니다: {e}", "안내": str(e),
+                "scrfd": {}, "arcface": {}, "모델폴더": "", "수동": []}
+
+
+def precise_ready(base=None):
+    """정밀 엔진(InsightFace)을 지금 쓸 수 있는가 — cv2 + onnxruntime + 모델 두 개"""
+    return bool(has_cv2() and precise_state(base).get("준비"))
+
+
+def opencv_ready(base=None):
+    return bool(has_cv2() and models_ready(base))
+
+
+def normalize_engine(value=None, base=None):
+    """설정·화면 값 → 'insightface' / 'opencv' (모르면 쓸 수 있는 엔진)"""
+    raw = str(value or "").strip().lower()
+    if raw in ("opencv", "sface", "yunet", "light", "가벼움", "가벼운", "기본"):
+        return "opencv"
+    if raw in ("insightface", "insight", "arcface", "정밀", "precise", "scrfd"):
+        return "insightface"
+    return default_engine(base)
+
+
+def default_engine(base=None):
+    """지금 바로 쓸 수 있는 1순위 엔진 — InsightFace → YuNet+SFace"""
+    if precise_ready(base):
+        return "insightface"
+    if opencv_ready(base):
+        return "opencv"
+    return "opencv"
+
+
+def effective_engine(value=None, base=None):
+    """고른 엔진 중 **지금 실제로 돌릴 수 있는 것** (v2.1.0)
+
+    '정밀'을 골랐는데 onnxruntime·모델이 없으면 자동으로 YuNet+SFace 로 내려갑니다.
+    (얼굴 인식을 꺼 버리지 않아 사용자가 왜 0건인지 헤매지 않습니다)
+    """
+    raw = str(value or "").strip().lower()
+    eng = normalize_engine(value, base)
+    if eng == "insightface" and not precise_ready(base):
+        return "opencv"
+    if eng == "opencv" and not opencv_ready(base) and precise_ready(base) and not raw:
+        return "insightface"
+    return eng
+
+
+def engine_threshold(engine=None, base=None):
+    """엔진별 기본 '같은 사람' 기준(0~1)"""
+    return SIM_MIN_INSIGHT if normalize_engine(engine, base) == "insightface" else SIM_MIN
+
+
+def engine_companion(engine=None, base=None):
+    """엔진별 보조 기준(0~1) — 복합 판단에서 다른 신호와 함께 볼 때"""
+    return (SIM_MIN_INSIGHT_COMPANION if normalize_engine(engine, base) == "insightface"
+            else SIM_MIN_COMPANION)
+
+
+def engine_state(base=None, engine=None):
+    """얼굴 인식을 지금 쓸 수 있는지 → dict (화면 안내용, v2.1.0 InsightFace 포함)
 
     돌려주는 값
       {'cv2','모델','등록','준비','안내'}                  — 예전 그대로(호환)
       {'cv2_ok','yunet_ok','sface_ok','yunet_size','sface_size',
        '줄','항목','문제','모델폴더','수동'}               — v2.0.2 화면 표시용
+      {'엔진','엔진이름','정밀준비','정밀줄','정밀안내','기준'} — v2.1.0
     """
     try:
         migrate_legacy_models(base)
@@ -387,42 +474,62 @@ def engine_state(base=None):
     ys = model_state("yunet", base)
     ss = model_state("sface", base)
     md = bool(ys["있음"] and ss["있음"])
+    prec = precise_state(base)
+    prec_ok = bool(cv and precise_ready(base))
     n = count(base)
+    want = str(engine or "").strip()
+    choose = effective_engine(want or None, base)
     items = [{"이름": "OpenCV", "있음": cv,
               "글자": ("✓" if cv else "✗ 미설치"),
               "설명": "" if cv else "[얼굴 인식 준비]로 자동 설치"},
+             {"이름": "SCRFD+ArcFace", "있음": prec_ok,
+              "글자": ("✓ 정밀 엔진" if prec_ok else "✗ 없음"),
+              "설명": "InsightFace · 1순위"},
              {"이름": "YuNet", "있음": bool(ys["있음"]),
               "글자": ("✓ " + ys["크기글자"]) if ys["있음"] else "✗ 없음",
-              "설명": "얼굴 탐지"},
+              "설명": "얼굴 탐지(폴백)"},
              {"이름": "SFace", "있음": bool(ss["있음"]),
               "글자": ("✓ " + ss["크기글자"]) if ss["있음"] else "✗ 없음",
-              "설명": "얼굴 인식"}]
-    줄 = ("엔진 상태: OpenCV " + ("✓" if cv else "✗") +
-          " · 얼굴탐지(YuNet) " + (("✓ " + ys["크기글자"]) if ys["있음"] else "✗") +
-          " · 얼굴인식(SFace) " + (("✓ " + ss["크기글자"]) if ss["있음"] else "✗"))
+              "설명": "얼굴 인식(폴백)"}]
+    줄 = ("얼굴 엔진: " + ENGINE_LABEL[choose] +
+          (" (정밀 준비 ✓)" if prec_ok else "") +
+          " · OpenCV " + ("✓" if cv else "✗") +
+          " · YuNet " + (("✓ " + ys["크기글자"]) if ys["있음"] else "✗") +
+          " · SFace " + (("✓ " + ss["크기글자"]) if ss["있음"] else "✗"))
     missing = [i["이름"] for i in items if not i["있음"]]
     manual = str(model_dir(base))
+    ready = bool(cv and n > 0 and ((choose == "insightface" and prec_ok)
+                                   or (choose == "opencv" and md)))
     if not cv:
         note = ("얼굴 인식을 쓰려면 OpenCV 가 필요합니다 — [얼굴 인식 준비]를 누르면 "
-                "자동으로 설치합니다 (약 60MB, 한 번만).")
-    elif not md:
-        lack = " · ".join(k for k, ok in (("얼굴탐지(YuNet)", ys["있음"]),
-                                          ("얼굴인식(SFace)", ss["있음"])) if not ok)
-        note = (f"얼굴 모델({lack}, 약 38MB)을 아직 받지 않았습니다 — [얼굴 인식 준비]를 "
-                f"누르면 한 번만 내려받습니다. 사내망에서 github.com/opencv/opencv_zoo 가 "
-                f"막히면 아래 폴더에 직접 넣어도 됩니다: {manual}")
+                "자동으로 설치합니다 (약 70MB, 한 번만).")
+    elif not (prec_ok or md):
+        note = ("얼굴 모델을 아직 받지 않았습니다 — [얼굴 인식 준비]를 누르면 정밀 엔진"
+                "(SCRFD 16MB + ArcFace 166MB)을 먼저 받고, 안 되면 YuNet+SFace 로 넘어갑니다. "
+                "사내망에서 github.com/opencv/opencv_zoo 나 huggingface.co 가 막히면 "
+                f"이 폴더에 직접 넣어도 됩니다: {manual}")
+    elif choose == "insightface" and not prec_ok:
+        note = ("정밀 엔진(InsightFace)이 아직 준비되지 않아 YuNet + SFace 로 동작합니다 — "
+                + (prec.get("안내") or "[얼굴 인식 준비]로 모델을 받아 주세요."))
+    elif want and normalize_engine(want, base) != choose:
+        note = ("정밀 엔진(InsightFace)이 아직 준비되지 않아 YuNet + SFace 로 동작합니다 — "
+                + (prec.get("안내") or "[얼굴 인식 준비]를 누르면 자동으로 받습니다."))
     elif n <= 0:
         note = "등록한 아나운서 얼굴이 없습니다 — [아나운서 얼굴 등록…]으로 사진을 넣어 주세요."
     else:
-        note = (f"등록한 얼굴 {n}장으로 '얼굴이 나오면 시작 · 다시 나오면 끝 직전'을 "
-                "맞춥니다.")
-    return {"cv2": cv, "모델": md, "등록": n, "준비": bool(cv and md and n > 0),
+        note = (f"등록한 얼굴 {n}장으로 ({ENGINE_LABEL[choose]}) — 얼굴이 나오면 시작 · "
+                "다시 나오면 끝 직전을 맞춥니다.")
+    return {"cv2": cv, "모델": bool(md or prec_ok), "등록": n, "준비": ready,
             "안내": note,
             "cv2_ok": cv, "yunet_ok": bool(ys["있음"]), "sface_ok": bool(ss["있음"]),
             "yunet_size": ys["크기"], "sface_size": ss["크기"],
             "yunet_path": ys["경로"], "sface_path": ss["경로"],
             "줄": 줄, "항목": items, "문제": missing,
-            "모델폴더": manual, "수동": manual}
+            "모델폴더": manual, "수동": manual,
+            "엔진": choose, "엔진이름": ENGINE_LABEL[choose],
+            "정밀준비": prec_ok, "정밀줄": prec.get("줄") or "",
+            "정밀안내": prec.get("안내") or "",
+            "기준": engine_threshold(choose, base)}
 
 
 class _Cancelled(Exception):
@@ -498,8 +605,16 @@ def download_models(progress=None, should_stop=None, base=None, timeout=60):
 
 
 # ---------------------------------------------------------------- 탐지·특징 (cv2)
-def make_detector(base=None, size=None, score=DETECT_SCORE):
-    """프레임(rgb) → [(x, y, w, h, cv2얼굴행|None)] 를 돌려주는 함수"""
+def make_detector(base=None, size=None, score=DETECT_SCORE, engine=None):
+    """프레임(rgb) → [(x, y, w, h, 얼굴정보)] 를 돌려주는 함수
+
+    v2.1.0 — `engine` 이 insightface(또는 생략 시 정밀 엔진이 준비됨)면 SCRFD,
+    아니면 YuNet 을 씁니다. 돌려주는 모양은 같습니다(5번째가 5점 좌표 또는 cv2 행).
+    """
+    use = effective_engine(engine, base)
+    if use == "insightface":
+        import face_insight as fi
+        return fi.get_engine(base).detect
     import cv2
     import numpy as np
 
@@ -541,8 +656,12 @@ def make_detector(base=None, size=None, score=DETECT_SCORE):
     return detect
 
 
-def make_embedder(base=None):
-    """(프레임(rgb), 얼굴) → 512차원 특징 벡터 (SFace)"""
+def make_embedder(base=None, engine=None):
+    """(프레임(rgb), 얼굴) → 특징 벡터 — InsightFace(512) 또는 SFace(128)"""
+    use = effective_engine(engine, base)
+    if use == "insightface":
+        import face_insight as fi
+        return fi.get_engine(base).embed
     import cv2
     import numpy as np
 
@@ -644,10 +763,10 @@ def _photo_rgb(path, max_side=PHOTO_MAX):
     return np.asarray(im, dtype="uint8")
 
 
-def photo_embedding(path, detector=None, embedder=None, base=None):
+def photo_embedding(path, detector=None, embedder=None, base=None, engine=None):
     """사진 한 장 → (가장 큰 얼굴의 특징 벡터, 얼굴 수) — 얼굴이 없으면 (None, 0)"""
-    det = detector or make_detector(base)
-    emb = embedder or make_embedder(base)
+    det = detector or make_detector(base, engine=engine)
+    emb = embedder or make_embedder(base, engine=engine)
     img = _photo_rgb(path)
     faces = det(img) or []
     faces = _usable_faces(faces, img.shape)          # 수어 통역사 얼굴 제외 (v2.0.3)
@@ -655,6 +774,83 @@ def photo_embedding(path, detector=None, embedder=None, base=None):
         return None, 0
     faces = sorted(faces, key=lambda f: float(f[2]) * float(f[3]), reverse=True)
     return emb(img, faces[0]), len(faces)
+
+
+def _vec_list(vec):
+    """특징 벡터(numpy 배열 포함) → JSON 에 넣을 실수 목록 (빈 값은 [])"""
+    try:
+        if vec is None:
+            return []
+        return [round(float(v), 6) for v in vec]
+    except Exception:
+        return []
+
+
+def photo_vectors(path, base=None, engines=None):
+    """사진 한 장 → ({'insightface': 벡터, 'opencv': 벡터}, 얼굴 수) — 두 엔진 특징을 함께 (v2.1.0)"""
+    use = list(engines or [e for e in (("insightface",) if precise_ready(base) else ())
+                           + (("opencv",) if opencv_ready(base) else ())])
+    if not use:
+        return {}, 0
+    img = _photo_rgb(path)
+    out, seen, errs = {}, 0, []
+    for eng in use:
+        try:
+            det = make_detector(base, engine=eng)
+            emb = make_embedder(base, engine=eng)
+        except Exception as e:
+            errs.append(f"{ENGINE_LABEL.get(eng, eng)}: {e}")
+            continue
+        try:
+            faces = _usable_faces(det(img) or [], img.shape)
+        except Exception as e:
+            errs.append(f"{ENGINE_LABEL.get(eng, eng)}: {e}")
+            faces = []
+        seen = max(seen, len(faces))
+        if not faces:
+            continue
+        faces = sorted(faces, key=lambda f: float(f[2]) * float(f[3]), reverse=True)
+        try:
+            v = emb(img, faces[0])
+        except Exception as e:
+            errs.append(f"{ENGINE_LABEL.get(eng, eng)}: {e}")
+            v = None
+        if v is not None and len(list(v)) > 0:
+            out[eng] = v
+    return out, seen, errs
+
+
+def ensure_embeddings(base=None, engine=None, log=None):
+    """등록된 사진에서 그 엔진의 특징이 없는 것만 다시 뽑아 채웁니다 (v2.1.0)
+
+    v1.5.7 에 등록한 사진은 SFace(128차원) 특징만 있습니다. 엔진을 InsightFace 로 바꾸면
+    사진에서 ArcFace 특징을 새로 뽑아 목록에 함께 저장합니다(사진은 그대로).
+    돌려주는 값: 새로 채운 장수
+    """
+    eng = normalize_engine(engine, base)
+    key = EMB_KEYS.get(eng, "특징")
+    items = load_registry(base)
+    todo = [it for it in items if not it.get(key) and it.get("파일")]
+    if not todo:
+        return 0
+    fixed = 0
+    for it in todo:
+        p = face_dir(base) / it["파일"]
+        if not p.is_file():
+            continue
+        try:
+            vec, _n = photo_embedding(p, base=base, engine=eng)
+        except Exception:
+            vec = None
+        if vec is None:
+            continue
+        it[key] = [round(float(v), 6) for v in vec]
+        fixed += 1
+        if log:
+            log(f"  · 등록 사진에서 {ENGINE_LABEL[eng]} 특징을 다시 뽑았습니다: {it.get('이름')}")
+    if fixed:
+        save_registry(items, base)
+    return fixed
 
 
 # ---------------------------------------------------------------- 등록 목록
@@ -668,17 +864,18 @@ def load_registry(base=None):
     for it in rows or []:
         if not isinstance(it, dict):
             continue
-        emb = it.get("특징") or []
-        if not emb:
+        emb = [float(v) for v in (it.get("특징") or [])]
+        arc = [float(v) for v in (it.get("특징_arcface") or [])]
+        if not emb and not arc:
             continue
         out.append({"이름": str(it.get("이름") or ""), "파일": str(it.get("파일") or ""),
-                    "추가": str(it.get("추가") or ""), "특징": [float(v) for v in emb]})
+                    "추가": str(it.get("추가") or ""), "특징": emb, "특징_arcface": arc})
     return out
 
 
 def save_registry(items, base=None):
     face_dir(base).mkdir(parents=True, exist_ok=True)
-    data = {"version": "2.0.0", "items": list(items or [])}
+    data = {"version": "2.1.0", "items": list(items or [])}
     registry_path(base).write_text(json.dumps(data, ensure_ascii=False, indent=1),
                                    encoding="utf-8")
     return data
@@ -698,9 +895,11 @@ def registered_photos(base=None):
     return out
 
 
-def register(paths, base=None, detector=None, embedder=None, log=None):
+def register(paths, base=None, detector=None, embedder=None, log=None, engine=None):
     """아나운서 얼굴 사진 등록 — 사진을 앱 폴더로 복사하고 특징을 뽑아 둡니다
 
+    v2.1.0 — 정밀(InsightFace)·폴백(YuNet+SFace) 특징을 **함께** 저장합니다.
+    나중에 엔진을 바꿔도 사진을 다시 등록할 필요가 없습니다(사진만 있으면 다시 뽑습니다).
     돌려주는 값: (추가된 목록, 실패 목록) — 실패 목록은 [(경로, 이유)]
     """
     items = load_registry(base)
@@ -708,11 +907,13 @@ def register(paths, base=None, detector=None, embedder=None, log=None):
     fdir.mkdir(parents=True, exist_ok=True)
     added, failed = [], []
     used = {Path(it["파일"]).name for it in items if it.get("파일")}
-    try:
-        detector = detector or make_detector(base)
-        embedder = embedder or make_embedder(base)
-    except Exception as e:
-        why = f"얼굴 인식 엔진을 준비하지 못했습니다 — {e}"
+    manual = bool(detector or embedder)
+    engines = ["opencv"] if manual else list(
+        (("insightface", "opencv") if precise_ready(base)
+         else (("opencv",) if opencv_ready(base) else ())))
+    if not manual and not engines:
+        why = ("얼굴 인식 엔진을 준비하지 못했습니다 — "
+               + (engine_state(base).get("안내") or "[얼굴 인식 준비]를 먼저 눌러 주세요"))
         for src in paths or []:
             failed.append((str(src), why))
         if log:
@@ -732,14 +933,23 @@ def register(paths, base=None, detector=None, embedder=None, log=None):
         while name in used:
             n += 1
             name = f"{stem}_{n}{suf}"
+        vecs, nf, errs = {}, 0, []
         try:
-            emb, nf = photo_embedding(p, detector=detector, embedder=embedder, base=base)
+            if manual:
+                emb_one, nf = photo_embedding(p, detector=detector, embedder=embedder, base=base)
+                vecs = {"opencv": emb_one} if emb_one is not None else {}
+            else:
+                vecs, nf, errs = photo_vectors(p, base=base, engines=engines)
         except Exception as e:
             failed.append((str(src), f"사진을 읽지 못했습니다: {e}"))
             continue
-        if emb is None:
-            failed.append((str(src), "사진에서 얼굴을 찾지 못했습니다 "
-                                     "(얼굴이 작거나 흐리면 다른 사진으로)"))
+        if not vecs:
+            if errs and len(errs) >= len(engines):
+                failed.append((str(src), "얼굴 인식 엔진을 준비하지 못했습니다 — "
+                                         + " / ".join(errs[:2])))
+            else:
+                failed.append((str(src), "사진에서 얼굴을 찾지 못했습니다 "
+                                         "(얼굴이 작거나 흐리면 다른 사진으로)"))
             continue
         dest = fdir / name
         try:
@@ -748,12 +958,14 @@ def register(paths, base=None, detector=None, embedder=None, log=None):
             failed.append((str(src), f"사진을 복사하지 못했습니다: {e}"))
             continue
         item = {"이름": name, "파일": name, "추가": time.strftime("%Y-%m-%d %H:%M"),
-                "특징": [round(float(v), 6) for v in emb]}
+                "특징": _vec_list(vecs.get("opencv")),
+                "특징_arcface": _vec_list(vecs.get("insightface"))}
         items.append(item)
         used.add(name)
         added.append(item)
         if log:
-            log(f"  · 아나운서 얼굴 등록: {name} (얼굴 {nf}개 중 가장 큰 얼굴)")
+            which = " · ".join(ENGINE_LABEL[e] for e in vecs) or "특징 없음"
+            log(f"  · 아나운서 얼굴 등록: {name} (얼굴 {nf}개 중 가장 큰 얼굴 · {which})")
     if added:
         save_registry(items, base)
     return added, failed
@@ -796,26 +1008,29 @@ def clear(base=None):
     return n
 
 
-def reference_embeddings(base=None):
-    """등록된 얼굴들의 특징 벡터 목록 (비교 기준)"""
-    return [it["특징"] for it in load_registry(base) if it.get("특징")]
+def reference_embeddings(base=None, engine=None):
+    """등록된 얼굴들의 특징 벡터 목록 (비교 기준) — 고른 엔진의 특징 (v2.1.0)"""
+    key = EMB_KEYS.get(normalize_engine(engine, base), "특징")
+    return [it[key] for it in load_registry(base) if it.get(key)]
 
 
 # ---------------------------------------------------------------- 프레임 훑기
 def scan_frames(frames, refs=None, detector=None, embedder=None, threshold=SIM_MIN,
-                base=None, progress=None, should_stop=None, companion=None):
+                base=None, progress=None, should_stop=None, companion=None, engine=None):
     """[(시각, rgb)] → [(시각, 아나운서인가, 가장 높은 유사도)]
 
     · frames 는 studio_detect.grab_frames 가 돌려주는 모양과 같습니다.
     · detector/embedder/refs 를 직접 주면 cv2·등록 없이도 돌 수 있습니다(검사용).
     · v2.0.3 — `companion`(보조 기준)을 주면 그 값 이상도 '있음'으로 표시해,
       복합 판단이 다른 신호와 함께 볼 수 있게 합니다(진행 기록에는 최고 유사도를 남김).
+    · v2.1.0 — `engine` 으로 InsightFace / OpenCV 를 고를 수 있습니다(생략 시 정밀 엔진).
     """
-    refs = list(refs if refs is not None else reference_embeddings(base))
+    use = effective_engine(engine, base)
+    refs = list(refs if refs is not None else reference_embeddings(base, use))
     if not refs:
         return []
-    det = detector or make_detector(base)
-    emb = embedder or make_embedder(base)
+    det = detector or make_detector(base, engine=use)
+    emb = embedder or make_embedder(base, engine=use)
     low = float(threshold)
     if companion is not None:
         low = min(low, float(companion))
@@ -847,13 +1062,14 @@ def scan_frames(frames, refs=None, detector=None, embedder=None, threshold=SIM_M
 
 
 def scan(ffmpeg, video, t0, t1, fps=SCAN_FPS, base=None, detector=None, embedder=None,
-         refs=None, threshold=SIM_MIN, progress=None, should_stop=None, companion=None):
+         refs=None, threshold=SIM_MIN, progress=None, should_stop=None, companion=None,
+         engine=None):
     """영상의 [t0, t1] 을 훑어 등록한 얼굴이 나오는지 → scan_frames 결과"""
     import studio_detect as sd
     frames = sd.grab_frames(ffmpeg, video, max(0.0, float(t0)), float(t1), fps=fps)
     return scan_frames(frames, refs=refs, detector=detector, embedder=embedder,
                        threshold=threshold, base=base, progress=progress,
-                       should_stop=should_stop, companion=companion)
+                       should_stop=should_stop, companion=companion, engine=engine)
 
 
 def face_runs(rows, min_run=MIN_RUN):
@@ -907,13 +1123,13 @@ def face_bounds(found, rows, min_len=80.0, start_window=START_WINDOW,
             after = [r for r in faces if a - 1.0 <= r["시작"] <= a + float(start_window)]
             if after:
                 new_a = min(after, key=lambda r: r["시작"])["시작"]
-        new_a = max(0.0, new_a, prev_end)
+        new_a = max(0.0, new_a, prev_end)             # v2.1.0 — 1초 간격은 tidy 가 앞 끝을 당겨 맞춤
         # ── 끝: 다시 나오는 얼굴 '바로 직전'
         r = _pick_reappear(runs_list, new_a, b, min_len, end_window)
         if r is not None:
             new_b = float(r["시작"]) - float(eps)
         if nxt is not None:
-            new_b = min(new_b, nxt - 0.2)
+            new_b = min(new_b, nxt - MIN_GAP)          # v2.1.0 — 뒤 시작과 1초 띄움
         if new_b - new_a < max(5.0, float(min_len)):      # 너무 짧아지면 손대지 않음
             new_a, new_b = max(a, prev_end), b
         if new_b <= new_a:
@@ -939,13 +1155,21 @@ def face_bounds(found, rows, min_len=80.0, start_window=START_WINDOW,
 def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
                       start_window=START_WINDOW, end_window=END_WINDOW,
                       threshold=SIM_MIN, fps=SCAN_FPS, base=None, detector=None,
-                      embedder=None, refs=None, progress=None, should_stop=None):
-    """영상을 훑어 등록한 아나운서 얼굴로 모든 구간의 시작·끝을 맞춥니다 (v1.5.7)
+                      embedder=None, refs=None, progress=None, should_stop=None,
+                      engine=None):
+    """영상을 훑어 등록한 아나운서 얼굴로 모든 구간의 시작·끝을 맞춥니다 (v1.5.7 · v2.1.0 엔진 선택)
 
     돌려주는 값: (found, [설명 줄]) — 등록 얼굴·엔진이 없으면 그대로 돌려줍니다.
     """
     lines = []
-    refs = list(refs if refs is not None else reference_embeddings(base))
+    use = effective_engine(engine, base)
+    if refs is None:
+        try:
+            if ensure_embeddings(base, use, log=progress):
+                pass
+        except Exception:
+            pass
+    refs = list(refs if refs is not None else reference_embeddings(base, use))
     if not refs or not found or not ffmpeg:
         return found, lines
     rows = []
@@ -965,7 +1189,7 @@ def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
         try:
             rows += scan(ffmpeg, video, lo, hi, fps=fps, base=base, detector=detector,
                          embedder=embedder, refs=refs, threshold=threshold,
-                         progress=progress, should_stop=should_stop)
+                         progress=progress, should_stop=should_stop, engine=use)
         except Exception as e:
             lines.append(f"  · 구간 {f.get('no')}: 얼굴 확인을 건너뜁니다 ({e})")
     if not rows:
@@ -1004,6 +1228,7 @@ def build_reports(runs, total=None, min_len=FACE_MIN_LEN, max_len=FACE_MAX_LEN,
         a = float(r.get("시작") or 0.0)
         if i + 1 < len(faces):
             b = float(faces[i + 1].get("시작") or 0.0) - float(eps)
+            b = min(b, float(faces[i + 1].get("시작") or 0.0) - MIN_GAP)   # v2.1.0
         else:
             b = end_all
         if b <= a:
@@ -1033,25 +1258,61 @@ def build_reports(runs, total=None, min_len=FACE_MIN_LEN, max_len=FACE_MAX_LEN,
     return out, skipped
 
 
-def _first_face_time(rows):
-    """훑은 결과에서 얼굴이 처음 잡힌 시각 (없으면 None)"""
+def _first_face_time(rows, after=None):
+    """훑은 결과에서 얼굴이 처음 잡힌 시각 (없으면 None) — after 를 주면 그 뒤만"""
     for t, present, _s in rows or []:
-        if present:
+        if present and (after is None or float(t) >= float(after)):
             return float(t)
+    return None
+
+
+def _face_cut(ffmpeg, video, t, span, base=None, detector=None, embedder=None,
+              refs=None, threshold=SIM_MIN, total=None, engine=None):
+    """경계 부근의 **장면 전환 프레임** — 그 직후에 얼굴이 잡혀야 인정 (v2.1.0)
+
+    5fps 로 훑으면 8.0초 경계가 8.1초로 잡혀 0.1초씩 늘 밀립니다. 장면 전환은
+    프레임 단위로 정확하므로, 전환 직후 2~3장을 보고 얼굴이 있으면 그 전환 시각을 씁니다.
+    """
+    try:
+        import studio_detect as sd
+    except Exception:
+        return None
+    lo = max(0.0, float(t) - float(span))
+    hi = float(t) + float(span)
+    if total:
+        hi = min(float(total), hi)
+    if hi <= lo:
+        return None
+    cuts = sd.scene_cuts(ffmpeg, video, lo, hi)
+    if not cuts:
+        return None
+    cuts.sort(key=lambda c: abs(float(c) - float(t)))
+    for cut in cuts[:3]:
+        try:
+            rows = scan(ffmpeg, video, cut + 0.02, min(hi, cut + 0.28), fps=8.0, base=base,
+                        detector=detector, embedder=embedder, refs=refs,
+                        threshold=threshold, progress=None, engine=engine)
+        except Exception:
+            continue
+        hit = _first_face_time(rows)
+        if hit is not None:
+            return round(float(cut), 3)
     return None
 
 
 def refine_reports(ffmpeg, video, reports, total=None, fps=REFINE_FPS, span=REFINE_SPAN,
                    base=None, detector=None, embedder=None, refs=None, threshold=SIM_MIN,
-                   eps=EPS, progress=None, should_stop=None):
-    """경계를 0.2초 간격으로 다시 훑어 다듬습니다 → (reports, [설명 줄])
+                   eps=EPS, progress=None, should_stop=None, engine=None):
+    """경계를 장면 전환·0.2초 간격으로 다시 다듬습니다 → (reports, [설명 줄])
 
-    · 시작: 앞뒤 1.5초를 0.2초 간격으로 보고 **얼굴이 처음 잡히는 순간**
-    · 끝  : 다시 나오는 얼굴이 처음 잡히는 순간에서 0.06초 앞
+    · 시작: 1순위 장면 전환 프레임(그 직후에 얼굴이 잡혀야 함), 없으면 0.2초 간격으로 본
+            **얼굴이 처음 잡히는 순간**
+    · 끝  : 그 장면 전환에서 MIN_GAP(1초) 앞 — 초 단위로도 다음 리포트와 같은 시각이 되지 않게
     cv2·등록 얼굴이 없으면 손대지 않고 그대로 돌려줍니다(안전).
     """
     lines = []
-    refs = list(refs if refs is not None else reference_embeddings(base))
+    use = effective_engine(engine, base)
+    refs = list(refs if refs is not None else reference_embeddings(base, use))
     if not refs or not ffmpeg or not reports:
         return reports, lines
     out = [dict(r) for r in reports]
@@ -1060,35 +1321,45 @@ def refine_reports(ffmpeg, video, reports, total=None, fps=REFINE_FPS, span=REFI
             break
         for key in ("start", "end"):
             t = float(r.get(key) or 0.0)
-            lo = max(0.0, t - float(span))
-            hi = t + float(span)
-            if total:
-                hi = min(float(total), hi)
-            if hi <= lo:
-                continue
-            try:
-                rows = scan(ffmpeg, video, lo, hi, fps=fps, base=base, detector=detector,
+            if key == "end" and total and t >= float(total) - 0.3:
+                continue          # 영상 끝까지 이어진 마지막 리포트 — 끝을 당길 이유 없음
+            cut = _face_cut(ffmpeg, video, t, float(span), base=base, detector=detector,
                             embedder=embedder, refs=refs, threshold=threshold,
-                            progress=None, should_stop=should_stop)
-            except Exception:
-                continue
-            hit = _first_face_time(rows)
-            if hit is None:
-                continue
-            new = hit if key == "start" else hit - float(eps)
+                            total=total, engine=use)
+            new = None
+            if cut is not None:
+                new = cut if key == "start" else cut - max(float(eps), MIN_GAP)
+            else:
+                lo = max(0.0, t - float(span))
+                hi = t + float(span)
+                if total:
+                    hi = min(float(total), hi)
+                if hi <= lo:
+                    continue
+                try:
+                    rows = scan(ffmpeg, video, lo, hi, fps=fps, base=base, detector=detector,
+                                embedder=embedder, refs=refs, threshold=threshold,
+                                progress=None, should_stop=should_stop, engine=use)
+                except Exception:
+                    continue
+                hit = _first_face_time(rows, after=(t - 0.4) if key == "end" else None)
+                if hit is None:
+                    continue
+                new = hit if key == "start" else hit - float(eps)
             new = max(0.0, round(new, 2))
             if total:
                 new = min(float(total), new)
             if abs(new - t) >= 0.05:
+                how = "장면 전환 프레임" if cut is not None else f"{float(fps):g}fps 정밀 확인"
                 lines.append(f"  · 리포트 {r.get('no')}: {('시작' if key == 'start' else '끝')} "
-                             f"{t:.2f} → {new:.2f}초(0.2초 정밀 확인)")
+                             f"{t:.2f} → {new:.2f}초({how})")
                 r[key] = new
         r["길이"] = round(float(r["end"]) - float(r["start"]), 2)
     # 겹치지 않게 — 앞 리포트 끝은 다음 리포트 시작보다 앞서야 합니다
     for i, r in enumerate(out[:-1]):
         nxt = float(out[i + 1].get("start") or 0.0)
-        if float(r["end"]) > nxt - 0.05:
-            r["end"] = round(max(float(r["start"]) + 1.0, nxt - float(eps)), 2)
+        if float(r["end"]) > nxt - MIN_GAP:
+            r["end"] = round(max(float(r["start"]) + 1.0, nxt - MIN_GAP), 2)
             r["길이"] = round(float(r["end"]) - float(r["start"]), 2)
             lines.append(f"  · 리포트 {r.get('no')}: 다음 리포트와 겹쳐 끝을 {r['end']:.2f}초로 당김")
     return out, lines
@@ -1096,17 +1367,29 @@ def refine_reports(ffmpeg, video, reports, total=None, fps=REFINE_FPS, span=REFI
 
 def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                    max_len=FACE_MAX_LEN, fps=SCAN_FPS, base=None, detector=None,
-                   embedder=None, refs=None, threshold=SIM_MIN, limit=FACE_MAX_REPORTS,
+                   embedder=None, refs=None, threshold=None, limit=FACE_MAX_REPORTS,
                    refine=True, progress=None, should_stop=None, companion=None,
-                   classify=True, blue_min=None, min_share=None):
-    """기사 없이 **얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0)
+                   classify=True, blue_min=None, min_share=None, engine=None):
+    """기사 없이 **얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0 · v2.1.0 InsightFace)
 
     v2.0.3 — `classify`(파란 배경 단신 제외/직전 자르기)를 켜면, 얼굴이 나온 구간마다
     파란 배경인지 보고 **단신 화면은 자르지 않고 직전 리포트의 끝**으로 씁니다.
+    v2.1.0 — `engine` 으로 InsightFace(기본) / OpenCV 를 고를 수 있고, 기준값을 주지 않으면
+    엔진에 맞는 기본값(ArcFace 42% · SFace 36.3%)을 씁니다.
 
     돌려주는 값: (리포트 목록, 뺀 구간 목록, 안내 문구) — 안내가 있으면 찾지 못한 것입니다.
     """
-    refs = list(refs if refs is not None else reference_embeddings(base))
+    use = effective_engine(engine, base)
+    if threshold is None:
+        threshold = engine_threshold(use, base)
+    if companion is None and precise_state(base).get("준비"):
+        companion = engine_companion(use, base) if use == "insightface" else None
+    if refs is None:
+        try:
+            ensure_embeddings(base, use, log=progress)
+        except Exception:
+            pass
+    refs = list(refs if refs is not None else reference_embeddings(base, use))
     if not refs:
         return [], [], "등록한 아나운서 얼굴이 없습니다 — [아나운서 얼굴 등록…]으로 사진을 넣어 주세요."
     if not ffmpeg:
@@ -1124,7 +1407,7 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                  + (f" · 보조 {pct(comp)}" if comp < low else "") + ")")
     rows = scan(ffmpeg, video, start_at, float(total), fps=fps, base=base,
                 detector=detector, embedder=embedder, refs=refs, threshold=threshold,
-                progress=progress, should_stop=should_stop, companion=companion)
+                progress=progress, should_stop=should_stop, companion=companion, engine=use)
     if not rows:
         return [], [], "영상을 훑지 못했습니다 — 영상 파일과 ffmpeg 를 확인해 주세요."
     if progress:
@@ -1144,7 +1427,7 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
         reports, lines = refine_reports(ffmpeg, video, reports, total=total, base=base,
                                         detector=detector, embedder=embedder, refs=refs,
                                         threshold=threshold, progress=progress,
-                                        should_stop=should_stop)
+                                        should_stop=should_stop, engine=use)
         if progress:
             for line in lines:
                 progress(line)

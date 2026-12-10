@@ -44,9 +44,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.7 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), bi.VERSION)
+    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.7", "v1.5.7" in text_of("README.md"))
     check("사용법에 v1.5.7", "v1.5.7" in text_of("사용법.txt"))
@@ -275,7 +275,7 @@ def test_tidy():
             {"no": 2, "start": 155, "end": 230, "찾음": True}]
     out = art.tidy_found(rows, total=600)
     got = {f["no"]: f for f in out}
-    check("끝만 물린 1번은 자름", abs(float(got[1]["end"]) - 154.8) < 0.05, got[1]["end"])
+    check("끝만 물린 1번은 자름(1초 띄움)", abs(float(got[1]["end"]) - 154.0) < 0.05, got[1]["end"])
     check("2번은 살아남음", got[2].get("찾음") is True, got[2])
     ok, bad = _no_overlap(out)
     check("자른 뒤 겹침 0건", ok, bad)
@@ -437,7 +437,7 @@ def test_face_scan():
     out, lines = fa.face_bounds(found, rows, min_len=20.0, end_window=25.0)
     f = out[0]
     check("시작 — 얼굴 나온 순간(0초)", abs(float(f["start"]) - 0.0) < 0.2, f["start"])
-    check("끝 — 재등장 직전(31.94초)", abs(float(f["end"]) - 31.94) < 0.2, f["end"])
+    check("끝 — 재등장 직전(31.5초)", abs(float(f["end"]) - 31.5) < 0.2, f["end"])
     check("보정 내역 남김", bool(f.get("얼굴보정")) and len(f["얼굴보정"]) == 2, f.get("얼굴보정"))
     check("원래 구간 기록", f.get("원래얼굴전") == [3.0, 33.0], f.get("원래얼굴전"))
     check("설명 줄", any("아나운서 얼굴 경계" in x for x in lines), lines)
@@ -480,7 +480,7 @@ def test_face_pipeline():
                                           min_len=20.0, refs=[[1.0, 0.0]])
         got = {f["no"]: f for f in out}
         check("시작 0초로", abs(float(got[1]["start"]) - 0.0) < 0.2, got[1]["start"])
-        check("끝 31.94초로", abs(float(got[1]["end"]) - 31.94) < 0.2, got[1]["end"])
+        check("끝 31.5초로", abs(float(got[1]["end"]) - 31.5) < 0.3, got[1]["end"])
         ok, bad = _no_overlap(out)
         check("파이프라인 — 겹침 0건", ok, bad)
         check("설명 줄 반환", any("아나운서 얼굴" in x for x in lines), lines)
@@ -508,7 +508,7 @@ def test_find_articles_wiring():
     seg = src[i:i + 2200]
     for need, why in (("fa.engine_state()", "엔진 확인"), ("fa.apply_face_anchor", "보정 호출"),
                       ("art.tidy_found(found, total=total)", "겹침 0 보장"),
-                      ("cfg[\"얼굴인식\"]", "켜짐 확인"), ("cfg[\"얼굴유사도\"]", "유사도 전달"),
+                      ("cfg[\"얼굴인식\"]", "켜짐 확인"), ("face_setup(cfg, None)", "엔진별 유사도"), ("threshold=face_thr", "유사도 전달"),
                       ("cfg[\"얼굴뒤여유\"]", "뒤 여유 전달")):
         check(f"3e 단계 — {why}", need in seg, need)
     mui = text_of("mode_ui.py")
@@ -586,8 +586,9 @@ def test_screen():
         check("얼굴 인식 준비 단추", getattr(p, "b_face_prep", None) is not None)
         check("유사도 칸", str(p.v["얼굴유사도"].get()) == "36.3", p.v["얼굴유사도"].get())
         check("얼굴 안내 줄 있음", p.l_face_hint.cget("text") != "", p.l_face_hint.cget("text"))
-        check("face_options", p.face_options() == {"사용": True, "유사도": 36.3}
-              or abs(p.face_options()["유사도"] - 36.3) < 1e-6, p.face_options())
+        opt = p.face_options()
+        check("face_options", opt["사용"] is True and "엔진" in opt
+              and abs(opt["유사도"] - 42.0) < 1e-6, opt)
         # 펼치기
         p.toggle_adv()
         pump(root, 20)

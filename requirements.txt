@@ -3,6 +3,9 @@
 #   참고:  실행.bat 을 쓰면 첫 실행 때 필요한 것만 자동으로 받습니다.
 #          (ffmpeg 은 프로그램이 따로 내려받으므로 여기 없습니다)
 
+# 정밀 얼굴 인식(InsightFace SCRFD+ArcFace) 실행 — v2.1.0
+onnxruntime
+
 # 말자막(음성 인식)
 faster-whisper>=1.0.0
 numpy

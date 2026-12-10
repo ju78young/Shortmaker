@@ -50,6 +50,17 @@ MODEL_URLS = {
                        "face_recognition_sface/face_recognition_sface_2021dec.onnx"),
 }
 OPENCV_PIP = "pip install opencv-python-headless numpy"
+# v2.1.0 — 정밀 엔진(InsightFace): onnxruntime + SCRFD(탐지) + ArcFace(인식)
+INSIGHT_PIP = "pip install onnxruntime"
+INSIGHT_URLS = {
+    "SCRFD det_10g.onnx (얼굴 탐지 16MB)":
+        ("det_10g.onnx",
+         "https://huggingface.co/public-data/insightface/resolve/main/models/buffalo_l/det_10g.onnx"),
+    "ArcFace w600k_r50.onnx (얼굴 인식 166MB)":
+        ("w600k_r50.onnx",
+         "https://huggingface.co/public-data/insightface/resolve/main/models/buffalo_l/w600k_r50.onnx"),
+}
+INSIGHT_ZIP = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"
 
 CARD = "#ffffff"
 HEAD = "#1f4e79"
@@ -100,8 +111,14 @@ def ffmpeg_help_lines():
 
 
 def model_help_lines():
-    """얼굴 모델 수동 다운로드 안내 → [(이름, 주소)]"""
-    out = [("   (OpenCV 가 없으면)", OPENCV_PIP)]
+    """얼굴 모델 수동 다운로드 안내 → [(이름, 주소)] — v2.1.0 정밀 엔진 포함"""
+    out = [("① 정밀 엔진(권장) — 라이브러리", INSIGHT_PIP),
+           ("   (OpenCV 가 없으면)", OPENCV_PIP)]
+    for label, (name, url) in INSIGHT_URLS.items():
+        out.append((label, url))
+    out.append(("   (통째로 받기: buffalo_l.zip)", INSIGHT_ZIP))
+    out.append(("② 가벼운 엔진(폴백) — YuNet·SFace",
+                "아래 주소 또는 [⚙ 얼굴 인식 준비]로 자동 다운로드"))
     for label, (name, url) in MODEL_URLS.items():
         out.append((f"{label} · {name}", url))
     out.append(("놓을 폴더", str(face_model_dir())))
@@ -184,8 +201,9 @@ class HelpWindow(tk.Toplevel):
         """주소·명령 한 줄 — 고칠 수 있는 칸 + [복사] + [열기]"""
         row = tk.Frame(parent, bg=CARD)
         row.pack(fill="x", padx=14, pady=2)
+        # v2.1.0 — 정밀 모델 이름(det_10g.onnx · w600k_r50.onnx)이 길어 열을 넓혔습니다
         tk.Label(row, text=label, bg=CARD, fg=TEXT, font=("맑은 고딕", 9),
-                 anchor="w", justify="left", width=26, wraplength=215).pack(side="left")
+                 anchor="w", justify="left", width=34, wraplength=300).pack(side="left")
         var = tk.StringVar(value=str(value))
         ent = ttk.Entry(row, textvariable=var, font=("Consolas", 9))
         ent.pack(side="left", fill="x", expand=True, padx=(6, 6))
@@ -288,20 +306,23 @@ class HelpWindow(tk.Toplevel):
                  wraplength=880).pack(fill="x", padx=14, pady=(4, 2))
 
     def _build_face(self, page):
-        self._head(page, "얼굴 모델 (YuNet / SFace) 수동 다운로드",
-                   "얼굴 인식을 처음 켜면 약 38MB 모델을 내려받습니다. 사내망에서 "
-                   "github.com/opencv/opencv_zoo 가 막히면 아래 주소에서 직접 받아 넣으세요.")
+        self._head(page, "얼굴 모델 (InsightFace SCRFD+ArcFace / YuNet+SFace) 수동 다운로드",
+                   "v2.1.0 부터 정밀 엔진(InsightFace)을 먼저 씁니다 — onnxruntime(약 20MB)과 "
+                   "모델 182MB(SCRFD 16MB + ArcFace 166MB)가 필요합니다. 사내망에서 자동 다운로드가 "
+                   "막히면 아래 주소에서 직접 받아 face_models 폴더에 넣으세요. "
+                   "정밀 엔진이 안 되면 자동으로 YuNet+SFace(38MB)로 동작합니다.")
         for label, value in model_help_lines():
             self._row(page, label, value)
         row = tk.Frame(page, bg=BG)
         row.pack(fill="x", padx=14, pady=(6, 2))
-        first = list(MODEL_URLS.values())[0][1]
-        self._button(row, "📋 URL 복사", lambda: self._copied(first))
+        first = list(INSIGHT_URLS.values())[0][1]
+        self._button(row, "📋 정밀 모델 URL 복사", lambda: self._copied(first))
+        self._button(row, "📋 onnxruntime 명령 복사", lambda: self._copied(INSIGHT_PIP))
         self._button(row, "📁 face_models 폴더 열기", lambda: self.open_dir(face_model_dir()))
         self._button(row, "🌐 브라우저에서 열기", lambda: open_url(first))
-        tk.Label(page, text="파일 이름은 그대로 두어야 합니다 — "
-                           "face_detection_yunet_2023mar.onnx · "
-                           "face_recognition_sface_2021dec.onnx",
+        tk.Label(page, text="파일 이름은 그대로 두어야 합니다 — det_10g.onnx · w600k_r50.onnx "
+                           "(가벼운 엔진: face_detection_yunet_2023mar.onnx · "
+                           "face_recognition_sface_2021dec.onnx)",
                  bg=BG, fg=MUTED, font=("맑은 고딕", 9), anchor="w", justify="left",
                  wraplength=880).pack(fill="x", padx=14, pady=(4, 2))
 
@@ -317,9 +338,14 @@ class HelpWindow(tk.Toplevel):
             ("권한 거부 (Access is denied)", "설치 폴더에 쓸 수 없는 경우입니다. "
                                         "%LOCALAPPDATA%\\Shortmaker\\ffmpeg 에 넣으면 됩니다."),
             ("디스크 공간 부족", "임시 폴더(%TEMP%) 여유를 1GB 이상으로 만든 뒤 다시 시도하세요."),
-            ("얼굴이 0건", "진행 기록의 '얼굴 최고 유사도'를 보세요. 기준보다 조금 낮으면 "
-                        "유사도를 28~30%로 낮추거나 [🧩 복합 판단]을 켜면 보조 기준(28%)으로 잡힙니다. "
+            ("얼굴이 0건", "진행 기록의 '얼굴 최고 유사도'를 보세요. 정밀 엔진은 기준 42%, "
+                        "가벼운 엔진은 36.3% 입니다. 기준보다 조금 낮으면 유사도를 낮추거나 "
+                        "[🧩 복합 판단]을 켜면 보조 기준(정밀 35% · 가벼움 28%)으로 잡힙니다. "
                         "우측 하단 수어 통역사 얼굴은 자동으로 빼고 봅니다."),
+            ("정밀 엔진이 준비되지 않음", "[⚙ 얼굴 인식 준비]를 누르면 onnxruntime 과 모델을 자동으로 "
+                                   "받습니다. 사내망이면 위 탭의 주소에서 det_10g.onnx · "
+                                   "w600k_r50.onnx 를 직접 넣어도 됩니다. 준비 전에는 자동으로 "
+                                   "YuNet+SFace 로 동작합니다."),
             ("단신이 자꾸 잡힘", "[파란 배경 단신 제외 / 직전 자르기]가 켜져 있는지 보세요. "
                             "파란 세계지도 배경 화면은 단신으로 보고 자르지 않습니다."),
         ]
