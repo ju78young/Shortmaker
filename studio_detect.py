@@ -255,11 +255,15 @@ def boundary(ffmpeg, video, t, kind="studio_start", window=4.0, coarse_fps=4.0,
 # 이제 경계 부근(±2초)을 **프레임 단위**로 다시 봅니다.
 #   · 장면 전환(히스토그램 급변 = ffmpeg scene 점수) 시각을 1순위로 찾고,
 #   · 그 자리에서 스튜디오 화면이 실제로 바뀌는지 확인한 뒤 그 프레임을 씁니다.
-#   · 끝은 스튜디오 첫 프레임에서 FRAME_TAIL(0.5초) 앞에서 자르고, 앞 끝과 뒤 시작은
-#     최소 MIN_SEPARATION(1초) 떨어뜨립니다 (초 단위 표시도 3:19 / 3:20 으로 갈립니다).
+#   · 끝은 스튜디오 첫 프레임에서 FRAME_TAIL(0.1초) 앞에서 자르고, 앞 끝과 뒤 시작은
+#     최소 MIN_SEPARATION(0.1초) 떨어뜨립니다.
+# v2.1.1 — 1초씩 +1초를 눌러야 하던 문제
+#   v2.1.0 은 틈을 1초(끝 꼬리 0.5초)로 잡고 칸에는 초 단위로 반올림해 넣었습니다.
+#   그래서 리포트 마지막 1~1.5초가 잘려 나갔습니다. 이제 틈은 0.1초(2~3프레임)이고,
+#   칸에는 3:19.9 처럼 0.1초 단위로 넣어 같은 시각으로 보이는 일도 없습니다.
 FRAME_WINDOW = 2.0          # 경계 앞뒤로 프레임 단위로 보는 거리(초)
-FRAME_TAIL = 0.5            # 끝 — 스튜디오 첫 프레임에서 이만큼 앞
-MIN_SEPARATION = 1.0        # 앞 구간 끝과 뒤 구간 시작의 최소 간격(초)
+FRAME_TAIL = 0.1            # 끝 — 스튜디오 첫 프레임에서 이만큼 앞(v2.1.1: 0.5→0.1)
+MIN_SEPARATION = 0.1        # 앞 구간 끝과 뒤 구간 시작의 최소 간격(초, v2.1.1: 1.0→0.1)
 SCENE_THRESHOLD = 0.22      # 장면 전환으로 볼 히스토그램 변화량 (ffmpeg scene 점수)
 OPENING_SPAN = 8.0          # 선행 문구 뒤 장면 전환을 찾는 거리(초)
 
@@ -459,8 +463,8 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
       (경계를 넘으면 그 보정은 버립니다) 마지막에 tidy_found 로 한 번 더 다듬습니다.
 
     v2.1.0 — 경계를 **프레임 단위**로 잡습니다.
-      · 끝: 스튜디오가 시작되는 첫 프레임에서 FRAME_TAIL(0.5초) 앞,
-      · 시작: 그 첫 프레임, 그리고 앞 끝과 최소 MIN_SEPARATION(1초) 떨어뜨립니다.
+      · 끝: 스튜디오가 시작되는 첫 프레임에서 FRAME_TAIL(0.1초) 앞,
+      · 시작: 그 첫 프레임, 그리고 앞 끝과 최소 MIN_SEPARATION(0.1초) 떨어뜨립니다.
       예전의 `st - 0.06` 은 초 단위로 볼 때 다음 구간 시작(3:20)과 같은 시각이 됐습니다.
 
     돌려주는 값: (found, [사람이 읽을 설명 줄])
@@ -564,7 +568,7 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
                     new_a = quantize_up(new_a, fps_v)
                     how = "스튜디오가 끝나는 순간부터"
                 new_a = max(new_a, float(prev_end or 0.0))     # v1.5.7 — 앞 구간 끝을 침범 금지
-                # v2.1.0 — 1초 간격은 마지막 tidy_found(separate_boundaries)가 앞 끝을 당겨서 맞춥니다.
+                # v2.1.0 — 간격은 마지막 tidy_found(separate_boundaries)가 앞 끝을 당겨서 맞춥니다.
                 #   (여기서 시작을 뒤로 밀면 멀쩡한 리포트 첫 화면을 0.5~1초 잃습니다)
                 if 0.0 <= new_a < b and abs(new_a - a) >= 0.03 and b - new_a >= min_len:
                     f["시작보정"] = round(new_a - a, 3)

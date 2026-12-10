@@ -52,50 +52,49 @@ def text_of(path):
 
 # ================================================================ 1) 버전·문서
 def test_version_docs():
-    section("1) 버전 v2.1.0 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.1.0", sm.APP_VERSION == "2.1.0", sm.APP_VERSION)
+    # v2.1.1 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
+    #   (tests_v204가 v2.1.0 때 같은 방식으로 기대값을 올렸습니다).
+    section("1) 버전 v2.1.1 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
+    check("APP_VERSION = 2.1.1", sm.APP_VERSION == "2.1.1", sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.1.0", bi.VERSION == "2.1.0", bi.VERSION)
+    check("빌드 버전 2.1.1", bi.VERSION == "2.1.1", bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
-    notes = HERE / "docs/release-notes-v2.1.0.md"
+    notes = HERE / "docs/release-notes-v2.1.1.md"
     check("릴리즈 노트 있음", notes.is_file())
     if notes.is_file():
         t = notes.read_text(encoding="utf-8")
-        for need, why in (("MIN_BOUNDARY_GAP", "1초 띄움"), ("FRAME_TAIL", "프레임 꼬리"),
-                          ("opening_start_frame", "선행문구 프레임"),
-                          ("InsightFace", "InsightFace"), ("SCRFD", "SCRFD"),
-                          ("w600k_r50", "ArcFace 모델"), ("onnxruntime", "onnxruntime"),
-                          ("뉴스데스크", "뉴스데스크"), ("newsdesk_sync", "모듈 이름"),
-                          ("preview_play", "재생 모듈"), ("ffplay", "ffplay"),
-                          ("제목·썸네일 비우기", "비우기 단추"),
-                          ("Shortmaker-Setup-v2.1.0.exe", "설치 파일 이름")):
+        for need, why in (("MIN_BOUNDARY_GAP", "0.1초 간격"), ("FRAME_TAIL", "프레임 꼬리"),
+                          ("fmt_clock_fine", "0.1초 단위 표시"),
+                          ("수익창출", "수익 창출"), ("ffplay", "ffplay"),
+                          ("nostdin", "nostdin"), ("다운로드폴더", "받기 폴더"),
+                          ("preview_play", "재생 모듈")):
             check(f"노트 — {why}", need in t, need)
 
     vh = text_of("docs/version-history.md")
-    check("버전 이력에 v2.1.0", "| v2.1.0 |" in vh)
-    for need, why in (("정밀 경계", "경계"), ("InsightFace", "얼굴 엔진"),
-                      ("뉴스데스크", "뉴스데스크"), ("미리보기 구간 재생", "재생")):
+    check("버전 이력에 v2.1.1", "| v2.1.1 |" in vh)
+    for need, why in (("0.1초", "간격"), ("수익 창출", "수익 창출"),
+                      ("받는 폴더", "받기 폴더"), ("미리보기 구간 재생", "재생")):
         check(f"버전 이력 — {why}", need in vh, need)
 
     readme = text_of("README.md")
-    check("README 제목 v2.1.0", readme.splitlines()[0].rstrip().endswith("v2.1.0"),
+    check("README 제목 v2.1.1", readme.splitlines()[0].rstrip().endswith("v2.1.1"),
           readme.splitlines()[0])
-    check("README v2.1.0 절", "## v2.1.0" in readme)
-    for need, why in (("3:20", "같은 시각 예"), ("현재시각을 알려드립니다", "선행문구"),
+    check("README v2.1.1 절", "## v2.1.1" in readme)
+    for need, why in (("3:19.9", "0.1초 표시"), ("현재시각을 알려드립니다", "선행문구"),
                       ("SCRFD", "SCRFD"), ("📰 뉴스데스크 불러오기", "단추"),
                       ("▶ 시작 5초", "재생 단추")):
         check(f"README — {why}", need in readme, need)
 
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.0", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.0 사용법",
+    check("사용법 제목 v2.1.1", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.1 사용법",
           usage.splitlines()[0])
     for need, why in (("정밀", "정밀 엔진"), ("뉴스데스크", "뉴스데스크"),
                       ("제목·썸네일 비우기", "비우기"), ("시작 5초", "재생")):
         check(f"사용법 — {why}", need in usage, need)
-    check("맥_사용법 제목 v2.1.0",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.0"))
+    check("맥_사용법 제목 v2.1.1",
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.1"))
 
     ini = sm.DEFAULT_INI
     for key, why in (("얼굴엔진 = 정밀", "얼굴엔진"), ("얼굴유사도정밀 = 42", "정밀 기준"),
@@ -123,8 +122,9 @@ def test_version_docs():
 
 # ================================================================ 2) 구간 경계 1초
 def test_boundary_gap():
-    section("2) 구간 경계 — 앞 끝과 뒤 시작을 최소 1초 띄움 (3:20 == 3:20 해결)")
-    check("MIN_BOUNDARY_GAP = 1.0", abs(art.MIN_BOUNDARY_GAP - 1.0) < 1e-9,
+    section("2) 구간 경계 — 앞 끝과 뒤 시작을 최소 0.1초 띄움 · 칸은 0.1초 단위 (v2.1.1)")
+    # v2.1.1 — 1초 띄움은 리포트 끝 1초 안팎을 잘라 '+1초'를 매번 눌러야 했습니다 → 0.1초 + 0.1초 단위 표시
+    check("MIN_BOUNDARY_GAP = 0.1", abs(art.MIN_BOUNDARY_GAP - 0.1) < 1e-9,
           art.MIN_BOUNDARY_GAP)
 
     rows = [{"no": 1, "start": 100.0, "end": 200.0, "찾음": True},
@@ -156,31 +156,45 @@ def test_boundary_gap():
     check("자리 없음 — 뒤 구간 내림", got[2]["찾음"] is False, got[2])
     check("자리 없음 — 이유에 1초", "1초" in str(got[2].get("이유")), got[2].get("이유"))
 
-    # tidy_found — 0.2초 차이도 1초로 벌림
+    # tidy_found — 0.1초 이상 벌어져 있으면 끝을 건드리지 않음(v2.1.1)
     rows = [{"no": 1, "start": 100.0, "end": 199.9, "찾음": True},
             {"no": 2, "start": 200.05, "end": 260.0, "찾음": True}]
     out = art.tidy_found(rows, total=600)
     got = {f["no"]: f for f in out}
-    check("tidy — 0.15초 틈도 1초로", abs(float(got[1]["end"]) - 199.05) < 1e-6,
+    check("tidy — 0.15초 틈은 그대로", abs(float(got[1]["end"]) - 199.9) < 1e-6,
           got[1]["end"])
     check("tidy — 두 구간 살아남음", got[1]["찾음"] and got[2]["찾음"], got)
 
-    # 겹치는 구간도 1초 간격
+    # 겹치는 구간도 0.1초 간격
     rows = [{"no": 1, "start": 70, "end": 160, "찾음": True},
             {"no": 2, "start": 155, "end": 230, "찾음": True}]
     out = art.tidy_found(rows, total=600)
     got = {f["no"]: f for f in out}
-    check("tidy — 겹친 끝을 1초 앞", abs(float(got[1]["end"]) - 154.0) < 1e-6, got[1]["end"])
+    check("tidy — 겹친 끝을 0.1초 앞", abs(float(got[1]["end"]) - 154.9) < 1e-6, got[1]["end"])
 
-    # 얼굴 EPS 0.5 · MIN_GAP 1.0
-    check("얼굴 EPS 0.5초", abs(fa.EPS - 0.5) < 1e-9, fa.EPS)
-    check("얼굴 MIN_GAP 1.0초", abs(fa.MIN_GAP - 1.0) < 1e-9, fa.MIN_GAP)
+    # 같은 시각 두 구간 — 기본 간격(0.1초)이면 앞 끝은 거의 그대로, 칸에는 0.1초 단위로 갈려 보임
+    rows = [{"no": 1, "start": 100.0, "end": 200.0, "찾음": True},
+            {"no": 2, "start": 200.0, "end": 260.0, "찾음": True}]
+    out = art.separate_boundaries(rows)
+    got = {f["no"]: f for f in out}
+    check("기본 간격 — 앞 끝 199.9 (1초 잃지 않음)", abs(float(got[1]["end"]) - 199.9) < 1e-6,
+          got[1]["end"])
+    a_txt, b_txt = lm.fmt_clock_fine(got[1]["end"]), lm.fmt_clock_fine(got[2]["start"])
+    check("칸 표시가 갈림(3:19.9 / 3:20)", (a_txt, b_txt) == ("3:19.9", "3:20"), (a_txt, b_txt))
+    check("칸 글자를 다시 읽어도 같은 값", abs(lm.parse_timecode(a_txt) - 199.9) < 1e-6, a_txt)
+    check("fmt_clock_fine — 정수 초는 그대로", lm.fmt_clock_fine(200.0) == "3:20",
+          lm.fmt_clock_fine(200.0))
+
+    # 얼굴 EPS 0.1 · MIN_GAP 0.1
+    check("얼굴 EPS 0.1초", abs(fa.EPS - 0.1) < 1e-9, fa.EPS)
+    check("얼굴 MIN_GAP 0.1초", abs(fa.MIN_GAP - 0.1) < 1e-9, fa.MIN_GAP)
     reps, _skip = fa.build_reports([{"있음": True, "시작": 8.0, "끝": 20.0, "최고": 0.9},
                                     {"있음": True, "시작": 40.0, "끝": 52.0, "최고": 0.9}],
                                    total=80.0, min_len=10.0)
-    check("얼굴 리포트 끝 = 다음 시작 1초 앞", abs(reps[0]["end"] - 39.0) < 0.01, reps[0])
-    check("얼굴 리포트 — 표시 시각이 갈림", art.clock(reps[0]["end"]) != art.clock(reps[1]["start"]),
-          (art.clock(reps[0]["end"]), art.clock(reps[1]["start"])))
+    check("얼굴 리포트 끝 = 다음 시작 0.1초 앞", abs(reps[0]["end"] - 39.9) < 0.01, reps[0])
+    check("얼굴 리포트 — 칸 표시가 갈림",
+          lm.fmt_clock_fine(reps[0]["end"]) != lm.fmt_clock_fine(reps[1]["start"]),
+          (lm.fmt_clock_fine(reps[0]["end"]), lm.fmt_clock_fine(reps[1]["start"])))
 
 
 # ================================================================ 3) 프레임 경계
@@ -240,7 +254,7 @@ def _face_image():
 
 
 def test_frame_boundary():
-    section("3) 프레임 단위 경계 — fps · 장면 전환 · 스튜디오 첫 프레임 · 1초 띄움")
+    section("3) 프레임 단위 경계 — fps · 장면 전환 · 스튜디오 첫 프레임 · 0.1초 띄움")
     tmp = Path(tempfile.mkdtemp(prefix="sm210_fr_"))
     video, rc, err = _make_video(tmp)
     check("합성 영상 만듦", rc == 0 and video.is_file() and video.stat().st_size > 1000,
@@ -267,7 +281,7 @@ def test_frame_boundary():
     check("스튜디오 시작 프레임 8초", st is not None and abs(st - 8.0) <= 0.1, (st, how))
     check("근거 남김", how in ("장면 전환 프레임", "25fps 상태 변화"), how)
 
-    # refine_segments — 1초 띄움
+    # refine_segments — 0.1초 띄움 (v2.1.1)
     # 영상 내용: 8-20 앵커(스튜디오) · 20-40 리포트 · 40-52 앵커 · 52-80 리포트
     found = [{"no": 1, "찾음": True, "start": 20.0, "end": 39.5},
              {"no": 2, "찾음": True, "start": 52.0, "end": 79.0}]
@@ -275,14 +289,14 @@ def test_frame_boundary():
     ok = [f for f in out if f.get("찾음")]
     check("두 구간 살아남음", len(ok) == 2, [(f.get("no"), f.get("start")) for f in out])
     if len(ok) == 2:
-        check("1번 끝 — 스튜디오 40초 앞(39초)", abs(float(ok[0]["end"]) - 39.0) <= 0.2,
+        check("1번 끝 — 스튜디오 40초 바로 앞(39.9초 안팎)", 39.8 <= float(ok[0]["end"]) <= 39.96,
               ok[0]["end"])
         check("2번 시작 — 스튜디오 화면부터(40초)", abs(float(ok[1]["start"]) - 40.0) <= 0.2,
               ok[1]["start"])
         gap = float(ok[1]["start"]) - float(ok[0]["end"])
-        check("구간 사이 1초 이상", gap >= 0.99, gap)
-        check("표시 시각이 갈림", art.clock(ok[0]["end"]) != art.clock(ok[1]["start"]),
-              (art.clock(ok[0]["end"]), art.clock(ok[1]["start"])))
+        check("구간 사이 0.1초 이상", gap >= 0.09, gap)
+        check("칸 표시가 갈림", lm.fmt_clock_fine(ok[0]["end"]) != lm.fmt_clock_fine(ok[1]["start"]),
+              (lm.fmt_clock_fine(ok[0]["end"]), lm.fmt_clock_fine(ok[1]["start"])))
     check("스튜디오 보정 줄", any("스튜디오" in x for x in lines), lines[:2])
 
 

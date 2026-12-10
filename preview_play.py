@@ -147,15 +147,25 @@ def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, l
     if prefer_ffplay:
         fp = ffplay_path(ffmpeg)
         if fp:
-            cmd = [fp, "-hide_banner", "-loglevel", "error", "-nostdin",
+            # ffplay 8부터 -nostdin 옵션이 없어져서(8.1.2에서 확인)
+            # 명령에 넣으면 ffplay가 바로 꺼지고 재생이 안 됩니다.
+            # 대신 stdin을 DEVNULL로 넘겨 키 입력을 막습니다.
+            cmd = [fp, "-hide_banner", "-loglevel", "error",
                    "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
                    "-autoexit", "-window_title", str(title or "미리보기")]
             try:
-                proc = subprocess.Popen(cmd, creationflags=NOWIN)
-                if log:
-                    log(f"  · 미리보기 재생(ffplay): {start:.1f}초부터 {dur:.1f}초")
-                return {"방법": "ffplay", "경로": str(video), "프로세스": proc,
-                        "길이": dur, "시작": start}
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                        creationflags=NOWIN)
+                # ffplay가 바로 꺼졌으면(옵션 오류 등) 잘라서 엽니다.
+                time.sleep(0.4)
+                if proc.poll() is not None and proc.returncode != 0:
+                    if log:
+                        log("  · ffplay가 바로 꺼져서 잘라서 엽니다")
+                else:
+                    if log:
+                        log(f"  · 미리보기 재생(ffplay): {start:.1f}초부터 {dur:.1f}초")
+                    return {"방법": "ffplay", "경로": str(video), "프로세스": proc,
+                            "길이": dur, "시작": start}
             except Exception as e:
                 if log:
                     log(f"  · ffplay 재생이 안 되어 잘라서 엽니다: {e}")

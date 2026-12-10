@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.1.0"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "2.1.1"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
@@ -473,6 +473,11 @@ NLE내보내기 = 아니오
 기본태그 = 쇼츠,Shorts
 ; 카테고리 번호 (22 = People & Blogs · 24 = Entertainment · 25 = News & Politics · 27 = Education)
 카테고리 = 22
+; 수익 창출 — 유튜브 API로는 올릴 때 켤 수 없어서(읽기 전용), 체크만 기본 켜두고
+;   올린 뒤 스튜디오에서 켜도록 안내합니다.
+수익창출 = True
+; 유튜브 받기 폴더 — 비우면 기본(입력/유튜브), 지정하면 그 폴더에 받습니다.
+다운로드폴더 =
 """
 
 # 프리셋(.json)에 담는 설정 — 이 키들만 저장·적용합니다
@@ -814,6 +819,10 @@ def load_settings():
         "유튜브설명": s("유튜브", "기본설명"),
         "유튜브태그": s("유튜브", "기본태그"),
         "유튜브카테고리": s("유튜브", "카테고리") or "22",
+        # v2.1.1 — 수익 창출 기본 켜짐(키가 없으면 True) · 받기 폴더(비우면 기본)
+        "유튜브수익창출": (True if s("유튜브", "수익창출") == ""
+                        else yes("유튜브", "수익창출")),
+        "유튜브다운로드폴더": s("유튜브", "다운로드폴더"),
         # ── v1.4.0 영상 손질
         "무음컷": yes("편집", "무음컷"),
         "무음임계": max(-60.0, min(-10.0, n("편집", "무음컷_임계_dB", float))),
@@ -836,7 +845,8 @@ def load_settings():
 # ---------------------------------------------------------------- 유튜브 업로드 설정
 # 창(GUI)의 유튜브 칸 이름 → 설정.ini [유튜브] 키
 YT_INI_KEYS = (("자동", "자동업로드"), ("공개", "공개설정"), ("쇼츠태그", "쇼츠태그"),
-               ("설명", "기본설명"), ("태그", "기본태그"), ("카테고리", "카테고리"))
+               ("설명", "기본설명"), ("태그", "기본태그"), ("카테고리", "카테고리"),
+               ("수익창출", "수익창출"), ("다운로드폴더", "다운로드폴더"))
 
 
 def youtube_options(S):
@@ -848,6 +858,8 @@ def youtube_options(S):
         "설명": str(S.get("유튜브설명") or ""),
         "태그": str(S.get("유튜브태그") or ""),
         "카테고리": str(S.get("유튜브카테고리") or "22"),
+        "수익창출": bool(S.get("유튜브수익창출", True)),
+        "다운로드폴더": str(S.get("유튜브다운로드폴더") or ""),
     }
 
 
@@ -1887,8 +1899,12 @@ def safe_file_stem(name, maxlen=YOUTUBE_MAX_NAME):
     return s
 
 
-def download_dir(base=None):
-    """유튜브에서 받은 영상을 두는 폴더 (기본 '입력/유튜브')"""
+def download_dir(base=None, folder=None):
+    """유튜브에서 받은 영상을 두는 폴더 (기본 '입력/유튜브' · folder를 주면 그 폴더)"""
+    if folder:
+        d = Path(folder)
+        d.mkdir(parents=True, exist_ok=True)
+        return d
     root = Path(base) if base else 입력
     d = root / YOUTUBE_DIRNAME
     d.mkdir(parents=True, exist_ok=True)

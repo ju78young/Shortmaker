@@ -599,6 +599,21 @@ def fmt_clock(sec):
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def fmt_clock_fine(sec):
+    """초 → '20:10' / '20:09.9' — 0.1초 단위 (v2.1.1)
+
+    구간 칸에 자동으로 넣는 시각용입니다. 정확히 초 단위면 예전처럼 '20:10' 이고,
+    프레임 단위로 잡힌 경계는 '20:09.9' 처럼 0.1초까지 보여 줍니다.
+    (v2.1.0 은 초 단위로 반올림해서 넣어, 프레임으로 정밀하게 잡은 끝이 최대 0.5초 어긋났고
+     앞 구간 끝과 뒤 구간 시작이 같은 '3:20' 으로 보였습니다.)
+    parse_timecode 가 '20:09.9' 도 그대로 읽습니다.
+    """
+    tenths = int(round(max(0.0, _f(sec, 0.0)) * 10))
+    whole, frac = divmod(tenths, 10)
+    base = fmt_clock(whole)
+    return base if frac == 0 else f"{base}.{frac}"
+
+
 # ---------------------------------------------------------------- 미리보기 시점 탐색 (v1.3.0)
 NUDGE_SMALL = 1.0
 NUDGE_BIG = 10.0
@@ -899,7 +914,7 @@ def _snap_found_rows(ffmpeg, video, found, total=None, progress=None, only=None)
         if moved:
             if progress:
                 progress(f"구간 {f['no']}: 화면 전환에 맞춰 "
-                         f"{fmt_clock(ns)} ~ {fmt_clock(ne)}")
+                         f"{fmt_clock_fine(ns)} ~ {fmt_clock_fine(ne)}")
             f["start"], f["end"] = ns, ne
             f["스냅"] = int(f.get("스냅", 0)) + moved
     return tidy_found(rows, total=total)
@@ -1373,7 +1388,7 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
             "슬롯": nums, "찾은수": len(found), "최대": limit}
     if progress:
         progress(f"얼굴로 찾은 리포트 {len(found)}개 — "
-                 + " · ".join(f"{f['no']}: {fmt_clock(f['start'])}~{fmt_clock(f['end'])}"
+                 + " · ".join(f"{f['no']}: {fmt_clock_fine(f['start'])}~{fmt_clock_fine(f['end'])}"
                               for f in found[:6])
                  + (" …" if len(found) > 6 else ""))
         if skipped:
@@ -1576,7 +1591,7 @@ def opening_report_line(op):
     cond = ", ".join(op.get("규칙") or [])
     if op.get("적용"):
         msg = (f"  · 첫 구간 오프닝 규칙[{cond}] — {op.get('어디') or '시보 다음'} "
-               f"{fmt_clock(op.get('start') or 0)} 부터 자릅니다")
+               f"{fmt_clock_fine(op.get('start') or 0)} 부터 자릅니다")
         if op.get("이전시작") is not None:
             try:
                 diff = float(op["이전시작"]) - float(op.get("start") or 0.0)
@@ -1603,31 +1618,31 @@ def found_report_lines(found, source="기사"):
             if source == "자막 패턴":
                 extra = (f" — 시작 '{f.get('시작문구') or ''}'"
                          f" → 끝 '{f.get('끝문구') or ''}'")
-            out.append(f"구간 {no}: {source} {no} → {fmt_clock(f['start'])} ~ {fmt_clock(f['end'])}"
+            out.append(f"구간 {no}: {source} {no} → {fmt_clock_fine(f['start'])} ~ {fmt_clock_fine(f['end'])}"
                        f" (일치 {float(f.get('score') or 0):.2f}{extra})")
             if f.get("첫구간규칙"):          # v1.5.1 — 첫 구간을 어디서 잡았는지
                 back = f.get("규칙전시작")
-                tail = (f" (원래 {fmt_clock(back)})" if back is not None else "")
+                tail = (f" (원래 {fmt_clock_fine(back)})" if back is not None else "")
                 out.append(f"    · 오프닝 규칙: {f['첫구간규칙']} → "
-                           f"{fmt_clock(f['start'])} 부터{tail}")
+                           f"{fmt_clock_fine(f['start'])} 부터{tail}")
             alts = [c for c in (f.get("후보") or [])
                     if abs(float(c.get("start", 0)) - float(f["start"])) > 3.0][:2]
             if alts:
                 out.append("    · 다른 후보: " + " · ".join(
-                    f"{fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
+                    f"{fmt_clock_fine(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
                     for c in alts) + " — 더 맞는 자리를 골랐습니다")
         else:
             cands = f.get("후보") or []
             tail = ""
             if cands:
                 tail = " · 가장 비슷한 곳 " + " · ".join(
-                    f"{fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
+                    f"{fmt_clock_fine(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
                     for c in cands[:3])
             out.append(f"구간 {no}: 못 찾음 — {f.get('이유') or '일치율이 낮습니다'}{tail}")
             # v1.4.9 — 후보 상위 3개: 시각 · 점수 · 그 자리에서 인식된 말
             for k, c in enumerate(cands[:3], 1):
                 text = (c.get("text") or "").strip()
-                out.append(f"    · 후보 {k}) {fmt_clock(c.get('start'))} "
+                out.append(f"    · 후보 {k}) {fmt_clock_fine(c.get('start'))} "
                            f"({int(round(float(c.get('score') or 0) * 100))}%)"
                            + (f" \"{text}\"" if text else ""))
     return out
@@ -1687,7 +1702,7 @@ def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None)
             if moved:
                 if progress:
                     progress(f"구간 {f['no']}: 화면 전환에 맞춰 "
-                             f"{fmt_clock(ns)} ~ {fmt_clock(ne)}")
+                             f"{fmt_clock_fine(ns)} ~ {fmt_clock_fine(ne)}")
                 f["start"], f["end"] = ns, ne
                 f["스냅"] = int(moved)
         from article_segments import tidy_found
@@ -1711,7 +1726,7 @@ def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None)
         for no in range(1, int(limit) + 1):
             f = by_no.get(no)
             if f:
-                progress(f"구간 {no}: {fmt_clock(f['start'])} ~ {fmt_clock(f['end'])}"
+                progress(f"구간 {no}: {fmt_clock_fine(f['start'])} ~ {fmt_clock_fine(f['end'])}"
                          f" — 시작 '{f.get('시작문구') or ''}' → 끝 '{f.get('끝문구') or ''}'")
             else:
                 progress(f"구간 {no}: 시작·끝 문구 짝을 못 찾음 — 키워드를 바꿔 보세요")
@@ -2319,7 +2334,7 @@ def detection_slots(segments, limit=SEGMENTS):
     for i in range(limit):
         if i < len(segments):
             seg = segments[i]
-            slots.append({"on": True, "start": fmt_clock(seg["start"]), "end": fmt_clock(seg["end"])})
+            slots.append({"on": True, "start": fmt_clock_fine(seg["start"]), "end": fmt_clock_fine(seg["end"])})
         else:
             slots.append({"on": False, "start": "", "end": ""})
     return slots
@@ -2341,7 +2356,7 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
     L = compute_layout(S, sm.probe_size(ffprobe, video) if ffprobe else None,
                        tuple(logos or ()) + (None,) * (2 - len(logos or ())))
     if progress:
-        progress(f"구간 {fmt_clock(start)} ~ {fmt_clock(start + dur)} ({dur:.1f}초)")
+        progress(f"구간 {fmt_clock_fine(start)} ~ {fmt_clock_fine(start + dur)} ({dur:.1f}초)")
     with tempfile.TemporaryDirectory(prefix="land_") as t:
         tmp = Path(t)
         # v1.4.0 — [편집] 무음 컷을 16:9 에서도 적용 (켜져 있을 때만)
@@ -2895,6 +2910,6 @@ def find_studio_reports(ffmpeg, video, S, total=None, slots=None, limit=None,
     if progress:
         progress(sd.studio_diag(rows))
         for r in reps:
-            progress(f"  · 화면으로 찾은 리포트: {fmt_clock(r['start'])} ~ "
-                     f"{fmt_clock(r['end'])} ({r['길이']:.0f}초)")
+            progress(f"  · 화면으로 찾은 리포트: {fmt_clock_fine(r['start'])} ~ "
+                     f"{fmt_clock_fine(r['end'])} ({r['길이']:.0f}초)")
     return found, info

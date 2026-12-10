@@ -933,6 +933,16 @@ class LandscapePanel(tk.Frame):
         self.l_dl = tk.Label(b, textvariable=self.dl_text, bg=CARD, fg=ACCENT, font=F_SMALL,
                              anchor="w")
         self.l_dl.grid(row=5, column=0, sticky="ew")
+        # v2.1.1 — 받는 폴더 표시 + 바꾸기 (유튜브 받기 폴더 지정)
+        #   단추를 먼저 pack 해야 좁은 칸에서도 단추가 자기 폭을 다 받습니다.
+        df = tk.Frame(b, bg=CARD)
+        df.grid(row=6, column=0, sticky="ew", pady=(4, 0))
+        tk.Label(df, text="받는 폴더", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Button(df, text="📁 바꾸기",
+                   command=self.app.pick_ytdl_dir).pack(side="right")
+        tk.Label(df, textvariable=self.app.v_ytdl_dir_text, bg=CARD, fg=TEXT,
+                 font=F_SMALL, anchor="w").pack(side="left", fill="x", expand=True,
+                                                padx=(4, 0))
         if self._compact:
             self.l_dl.grid_remove()          # 받는 중일 때만 한 줄 (세로 아낌)
             self.dl_text.trace_add("write", lambda *_a: self._sync_dl_label())
@@ -2448,7 +2458,7 @@ class LandscapePanel(tk.Frame):
                 line.pack(fill="x", pady=1)
                 pct = int(round(float(c.get("score") or 0) * 100))
                 line.add(uw.make_button(
-                    line, text=f"▸ {lm.fmt_clock(c.get('start'))} · {pct}%",
+                    line, text=f"▸ {lm.fmt_clock_fine(c.get('start'))} · {pct}%",
                     command=lambda no=no, t=c.get("start"): self.preview_candidate(no, t),
                     relief="flat", bd=0, highlightthickness=1, highlightbackground=CARD_LINE,
                     bg="#eef4fd", fg=HEAD, activebackground="#dfeafc", cursor="hand2",
@@ -2499,15 +2509,15 @@ class LandscapePanel(tk.Frame):
         self._writing_time = True
         try:
             self.v[f"s{no}_on"].set(True)
-            var.set(lm.fmt_clock(t))
+            var.set(lm.fmt_clock_fine(t))
         finally:
             self._writing_time = False
         self._update_len_from_range(no)
         self._update_seg_labels()
-        self.found_text.set(f"구간 {no} {which} = {lm.fmt_clock(t)} (후보에서 넣었습니다 — "
+        self.found_text.set(f"구간 {no} {which} = {lm.fmt_clock_fine(t)} (후보에서 넣었습니다 — "
                             f"미리보기로 확인하세요)")
         self.status.set(f"구간 {no} {which} 칸을 채웠습니다.")
-        self.app.log(f"  · 구간 {no} {which} = {lm.fmt_clock(t)} — 후보에서 넣었습니다")
+        self.app.log(f"  · 구간 {no} {which} = {lm.fmt_clock_fine(t)} — 후보에서 넣었습니다")
         try:
             self.pv_row.set(no)
             self.set_basis(no, which, move=False)
@@ -2823,22 +2833,23 @@ class LandscapePanel(tk.Frame):
         """
         v = self.v
         compact = bool(self._compact)
-        gap = 4 if compact else 8
+        # v2.1.1 — 한글 글자가 ttk 폭 단위보다 넓어서 [찾기]·[✕]·[▾] 글자가 잘렸습니다.
+        # 단추 폭을 넓히고 간격을 조금 벌립니다.
+        gap = 6 if compact else 10
         line = _flow(b, gap=gap)
         line.grid(row=row, column=0, columnspan=8, sticky="ew", pady=(0, 1))
         line.add(tk.Label(line, text=f"로고 {i}", bg=CARD, fg=TEXT, font=F_BOLD))
         line.add(uw.BigCheck(line, text="사용", variable=v[f"l{i}_on"], bg=CARD, fg=TEXT,
                              font=F_SMALL, pady=0))
         line.add(ttk.Entry(line, textvariable=v[f"l{i}_path"], font=F_INPUT,
-                           width=(5 if compact else 12)))
+                           width=(6 if compact else 12)))
         fbtn = ttk.Button(line, text="찾기", command=lambda i=i: self.pick_logo(i))
-        if compact:
-            fbtn.configure(width=3)
+        fbtn.configure(width=(5 if compact else 6))
         line.add(fbtn)
-        line.add(ttk.Button(line, text="✕", width=1,
+        line.add(ttk.Button(line, text="✕", width=2,
                             command=lambda i=i: v[f"l{i}_path"].set("")))
         # 세부(크기·위치) 펼침 단추 — 첫 줄 맨 끝에 (v1.5.2)
-        btn = ttk.Button(line, text=("▾" if expanded else "▸"), width=2,
+        btn = ttk.Button(line, text=("▾" if expanded else "▸"), width=3,
                          command=lambda i=i: self._toggle_logo_detail(i))
         line.add(btn)
         self._logo_toggle[i] = btn
@@ -3845,7 +3856,7 @@ class LandscapePanel(tk.Frame):
             return
         self._writing_time = True
         try:
-            var.set(lm.fmt_clock(lm.clamp_clock(t, self.video_total())))
+            var.set(lm.fmt_clock_fine(lm.clamp_clock(t, self.video_total())))
         finally:
             self._writing_time = False
         # v1.3.2 — 칸에 적으면 길이 칸도 함께 (창 없이 쓰는 검사·이벤트 순서 차이 대비)
@@ -4128,7 +4139,7 @@ class LandscapePanel(tk.Frame):
         self._syncing_len = True          # 끝 칸을 쓰는 동안에는 길이를 되짚지 않음(무한 반복 방지)
         try:
             self._basis = (int(i), "끝")
-            self.v[f"s{i}_end"].set(lm.fmt_clock(end))
+            self.v[f"s{i}_end"].set(lm.fmt_clock_fine(end))
         finally:
             self._syncing_len = False
         self._refresh_basis_buttons()
@@ -4152,7 +4163,7 @@ class LandscapePanel(tk.Frame):
             sec = lm.parse_timecode(text)
         except ValueError:
             return
-        new = lm.fmt_length(sec) if which == "길이" else lm.fmt_clock(sec)
+        new = lm.fmt_length(sec) if which == "길이" else lm.fmt_clock_fine(sec)
         if new == text:
             self._update_len_from_range(i)
             return
@@ -4600,9 +4611,16 @@ class LandscapePanel(tk.Frame):
         self.clear_video()
 
     def clear_video(self):
-        """원본 영상 경로·길이·받기 안내를 처음 상태로 (v2.0.1)"""
+        """원본 영상 경로·길이·받기 안내를 처음 상태로 (v2.0.1)
+
+        v2.1.1 — 유튜브 링크 칸도 함께 비웁니다 (목록 지우기 때 링크가 남던 문제).
+        """
         try:
             self.v["video"].set("")
+        except Exception:
+            pass
+        try:
+            self.v["url"].set("")
         except Exception:
             pass
         for name in ("l_dur", "l_dl"):
@@ -4820,8 +4838,8 @@ class LandscapePanel(tk.Frame):
                 rep = dict(rep)
                 rep["no"] = no
                 self.v[f"s{no}_on"].set(True)
-                self.v[f"s{no}_start"].set(lm.fmt_clock(rep["start"]))
-                self.v[f"s{no}_end"].set(lm.fmt_clock(rep["end"]))
+                self.v[f"s{no}_start"].set(lm.fmt_clock_fine(rep["start"]))
+                self.v[f"s{no}_end"].set(lm.fmt_clock_fine(rep["end"]))
                 key = f"yt{no}_title"
                 if key in self.v and not self.v[key].get().strip():
                     self.v[key].set(rep.get("제목") or f"리포트 {rep.get('원래번호') or no}")
@@ -4834,10 +4852,10 @@ class LandscapePanel(tk.Frame):
         self._found_all = placed
         self._update_seg_labels()
         for rep in placed:
-            self.app.log(f"  · 구간 {rep['no']}: {lm.fmt_clock(rep['start'])} ~ "
-                         f"{lm.fmt_clock(rep['end'])} ({float(rep.get('길이') or 0):.0f}초 · 얼굴)")
+            self.app.log(f"  · 구간 {rep['no']}: {lm.fmt_clock_fine(rep['start'])} ~ "
+                         f"{lm.fmt_clock_fine(rep['end'])} ({float(rep.get('길이') or 0):.0f}초 · 얼굴)")
         skipped = info.get("뺀구간") or []
-        text = " · ".join(f"{r['no']}: {lm.fmt_clock(r['start'])}~{lm.fmt_clock(r['end'])}"
+        text = " · ".join(f"{r['no']}: {lm.fmt_clock_fine(r['start'])}~{lm.fmt_clock_fine(r['end'])}"
                           for r in placed[:5])
         if len(placed) > 5:
             text += " …"
@@ -4897,8 +4915,8 @@ class LandscapePanel(tk.Frame):
                 hit = next((f for f in ok if int(f["no"]) == i), None)
                 if hit:
                     self.v[f"s{i}_on"].set(True)
-                    self.v[f"s{i}_start"].set(lm.fmt_clock(hit["start"]))
-                    self.v[f"s{i}_end"].set(lm.fmt_clock(hit["end"]))
+                    self.v[f"s{i}_start"].set(lm.fmt_clock_fine(hit["start"]))
+                    self.v[f"s{i}_end"].set(lm.fmt_clock_fine(hit["end"]))
                     # 길이 칸도 바로 (시작·끝에서 계산) — v1.4.2
                     self._update_len_from_range(i)
                     title = hit.get("제목") or ""
@@ -4935,24 +4953,24 @@ class LandscapePanel(tk.Frame):
                 if f.get("시작문구") or f.get("끝문구"):
                     mark += (f" — 시작 '{f.get('시작문구') or ''}'"
                              f" → 끝 '{f.get('끝문구') or ''}'")
-                self.app.log(f"  · 구간 {f['no']}: {lm.fmt_clock(f['start'])} ~ {lm.fmt_clock(f['end'])}"
+                self.app.log(f"  · 구간 {f['no']}: {lm.fmt_clock_fine(f['start'])} ~ {lm.fmt_clock_fine(f['end'])}"
                              f" ({' · '.join(bits)}){mark}")
                 alts = [c for c in (f.get("후보") or [])
                         if abs(float(c.get("start") or 0) - float(f["start"])) > 3.0][:2]
                 if alts:
                     self.app.log("      다른 후보: " + " · ".join(
-                        f"{lm.fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
+                        f"{lm.fmt_clock_fine(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
                         for c in alts))
             else:
                 cands = f.get("후보") or []
                 tail = ""
                 if cands:
                     tail = " · 가장 비슷한 곳 " + " · ".join(
-                        f"{lm.fmt_clock(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
+                        f"{lm.fmt_clock_fine(c['start'])}({int(round(float(c.get('score') or 0) * 100))}%)"
                         for c in cands[:3])
                 self.app.log(f"  · 구간 {f['no']}: {f.get('이유') or '찾지 못함'}{tail}")
         if ok:
-            text = " · ".join(f"{f['no']}: {lm.fmt_clock(f['start'])}~{lm.fmt_clock(f['end'])}" for f in ok)
+            text = " · ".join(f"{f['no']}: {lm.fmt_clock_fine(f['start'])}~{lm.fmt_clock_fine(f['end'])}" for f in ok)
             tail = (f" · 검토 필요 {len(review)}개(자동 업로드 보류)" if review else "")
             self.found_text.set(f"{src}로 찾은 구간 {len(ok)}개 — {text}{tail}. "
                                 f"미리보기로 확인하고 [16:9 제작 시작]을 누르세요.")
@@ -4988,13 +5006,13 @@ class LandscapePanel(tk.Frame):
         self._writing_time = True
         try:
             self.v[f"s{no}_on"].set(True)
-            self.v[f"s{no}_start"].set(lm.fmt_clock(start))
-            self.v[f"s{no}_end"].set(lm.fmt_clock(end))
+            self.v[f"s{no}_start"].set(lm.fmt_clock_fine(start))
+            self.v[f"s{no}_end"].set(lm.fmt_clock_fine(end))
         finally:
             self._writing_time = False
         self._update_len_from_range(no)
         self._update_seg_labels()
-        text = f"구간 {no} 후보 {lm.fmt_clock(start)} ~ {lm.fmt_clock(end)}"
+        text = f"구간 {no} 후보 {lm.fmt_clock_fine(start)} ~ {lm.fmt_clock_fine(end)}"
         self.found_text.set(text + " 를 넣었습니다 — 미리보기로 확인하세요.")
         self.status.set(f"구간 {no} 후보를 넣었습니다.")
         self.app.log(f"  · {text} 를 넣었습니다 — 미리보기로 확인하세요.")
@@ -7291,8 +7309,8 @@ class CandidateDialog(tk.Toplevel):
                 row = tk.Frame(box, bg=CARD)
                 row.pack(fill="x", padx=12, pady=(0, 6))
                 try:
-                    label = (f"후보 {n}  {lm.fmt_clock(c.get('start'))} ~ "
-                             f"{lm.fmt_clock(c.get('end'))}  · 일치 {float(c.get('score') or 0):.2f}")
+                    label = (f"후보 {n}  {lm.fmt_clock_fine(c.get('start'))} ~ "
+                             f"{lm.fmt_clock_fine(c.get('end'))}  · 일치 {float(c.get('score') or 0):.2f}")
                 except Exception:
                     label = f"후보 {n}"
                 tk.Label(row, text=label, bg=CARD, fg=TEXT, font=F_BODY,

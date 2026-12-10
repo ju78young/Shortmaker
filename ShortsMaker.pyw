@@ -691,6 +691,12 @@ class App:
         self.v_yt.trace_add("write", lambda *_a: self._paint_autopub())
         self.v_privacy = tk.StringVar(value=privacy_label(st.get("yt_privacy", yt["공개"])))
         self.v_hashtag = tk.BooleanVar(value=bool(st.get("yt_shorts_tag", yt["쇼츠태그"])))
+        # v2.1.1 — 수익 창출 기본 켜짐 · 받기 폴더(비우면 기본)
+        self.v_monetize = tk.BooleanVar(value=bool(st.get("yt_monetize", yt["수익창출"])))
+        self.v_ytdl_dir = tk.StringVar(value=str(st.get("ytdl_dir", yt["다운로드폴더"]) or ""))
+        self.v_ytdl_dir_text = tk.StringVar(value="")
+        self.v_ytdl_dir.trace_add("write", lambda *_a: self._sync_ytdl_dir_label())
+        self._sync_ytdl_dir_label()
         self.v_tags = tk.StringVar(value=str(st.get("yt_tags", yt["태그"])))
         self.v_yt_state = tk.StringVar(value="")
         self.v_yt_badge = tk.StringVar(value="○ 확인 중…")
@@ -3120,6 +3126,15 @@ class App:
         self.l_dl.grid(row=4, column=1, columnspan=2, sticky="ew")
         self._wrap_cur.append(self.l_dl)
         self.path_row(body, 4, "저장 폴더", self.v_out, self.pick_out)
+        # v2.1.1 — 받는 폴더 (유튜브 받기 폴더 지정)
+        #   단추를 먼저 pack 해야 좁은 칸에서도 단추가 자기 폭을 다 받습니다.
+        df = tk.Frame(body, bg=CARD)
+        df.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        tk.Label(df, text="받는 폴더", bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left")
+        ttk.Button(df, text="📁 바꾸기", command=self.pick_ytdl_dir).pack(side="right")
+        tk.Label(df, textvariable=self.v_ytdl_dir_text, bg=CARD, fg=TEXT,
+                 font=F_SMALL, anchor="w").pack(side="left", fill="x", expand=True,
+                                                padx=(4, 0))
         return body
 
     def _card_edit(self, host=None):
@@ -3284,7 +3299,7 @@ class App:
             sec = lm.parse_timecode(text)
         except Exception:
             return
-        new = lm.fmt_length(sec) if which == "길이" else lm.fmt_clock(sec)
+        new = lm.fmt_length(sec) if which == "길이" else lm.fmt_clock_fine(sec)
         if new != text:
             self._len_guard_s = True
             try:
@@ -3338,7 +3353,7 @@ class App:
             end = lm.end_from_length(a, length, self._video_total_s())
             if end <= a:
                 return
-            new = lm.fmt_clock(end)
+            new = lm.fmt_clock_fine(end)
             if self.v_s_end.get().strip() == new:
                 return
             self._len_guard_s = True
@@ -4413,6 +4428,8 @@ class App:
         self.cb_privacy.pack(side="left", padx=(7, 14))
         uw.BigCheck(row0, text="#Shorts 태그 자동 추가", variable=self.v_hashtag, bg=UB_BG_OFF,
                     fg=TEXT, font=F_BODY).pack(side="left")
+        uw.BigCheck(row0, text="수익 창출", variable=self.v_monetize, bg=UB_BG_OFF,
+                    fg=TEXT, font=F_BODY).pack(side="left", padx=(12, 0))
 
         # 오른쪽 — 연결 상태 배지와 버튼
         ttk.Button(row0, text="인증키 발급 방법", command=self.youtube_help).pack(side="right", padx=(6, 0))
@@ -4469,15 +4486,18 @@ class App:
                                    font=(FONT_NAME, 10, "bold"), padx=9, pady=3)
         self.l_ub_state.pack(side="left", padx=(10, 0))
 
-        row1 = tk.Frame(body, bg=CARD)
+        # v2.1.1 — FlowRow로: 좁은 3단 칸에서는 [수익 창출]이 아래 줄로 내려가 잘리지 않습니다.
+        row1 = uw.FlowRow(body, gap=7)
         row1.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(9, 0))
         self.l_ub_privacy = tk.Label(row1, text="공개", bg=CARD, fg=TEXT, font=F_BOLD)
-        self.l_ub_privacy.pack(side="left")
+        row1.add(self.l_ub_privacy)
         self.cb_privacy = ttk.Combobox(row1, textvariable=self.v_privacy, width=14, state="readonly",
                                        font=F_BODY, values=list(PRIVACY_LABELS.values()))
-        self.cb_privacy.pack(side="left", padx=(7, 12))
-        uw.BigCheck(row1, text="#Shorts 태그", variable=self.v_hashtag, bg=CARD, fg=TEXT,
-                    font=F_BODY).pack(side="left")
+        row1.add(self.cb_privacy)
+        row1.add(uw.BigCheck(row1, text="#Shorts 태그", variable=self.v_hashtag, bg=CARD, fg=TEXT,
+                             font=F_BODY))
+        row1.add(uw.BigCheck(row1, text="수익 창출", variable=self.v_monetize, bg=CARD, fg=TEXT,
+                             font=F_BODY))
 
         row2 = tk.Frame(body, bg=CARD)
         row2.grid(row=2, column=0, columnspan=8, sticky="ew", pady=(9, 0))
@@ -4876,6 +4896,7 @@ class App:
             pass
         if ok:
             self.log(f"유튜브 주소: {url}" if url else "유튜브 발행 완료")
+            self.log_monetize_note(url)
 
     # ------------------------------------------------ 완성된 쇼츠 골라서 바로 발행
     def finished_files_list(self, limit=40):
@@ -4999,6 +5020,8 @@ class App:
             msg = ("아래 쇼츠를 유튜브에 올립니다.\n\n" + "\n".join(rows)
                    + f"\n\n공개: {PRIVACY_LABELS.get(opts['공개'], opts['공개'])}"
                    + f"  ·  태그: {opts['태그'] or '(없음)'}"
+                   + ("  ·  수익 창출: 켜짐 (올린 뒤 스튜디오에서 켜야 합니다)"
+                      if opts.get("수익창출") else "  ·  수익 창출: 꺼짐")
                    + f"\n설명: {desc[0][:60] if desc else '(없음)'}"
                    + (" …(여러 줄)" if len(desc) > 1 else "")
                    + "\n\n올릴까요?")
@@ -5507,6 +5530,7 @@ class App:
                 land.clear_video()
             else:
                 self.v_video.set("")
+                self.v_url.set("")   # v2.1.1 — 유튜브 링크 칸도 함께 비움
         except Exception:
             pass
         # 다른 탭이 같은 파일을 잡고 있으면 그것도 함께 놓는다
@@ -5516,6 +5540,7 @@ class App:
                 land.clear_video()
             elif self.mode == "land" and str(self.v_video.get() or "").strip() == cur:
                 self.v_video.set("")
+                self.v_url.set("")
         except Exception:
             pass
         # 길이·이름·미리보기·받기 안내를 처음 상태로
@@ -5643,9 +5668,53 @@ class App:
                 self.q.put(("ytdl_ready", url))
         threading.Thread(target=work, daemon=True).start()
 
+    def _sync_ytdl_dir_label(self):
+        """받는 폴더 표시 — 짧게 (좁은 3단 칸에서 글자가 잘리지 않게)
+
+        기본은 `입력/유튜브`, 지정한 폴더는 이름(부모까지 들어가면 부모/이름)으로
+        20자까지만 보여 줍니다. 전체 경로는 받기 시작 로그·설정.ini에서 봅니다.
+        """
+        folder = (self.v_ytdl_dir.get() or "").strip()
+        if not folder:
+            self.v_ytdl_dir_text.set("입력/유튜브")
+            return
+        p = Path(folder)
+        disp = p.name or str(p)
+        parent = p.parent.name if p.parent and p.parent.name else ""
+        if parent and len(parent) + 1 + len(disp) <= 20:
+            disp = f"{parent}/{disp}"
+        if len(disp) > 20:
+            disp = "…" + disp[-19:]
+        self.v_ytdl_dir_text.set(disp)
+
+    def pick_ytdl_dir(self):
+        """[📁 바꾸기] — 유튜브 받기 폴더를 고르고 기억합니다"""
+        start = (self.v_ytdl_dir.get() or "").strip() or str(sm.download_dir())
+        p = filedialog.askdirectory(title="유튜브 받기 폴더 선택", initialdir=start)
+        if not p:
+            return
+        self.v_ytdl_dir.set(p)
+        self._sync_ytdl_dir_label()
+        try:
+            self.save_state()
+        except Exception:
+            pass
+        self.log(f"  · 유튜브 받기 폴더: {p}")
+
+    def log_monetize_note(self, url):
+        """올린 뒤 수익 창출 안내 — API로는 올릴 때 켤 수 없어서 스튜디오에서 켜야 합니다"""
+        if not bool(self.v_monetize.get()):
+            return
+        vid = sm.youtube_video_id(url or "")
+        edit = (f"https://studio.youtube.com/video/{vid}/edit" if vid
+                else "https://studio.youtube.com")
+        self.log("  · 수익 창출: 체크되어 있습니다 — 유튜브 API로는 올릴 때 켤 수 없어서,")
+        self.log(f"    올린 뒤 스튜디오에서 켜 주세요: {edit}")
+
     def _start_yt_download(self, url):
         """실제 다운로드 — 진행률은 큐로 창에 보내고, 끝나면 원본 영상으로 잡는다"""
-        out = sm.download_dir()
+        # v2.1.1 — 지정한 받기 폴더가 있으면 그곳에 받습니다.
+        out = sm.download_dir(folder=(self.v_ytdl_dir.get() or "").strip() or None)
         self.dl_running = True
         self._dl_pct = -10
         if getattr(self, "dl_target", "shorts") == "land" and getattr(self, "land_panel", None):
@@ -6096,6 +6165,9 @@ class App:
         S["유튜브자동"] = bool(self.v_yt.get())
         S["유튜브공개"] = privacy_key(self.v_privacy.get())
         S["유튜브쇼츠태그"] = bool(self.v_hashtag.get())
+        # v2.1.1 — 수익 창출 체크 · 받기 폴더
+        S["유튜브수익창출"] = bool(self.v_monetize.get())
+        S["유튜브다운로드폴더"] = (self.v_ytdl_dir.get() or "").strip()
         # v1.4.2 — 탭을 바꾸면 유튜브 탭의 설명 칸이 사라집니다. 그때 TclError 로
         # 미리보기·제작이 멈추지 않도록 저장된 값을 씁니다.
         S["유튜브설명"] = S.get("유튜브설명", "")
@@ -6952,6 +7024,8 @@ class App:
             "open_done": self.v_open_done.get(), "watch_dir": self.v_watch_dir.get(),
             "yt_auto": self.v_yt.get(), "yt_privacy": privacy_key(self.v_privacy.get()),
             "yt_shorts_tag": self.v_hashtag.get(), "yt_tags": self.v_tags.get(),
+            "yt_monetize": self.v_monetize.get(),
+            "ytdl_dir": (self.v_ytdl_dir.get() or "").strip(),
             "yt_desc": (texts.get("txt_desc", self.yt_desc) or self.yt_desc),
             "overlay": self.overlay,
             "split": round(float(getattr(self, "split_ratio", 0.57)), 4),

@@ -57,9 +57,9 @@ def no_overlap(rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.0 · 문서 · 릴리즈 노트 · 설정.ini 새 키")
-    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), bi.VERSION)
+    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 제목 v2.1.x", "v2.1." in text_of("README.md").splitlines()[0],
           text_of("README.md").splitlines()[0])
@@ -147,16 +147,16 @@ def test_face_report_rules():
             {"있음": True, "시작": 200.0, "끝": 205.0, "최고": 0.8}]
     rep, skip = fa.build_reports(runs, total=320.0, min_len=60.0)
     check("리포트 2개 (25초 오프닝 제외)", len(rep) == 2, [r["길이"] for r in rep])
-    check("첫 리포트 25~199(1초 띄움)", abs(rep[0]["start"] - 25.0) < 0.01
-          and abs(rep[0]["end"] - 199.0) < 0.02, rep[0])
+    check("첫 리포트 25~199.9(0.1초 띄움)", abs(rep[0]["start"] - 25.0) < 0.01
+          and abs(rep[0]["end"] - 199.9) < 0.02, rep[0])
     check("마지막 리포트는 영상 끝까지", abs(rep[-1]["end"] - 320.0) < 0.01, rep[-1])
     check("뺀 구간 이유", skip and "짧음" in skip[0]["이유"], skip)
-    check("뺀 구간 24초(1초 띄움)", skip and abs(skip[0]["길이"] - 24.0) < 0.05, skip)
+    check("뺀 구간 24.9초(0.1초 띄움)", skip and abs(skip[0]["길이"] - 24.9) < 0.05, skip)
     rep2, skip2 = fa.build_reports([{"있음": True, "시작": 0.0, "끝": 10.0, "최고": 0.9},
                                     {"있음": True, "시작": 30.0, "끝": 40.0, "최고": 0.9}],
                                    total=200.0, min_len=60.0)
     check("10초 인사는 빠짐", len(rep2) == 1 and rep2[0]["start"] == 30.0, rep2)
-    check("빠진 10초 기록", skip2 and abs(skip2[0]["길이"] - 29.0) < 0.05, skip2)
+    check("빠진 10초 기록", skip2 and abs(skip2[0]["길이"] - 29.9) < 0.05, skip2)
     # 단신 모드 — 최소를 낮추면 잡힘
     rep3, skip3 = fa.build_reports([{"있음": True, "시작": 0.0, "끝": 10.0, "최고": 0.9},
                                     {"있음": True, "시작": 30.0, "끝": 40.0, "최고": 0.9}],
@@ -216,7 +216,7 @@ def test_refine():
     check("경계마다 다시 훑음", len(calls) == 4, calls)
     check("0.2초 단위로 봄", all(abs((b - a) - 3.0) < 0.3 for a, b in calls), calls)
     check("시작 — 얼굴 첫 등장 근처", abs(float(out[0]["start"]) - 24.7) < 0.25, out[0]["start"])
-    check("끝 — 재등장 1초 앞", abs(float(out[0]["end"]) - (199.9 - 1.0)) < 0.35,
+    check("끝 — 재등장 0.1초 앞", abs(float(out[0]["end"]) - (199.9 - 0.1)) < 0.35,
           out[0]["end"])
     check("길이 다시 계산", abs(float(out[0]["길이"]) - (float(out[0]["end"]) - float(out[0]["start"]))) < 0.02,
           out[0]["길이"])

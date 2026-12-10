@@ -74,20 +74,28 @@ class YouTubePanel(tk.Frame):
         self.ub_outer = self
         self.ub_paint = [self.chk_upload]
 
-        row = tk.Frame(b, bg=CARD)
+        # v2.1.1 — FlowRow로: 좁은 창에서는 [수익 창출]이 아래 줄로 내려가 잘리지 않습니다.
+        row = _flow(b, gap=8)
         row.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(9, 0))
-        tk.Label(row, text="공개 상태", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
+        row.add(tk.Label(row, text="공개 상태", bg=CARD, fg=TEXT, font=F_BOLD))
         self.cb_privacy = ttk.Combobox(row, textvariable=app.v_privacy, width=16,
                                        state="readonly", font=F_BODY,
                                        values=list(PRIVACY_LABELS.values()))
-        self.cb_privacy.pack(side="left", padx=(8, 14))
+        row.add(self.cb_privacy)
         app.cb_privacy = self.cb_privacy
         self.chk_shorts = uw.BigCheck(row, text="#Shorts 태그 자동 추가", variable=app.v_hashtag,
                                       bg=CARD, fg=TEXT, font=F_BODY)
-        self.chk_shorts.pack(side="left")
+        row.add(self.chk_shorts)
+        # v2.1.1 — 수익 창출 (기본 켜짐 · API로는 올릴 때 켤 수 없어 스튜디오에서 켭니다)
+        self.chk_monetize = uw.BigCheck(row, text="수익 창출", variable=app.v_monetize,
+                                        bg=CARD, fg=TEXT, font=F_BODY)
+        row.add(self.chk_monetize)
+        tk.Label(b, text="수익 창출은 유튜브 API로 올릴 때 켤 수 없어서, 체크만 해 두고 올린 뒤 스튜디오에서 켜야 합니다.",
+                 bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left",
+                 wraplength=520).grid(row=2, column=0, columnspan=6, sticky="ew", pady=(6, 0))
 
         row = tk.Frame(b, bg=CARD)
-        row.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(8, 0))
+        row.grid(row=3, column=0, columnspan=6, sticky="ew", pady=(8, 0))
         tk.Label(row, text="설명", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left", anchor="n",
                                                                       pady=(6, 0))
         self.txt_desc = tk.Text(row, height=3, font=F_INPUT, wrap="word", relief="solid", bd=1,
@@ -99,11 +107,11 @@ class YouTubePanel(tk.Frame):
         if desc:
             self.txt_desc.insert("1.0", desc)
         tk.Label(b, text="설명은 여러 줄 가능 · 비우면 영상 제목만 올라갑니다", bg=CARD, fg=MUTED,
-                 font=F_SMALL, anchor="w").grid(row=3, column=0, columnspan=6, sticky="ew",
+                 font=F_SMALL, anchor="w").grid(row=4, column=0, columnspan=6, sticky="ew",
                                                 pady=(3, 0))
 
         row = tk.Frame(b, bg=CARD)
-        row.grid(row=4, column=0, columnspan=6, sticky="ew", pady=(8, 0))
+        row.grid(row=5, column=0, columnspan=6, sticky="ew", pady=(8, 0))
         tk.Label(row, text="태그", bg=CARD, fg=TEXT, font=F_BOLD).pack(side="left")
         self.e_tags = ttk.Entry(row, textvariable=app.v_tags, font=F_INPUT)
         self.e_tags.pack(side="left", fill="x", expand=True, padx=(8, 8))
@@ -230,6 +238,7 @@ class YouTubePanel(tk.Frame):
             except Exception:
                 pass
             self.app.log(f"  ✔ 검토 후 업로드 완료: {res.get('url') or ''}")
+            self.app.log_monetize_note(res.get("url") or "")
             self.refresh_review()
             self._set_rev_note("올렸습니다 — 목록에서 뺐습니다.")
         else:

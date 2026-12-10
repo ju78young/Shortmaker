@@ -74,9 +74,9 @@ def _words(rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.3 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.0.3 이상", sm.APP_VERSION in ("2.0.3", "2.0.4", "2.1.0"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.3 이상", sm.APP_VERSION in ("2.0.3", "2.0.4", "2.1.0", "2.1.1"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.3 이상", bi.VERSION in ("2.0.3", "2.0.4", "2.1.0"), bi.VERSION)
+    check("빌드 버전 2.0.3 이상", bi.VERSION in ("2.0.3", "2.0.4", "2.1.0", "2.1.1"), bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
     check("설치형 파일 목록에 help_ui", "help_ui.py" in bi.APP_FILES, bi.APP_FILES[:6])
@@ -100,12 +100,12 @@ def test_version_docs():
                       ("수어", "수어 통역사"), ("수동 설치", "수동 설치")):
         check(f"버전 이력 — {why}", need in vh, need)
     readme = text_of("README.md")
-    check("README 제목 v2.0.3 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.3", "v2.0.4", "v2.1.0")),
+    check("README 제목 v2.0.3 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.3", "v2.0.4", "v2.1.0", "v2.1.1")),
           readme.splitlines()[0])
     check("README v2.0.3 절", "## v2.0.3" in readme)
     usage = text_of("사용법.txt")
     check("사용법 제목 v2.0.3 이상", any(f"v{v} 사용법" in usage.splitlines()[0]
-                                     for v in ("2.0.3", "2.0.4", "2.1.0")), usage.splitlines()[0])
+                                     for v in ("2.0.3", "2.0.4", "2.1.0", "2.1.1")), usage.splitlines()[0])
     for need, why in (("복합 판단", "복합 판단"), ("파란 배경 단신", "파란 배경"),
                       ("수동 설치", "수동 설치")):
         check(f"사용법 — {why}", need in usage, need)
@@ -278,7 +278,7 @@ def test_dan_boundary():
     reps, skipped = sd.anchor_reports(rows, total=400, min_len=60.0, max_len=300.0)
     check("리포트 2개", len(reps) == 2, reps)
     if len(reps) == 2:
-        check("첫 리포트 끝 = 단신 직전(1초 띄움)", abs(reps[0]["end"] - 179.0) < 0.1, reps[0])
+        check("첫 리포트 끝 = 단신 직전(0.1초 띄움)", abs(reps[0]["end"] - 179.9) < 0.1, reps[0])
         check("첫 리포트 시작", abs(reps[0]["start"] - 100.0) < 0.01, reps[0]["start"])
         check("둘째 리포트 시작", abs(reps[1]["start"] - 240.0) < 0.01, reps[1]["start"])
     check("단신은 잘라 내지 않음", all(r["화면"] == "리포트" for r in reps), reps)
@@ -289,7 +289,7 @@ def test_dan_boundary():
     reps2, skip2 = fa.build_reports(faces, total=400, min_len=60.0, max_len=300.0)
     check("얼굴 쪽 — 리포트 2개", len(reps2) == 2, reps2)
     if reps2:
-        check("얼굴 쪽 — 첫 끝이 단신 직전(1초 띄움)", abs(reps2[0]["end"] - 179.0) < 0.1, reps2[0])
+        check("얼굴 쪽 — 첫 끝이 단신 직전(0.1초 띄움)", abs(reps2[0]["end"] - 179.9) < 0.1, reps2[0])
     check("얼굴 쪽 — 단신 뺌", any(s.get("단신") for s in skip2), skip2)
 
     # 모두 단신이면 리포트 없음 안내
@@ -346,7 +346,7 @@ def test_face_mask_and_classify():
             progress=lambda m: None)
         check("얼굴만 — 리포트 잡힘", len(reps) >= 1, (reps, note))
         if reps:
-            check("얼굴만 — 첫 끝이 단신 직전(1초 띄움)", abs(reps[0]["end"] - 181.0) < 0.2, reps[0])
+            check("얼굴만 — 첫 끝이 단신 직전(0.1초 띄움)", abs(reps[0]["end"] - 181.9) < 0.2, reps[0])
         check("얼굴만 — 단신 뺌", any(s.get("단신") for s in skipped), skipped)
     finally:
         fa.scan = real_scan

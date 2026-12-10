@@ -44,9 +44,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.7 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0"), bi.VERSION)
+    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.7", "v1.5.7" in text_of("README.md"))
     check("사용법에 v1.5.7", "v1.5.7" in text_of("사용법.txt"))
@@ -275,7 +275,7 @@ def test_tidy():
             {"no": 2, "start": 155, "end": 230, "찾음": True}]
     out = art.tidy_found(rows, total=600)
     got = {f["no"]: f for f in out}
-    check("끝만 물린 1번은 자름(1초 띄움)", abs(float(got[1]["end"]) - 154.0) < 0.05, got[1]["end"])
+    check("끝만 물린 1번은 자름(0.1초 띄움)", abs(float(got[1]["end"]) - 154.9) < 0.05, got[1]["end"])
     check("2번은 살아남음", got[2].get("찾음") is True, got[2])
     ok, bad = _no_overlap(out)
     check("자른 뒤 겹침 0건", ok, bad)
@@ -321,7 +321,7 @@ def test_verify_and_studio():
         sd._studio_runs_near, sd._refine = old_runs, old_refine
     got = {f["no"]: f for f in out}
     check("스튜디오 — 1번 끝이 2번 시작을 넘지 않음",
-          float(got[1]["end"]) <= 160.0 - 0.19, (got[1]["start"], got[1]["end"]))
+          float(got[1]["end"]) <= 160.0 - 0.09, (got[1]["start"], got[1]["end"]))
     ok, bad = _no_overlap(out)
     check("스튜디오 — 겹침 0건", ok, bad)
     check("스튜디오 — 경계 기록 지움", all("_경계앞" not in f and "_경계뒤" not in f for f in out))
@@ -437,7 +437,7 @@ def test_face_scan():
     out, lines = fa.face_bounds(found, rows, min_len=20.0, end_window=25.0)
     f = out[0]
     check("시작 — 얼굴 나온 순간(0초)", abs(float(f["start"]) - 0.0) < 0.2, f["start"])
-    check("끝 — 재등장 직전(31.5초)", abs(float(f["end"]) - 31.5) < 0.2, f["end"])
+    check("끝 — 재등장 직전(31.9초)", abs(float(f["end"]) - 31.9) < 0.2, f["end"])
     check("보정 내역 남김", bool(f.get("얼굴보정")) and len(f["얼굴보정"]) == 2, f.get("얼굴보정"))
     check("원래 구간 기록", f.get("원래얼굴전") == [3.0, 33.0], f.get("원래얼굴전"))
     check("설명 줄", any("아나운서 얼굴 경계" in x for x in lines), lines)
@@ -480,7 +480,7 @@ def test_face_pipeline():
                                           min_len=20.0, refs=[[1.0, 0.0]])
         got = {f["no"]: f for f in out}
         check("시작 0초로", abs(float(got[1]["start"]) - 0.0) < 0.2, got[1]["start"])
-        check("끝 31.5초로", abs(float(got[1]["end"]) - 31.5) < 0.3, got[1]["end"])
+        check("끝 31.9초로", abs(float(got[1]["end"]) - 31.9) < 0.3, got[1]["end"])
         ok, bad = _no_overlap(out)
         check("파이프라인 — 겹침 0건", ok, bad)
         check("설명 줄 반환", any("아나운서 얼굴" in x for x in lines), lines)
