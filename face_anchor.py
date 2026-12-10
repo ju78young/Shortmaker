@@ -1207,7 +1207,8 @@ def face_clusters(rows, min_run=MIN_RUN):
 
 
 def build_reports(runs, total=None, min_len=FACE_MIN_LEN, max_len=FACE_MAX_LEN,
-                  eps=EPS, limit=FACE_MAX_REPORTS):
+                  eps=EPS, limit=FACE_MAX_REPORTS, dan_separate=False,
+                  dan_min_len=30.0):
     """얼굴 구간 → 리포트 구간 (기사 없이 얼굴만으로)
 
     F_i 시작 → (현장 화면) → F_(i+1) 시작 0.06초 전  =  리포트 하나.
@@ -1217,8 +1218,18 @@ def build_reports(runs, total=None, min_len=FACE_MIN_LEN, max_len=FACE_MAX_LEN,
 
     v2.0.3 — `단신`으로 표시된 구간(파란 배경 단신 화면)은 **자르지 않고**,
     바로 앞 리포트의 끝으로 삼습니다(직전 리포트 끝 = 단신 시작 직전).
+    v2.1.2 — `dan_separate` 를 켜면 이어진 단신 화면들을 하나의 단신 블록으로
+    묶어 단신 구간으로 따로 자릅니다. 단신은 리포트 최소(기본 60초)가 아니라
+    단신 최소(`dan_min_len`, 기본 30초)를 씁니다. 묶기는 단신 화면에서만 하고,
+    다른 화면(리포트)은 기존 규칙대로 둡니다.
     """
     faces = list(runs or [])
+    if dan_separate:
+        try:
+            import studio_detect as sd
+            faces = sd.merge_dan_blocks(faces)
+        except Exception:
+            pass
     if total:
         end_all = float(total)
     else:
@@ -1235,10 +1246,31 @@ def build_reports(runs, total=None, min_len=FACE_MIN_LEN, max_len=FACE_MAX_LEN,
             continue
         length = b - a
         if r.get("단신"):
-            skipped.append({"start": round(a, 2), "end": round(b, 2),
-                            "길이": round(length, 2),
-                            "이유": "파란 배경 단신 화면 — 자르지 않음(직전 리포트 끝 경계)",
-                            "단신": True})
+            if not dan_separate:
+                skipped.append({"start": round(a, 2), "end": round(b, 2),
+                                "길이": round(length, 2),
+                                "이유": "파란 배경 단신 화면 — 자르지 않음(직전 리포트 끝 경계)",
+                                "단신": True})
+                continue
+            # 단신 블록을 따로 자름 — 단신 최소(기본 30초)
+            if length < max(1.0, float(dan_min_len)):
+                skipped.append({"start": round(a, 2), "end": round(b, 2),
+                                "길이": round(length, 2),
+                                "이유": f"단신 최소 {float(dan_min_len):g}초보다 짧음",
+                                "단신": True})
+                continue
+            capped = False
+            if max_len and length > float(max_len):
+                b = a + float(max_len)
+                length = b - a
+                capped = True
+            out.append({"no": len(out) + 1, "start": round(a, 2), "end": round(b, 2),
+                        "길이": round(length, 2), "얼굴시작": True, "상한": capped,
+                        "얼굴유사도": round(float(r.get("최고") or 0.0), 3),
+                        "단신": True, "화면": "단신",
+                        "묶음": int(r.get("묶음") or 1)})
+            if limit and len(out) >= int(limit):
+                break
             continue
         if length < max(1.0, float(min_len)):
             skipped.append({"start": round(a, 2), "end": round(b, 2),
@@ -1369,13 +1401,19 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                    max_len=FACE_MAX_LEN, fps=SCAN_FPS, base=None, detector=None,
                    embedder=None, refs=None, threshold=None, limit=FACE_MAX_REPORTS,
                    refine=True, progress=None, should_stop=None, companion=None,
-                   classify=True, blue_min=None, min_share=None, engine=None):
+                   classify=True, blue_min=None, min_share=None, engine=None,
+                   end_check=True, end_threshold=None,
+                   dan_separate=False, dan_min_len=30.0):
     """기사 없이 **얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0 · v2.1.0 InsightFace)
 
     v2.0.3 — `classify`(파란 배경 단신 제외/직전 자르기)를 켜면, 얼굴이 나온 구간마다
     파란 배경인지 보고 **단신 화면은 자르지 않고 직전 리포트의 끝**으로 씁니다.
     v2.1.0 — `engine` 으로 InsightFace(기본) / OpenCV 를 고를 수 있고, 기준값을 주지 않으면
     엔진에 맞는 기본값(ArcFace 42% · SFace 36.3%)을 씁니다.
+    v2.1.2 — `end_check` 가 켜져 있으면 리포트 안에서 등록한 끝 화면(로고 등)이
+    나오는지 보고 그 직전을 끝으로 자릅니다 (등록이 없으면 아무것도 안 함).
+    `dan_separate` 를 켜면 이어진 단신 화면들을 하나의 단신 블록으로 묶어
+    단신 구간으로 따로 자릅니다 (단신 최소 `dan_min_len`, 기본 30초).
 
     돌려주는 값: (리포트 목록, 뺀 구간 목록, 안내 문구) — 안내가 있으면 찾지 못한 것입니다.
     """
@@ -1422,7 +1460,8 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
     if progress:
         progress(f"등록한 얼굴이 {len(runs)}번 나왔습니다 — 리포트 구간을 만드는 중")
     reports, skipped = build_reports(runs, total=total, min_len=min_len, max_len=max_len,
-                                     limit=limit)
+                                     limit=limit, dan_separate=dan_separate,
+                                     dan_min_len=dan_min_len)
     if refine and reports and not (should_stop and should_stop()):
         reports, lines = refine_reports(ffmpeg, video, reports, total=total, base=base,
                                         detector=detector, embedder=embedder, refs=refs,
@@ -1431,6 +1470,21 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
         if progress:
             for line in lines:
                 progress(line)
+    # v2.1.2 — 끝 화면: 리포트 끝과 다음 앵커 사이에 낀 로고 화면이 있으면 그 직전을 끝으로
+    #   (등록한 끝 화면이 없으면 아무것도 하지 않음)
+    if end_check and reports and not (should_stop and should_stop()):
+        try:
+            import end_screen as es
+            reports, es_lines = es.apply_end_screen_face_only(
+                reports, ffmpeg, video, total=total, base=base,
+                threshold=end_threshold, min_len=min_len,
+                progress=progress, should_stop=should_stop)
+            if progress:
+                for line in es_lines:
+                    progress(line)
+        except Exception as e:
+            if progress:
+                progress(f"끝 화면 경계를 건너뜁니다: {e}")
     if progress:
         for s in skipped:
             progress(f"  · {fmt(s['start'])}~{fmt(s['end'])} ({s['길이']:.0f}초)는 뺐습니다 — {s['이유']}")

@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -73,6 +73,8 @@ APP_FILES = [
     "edit_tools.py", "nle_export.py", "article_segments.py",
     "pattern_segments.py", "article_match.py",
     "watcher.py", "live_stt.py", "studio_detect.py", "face_anchor.py", "face_insight.py",
+    "end_screen.py",
+    "end_screen.py",
     "newsdesk_sync.py", "preview_play.py", "gdrive_copy.py",
     "help_ui.py",
     "thumbnail_maker.py", "ui_widgets.py", "license_manager.py", "license_ui.py",

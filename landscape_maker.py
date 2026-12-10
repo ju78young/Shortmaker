@@ -82,6 +82,8 @@ DEFAULT = {
     "얼굴인식": True, "얼굴유사도": 36.3, "얼굴스캔간격": 2.0, "얼굴뒤여유": 25.0,
     # v2.1.0 — 얼굴 엔진 (정밀 InsightFace / 가벼움 YuNet+SFace · 빈 값이면 자동)과 정밀 기준
     "얼굴엔진": "정밀", "얼굴유사도정밀": 42.0, "복합보조유사도정밀": 35.0,
+    # v2.1.2 — 끝 화면 등록 (로고 등): 리포트가 끝나고 그 화면이 나오면 그 직전을 끝으로
+    "끝화면": True, "끝화면유사도": 80.0,
     # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (최소 길이 60초 · 찾은 만큼 구간 늘리기)
     "얼굴단독": False, "얼굴최소길이": 60.0, "얼굴최대길이": 300.0, "얼굴단독늘리기": True,
     # v2.0.0 — 제작이 끝나면 구글 드라이브로 자동 복사 (폴더 ID·URL·이름)
@@ -96,6 +98,9 @@ DEFAULT = {
     "복합채택신호": 2, "복합보조유사도": 28.0, "복합끝멘트문구": "",
     # v2.0.3 — 파란 배경 단신 화면: 자르지 않고 직전 리포트 끝 경계로 씁니다 (기본 켬)
     "파랑단신": True, "파랑기준": 55.0,
+    # v2.1.2 — 단신 따로 자르기 (기본 꺼짐): 켜면 이어진 단신 화면들을 하나의 단신
+    #   블록으로 묶어 단신 구간으로 따로 자릅니다. 단신 최소 길이는 따로 둡니다 (기본 30초)
+    "단신따로자르기": False, "단신최소길이": 30.0,
     # v1.5.6 — AUTO(폴더 감시)에서 녹화 중 실시간 받아쓰기
     "실시간받아쓰기": True,
 }
@@ -180,7 +185,7 @@ def load_land_settings(path=None, base=None):
               "로고2크기", "로고2가로", "로고2세로", "자막여백",
               "2단계여유초", "검토일치하한", "검토최소길이", "검토최대길이", "후보일치하한",
               "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유",
-              "얼굴유사도정밀", "복합보조유사도정밀"):
+              "얼굴유사도정밀", "복합보조유사도정밀", "끝화면유사도"):
         S[k] = _f(S.get(k), DEFAULT[k])
     # v1.5.0 — 2단계 인식·검토 판정 값은 범위를 넘지 않게
     S["2단계인식"] = str(S.get("2단계인식") or "자동").strip()
@@ -223,6 +228,9 @@ def load_land_settings(path=None, base=None):
                                                     DEFAULT["복합보조유사도정밀"])))
     S["얼굴스캔간격"] = max(1.0, min(5.0, _f(S.get("얼굴스캔간격"), DEFAULT["얼굴스캔간격"])))
     S["얼굴뒤여유"] = max(5.0, min(60.0, _f(S.get("얼굴뒤여유"), DEFAULT["얼굴뒤여유"])))
+    # v2.1.2 — 끝 화면 등록 (로고 등)
+    S["끝화면"] = _b(S.get("끝화면"), DEFAULT["끝화면"])
+    S["끝화면유사도"] = max(50.0, min(99.0, _f(S.get("끝화면유사도"), DEFAULT["끝화면유사도"])))
     # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 · 구글 드라이브 자동 복사
     S["얼굴단독"] = _b(S.get("얼굴단독"), DEFAULT["얼굴단독"])
     S["얼굴최소길이"] = max(5.0, min(600.0, _f(S.get("얼굴최소길이"), DEFAULT["얼굴최소길이"])))
@@ -1221,6 +1229,37 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
         except Exception as e:
             if progress:
                 progress(f"아나운서 얼굴 인식을 건너뜁니다: {e}")
+    # 3e2) 끝 화면 (v2.1.2) — 리포트가 끝나고 스튜디오가 아닌 로고 화면이 나오면 그 직전을 끝으로
+    #   얼굴·스튜디오로 끝을 이미 옮긴 구간은 건드리지 않고, 등록한 끝 화면이 없으면
+    #   아무것도 하지 않습니다.
+    if cfg["끝화면"] and any(f.get("찾음") for f in found) \
+            and not (should_stop and should_stop()):
+        try:
+            import end_screen as es
+            if es.count() > 0:
+                if on_stage:
+                    try:
+                        on_stage("🏁 끝 화면 확인 중",
+                                 "로고 화면이 나오면 그 직전을 구간 끝으로 맞춥니다")
+                    except Exception:
+                        pass
+                t0 = time.time()
+                found, es_lines = es.apply_end_screen(
+                    found, ffmpeg, video, total=total,
+                    end_window=cfg["얼굴뒤여유"],
+                    threshold=float(cfg["끝화면유사도"]),
+                    min_len=cfg["최소길이"],
+                    progress=progress, should_stop=should_stop)
+                times["끝화면"] = time.time() - t0
+                if progress:
+                    for line in es_lines:
+                        progress(line)
+                    progress(es.summary_line(found))
+                found = art.tidy_found(found, total=total)   # 겹침 0 보장
+                ok = [f for f in found if f.get("찾음")]
+        except Exception as e:
+            if progress:
+                progress(f"끝 화면 경계를 건너뜁니다: {e}")
     # 3f) 복합 판단(중복 체크) — 켜 둔 신호를 함께 따져 채택·보충 (v2.0.3)
     combo_lines = []
     if cfg["복합판단"] and not (should_stop and should_stop()):
@@ -1359,7 +1398,11 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
         limit=limit, refine=refine, progress=progress, should_stop=should_stop,
         companion=(face_comp if cfg["복합판단"] else None),
         classify=cfg["파랑단신"], blue_min=cfg["파랑기준"], min_share=cfg["스튜디오비중"],
-        engine=face_engine)
+        engine=face_engine,
+        end_check=bool(cfg.get("끝화면", True)),
+        end_threshold=float(cfg.get("끝화면유사도") or 0.80),
+        dan_separate=bool(cfg.get("단신따로자르기", False)),
+        dan_min_len=float(cfg.get("단신최소길이") or 30.0))
     if not reports and combo and not (should_stop and should_stop()):
         # v2.0.3 — 얼굴로 못 찾았으면 화면(파란 단신 앞 리포트)만으로 다시 찾습니다
         if progress and note:
@@ -1808,6 +1851,9 @@ def analysis_config(S=None):
             "얼굴엔진": str(S.get("얼굴엔진") or DEFAULT.get("얼굴엔진") or "").strip().lower(),
             "얼굴유사도정밀": num("얼굴유사도정밀", 42.0, 20.0, 90.0) / 100.0,
             "복합보조유사도정밀": num("복합보조유사도정밀", 35.0, 15.0, 90.0) / 100.0,
+            # v2.1.2 — 끝 화면 등록 (로고 등): 그 화면이 나오면 그 직전을 끝으로
+            "끝화면": _b(S.get("끝화면"), True),
+            "끝화면유사도": num("끝화면유사도", 80.0, 50.0, 99.0) / 100.0,
 
             # v2.0.3 — 복합 판단(중복 체크)
             "복합판단": _b(S.get("복합판단"), True),
@@ -1821,6 +1867,9 @@ def analysis_config(S=None):
             # v2.0.3 — 파란 배경 단신 판별 (직전 리포트 끝 경계·단신은 제외)
             "파랑단신": _b(S.get("파랑단신"), True),
             "파랑기준": num("파랑기준", 55.0, 30.0, 95.0) / 100.0,
+            # v2.1.2 — 단신 따로 자르기 (기본 꺼짐) · 단신 최소 길이 (기본 30초)
+            "단신따로자르기": _b(S.get("단신따로자르기"), False),
+            "단신최소길이": num("단신최소길이", 30.0, 5.0, 600.0),
             "얼굴스캔간격": num("얼굴스캔간격", 2.0, 1.0, 5.0),
             "얼굴뒤여유": num("얼굴뒤여유", 25.0, 5.0, 60.0),
             # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기
@@ -2895,7 +2944,9 @@ def find_studio_reports(ffmpeg, video, S, total=None, slots=None, limit=None,
         return [], {"이유": "화면을 훑지 못했습니다"}
     min_len = float(cfg["리포트최소"] if cfg["리포트검증"] else cfg["최소길이"])
     max_len = float(cfg["리포트최대"] if cfg["리포트검증"] else max(300.0, min_len))
-    reps, skipped = sd.anchor_reports(rows, total=total, min_len=min_len, max_len=max_len)
+    reps, skipped = sd.anchor_reports(rows, total=total, min_len=min_len, max_len=max_len,
+                                      dan_separate=bool(cfg.get("단신따로자르기", False)),
+                                      dan_min_len=float(cfg.get("단신최소길이") or 30.0))
     if limit:
         reps = reps[:int(limit)]
     nums = list(slots) if slots else []

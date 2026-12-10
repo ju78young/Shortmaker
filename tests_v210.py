@@ -52,57 +52,60 @@ def text_of(path):
 
 # ================================================================ 1) 버전·문서
 def test_version_docs():
-    # v2.1.1 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
-    #   (tests_v204가 v2.1.0 때 같은 방식으로 기대값을 올렸습니다).
-    section("1) 버전 v2.1.1 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.1.1", sm.APP_VERSION == "2.1.1", sm.APP_VERSION)
+    # v2.1.2 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
+    #   (tests_v204가 v2.1.0 때, tests_v210이 v2.1.1 때 같은 방식으로 기대값을 올렸습니다).
+    section("1) 버전 v2.1.2 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
+    check("APP_VERSION = 2.1.2", sm.APP_VERSION == "2.1.2", sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.1.1", bi.VERSION == "2.1.1", bi.VERSION)
+    check("빌드 버전 2.1.2", bi.VERSION == "2.1.2", bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
-    notes = HERE / "docs/release-notes-v2.1.1.md"
+    notes = HERE / "docs/release-notes-v2.1.2.md"
     check("릴리즈 노트 있음", notes.is_file())
     if notes.is_file():
         t = notes.read_text(encoding="utf-8")
-        for need, why in (("MIN_BOUNDARY_GAP", "0.1초 간격"), ("FRAME_TAIL", "프레임 꼬리"),
-                          ("fmt_clock_fine", "0.1초 단위 표시"),
-                          ("수익창출", "수익 창출"), ("ffplay", "ffplay"),
-                          ("nostdin", "nostdin"), ("다운로드폴더", "받기 폴더"),
-                          ("preview_play", "재생 모듈")):
+        for need, why in (("end_screen", "끝 화면 모듈"), ("끝화면", "끝 화면"),
+                          ("0.88", "다른 날 유사도"), ("히스토그램", "히스토그램"),
+                          ("주요 단신", "단신 화면"), ("0.80", "기본 기준")):
             check(f"노트 — {why}", need in t, need)
 
     vh = text_of("docs/version-history.md")
-    check("버전 이력에 v2.1.1", "| v2.1.1 |" in vh)
-    for need, why in (("0.1초", "간격"), ("수익 창출", "수익 창출"),
-                      ("받는 폴더", "받기 폴더"), ("미리보기 구간 재생", "재생")):
+    check("버전 이력에 v2.1.2", "| v2.1.2 |" in vh)
+    for need, why in (("끝 화면", "끝 화면"), ("0.88", "유사도 실측"),
+                      ("로고", "로고")):
         check(f"버전 이력 — {why}", need in vh, need)
 
     readme = text_of("README.md")
-    check("README 제목 v2.1.1", readme.splitlines()[0].rstrip().endswith("v2.1.1"),
+    check("README 제목 v2.1.2", readme.splitlines()[0].rstrip().endswith("v2.1.2"),
           readme.splitlines()[0])
-    check("README v2.1.1 절", "## v2.1.1" in readme)
-    for need, why in (("3:19.9", "0.1초 표시"), ("현재시각을 알려드립니다", "선행문구"),
-                      ("SCRFD", "SCRFD"), ("📰 뉴스데스크 불러오기", "단추"),
-                      ("▶ 시작 5초", "재생 단추")):
+    check("README v2.1.2 절", "## v2.1.2" in readme)
+    for need, why in (("끝 화면", "끝 화면"), ("주요 단신", "단신 화면"),
+                      ("0.88", "유사도 실측"), ("end_screen", "모듈")):
         check(f"README — {why}", need in readme, need)
 
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.1", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.1 사용법",
+    check("사용법 제목 v2.1.2", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.2 사용법",
           usage.splitlines()[0])
-    for need, why in (("정밀", "정밀 엔진"), ("뉴스데스크", "뉴스데스크"),
-                      ("제목·썸네일 비우기", "비우기"), ("시작 5초", "재생")):
+    for need, why in (("끝 화면", "끝 화면"), ("주요 단신", "단신 화면")):
         check(f"사용법 — {why}", need in usage, need)
-    check("맥_사용법 제목 v2.1.1",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.1"))
+    check("맥_사용법 제목 v2.1.2",
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.2"))
 
     ini = sm.DEFAULT_INI
-    for key, why in (("얼굴엔진 = 정밀", "얼굴엔진"), ("얼굴유사도정밀 = 42", "정밀 기준"),
+    for key, why in (("끝화면 = 예", "끝화면"), ("끝화면유사도 = 80", "끝 화면 기준"),
+                     ("단신따로자르기 = 아니오", "단신 따로 자르기"),
+                     ("단신최소길이 = 30", "단신 최소 길이"),
+                     ("얼굴엔진 = 정밀", "얼굴엔진"), ("얼굴유사도정밀 = 42", "정밀 기준"),
                      ("복합보조유사도정밀 = 35", "정밀 보조"),
                      ("뉴스데스크주소 = http://127.0.0.1:8765", "뉴스데스크 주소"),
                      ("뉴스데스크자료폴더", "자료 폴더")):
         check(f"설정.ini 기본값 — {why}", key in ini, key)
     cfg = lm.analysis_config({})
+    check("cfg 끝화면 켜짐", cfg["끝화면"] is True, cfg["끝화면"])
+    check("cfg 끝화면 기준 80%", abs(cfg["끝화면유사도"] - 0.80) < 1e-6, cfg["끝화면유사도"])
+    check("cfg 단신 따로 자르기 꺼짐", cfg["단신따로자르기"] is False, cfg["단신따로자르기"])
+    check("cfg 단신 최소 30초", abs(cfg["단신최소길이"] - 30.0) < 1e-6, cfg["단신최소길이"])
     check("cfg 얼굴엔진", cfg["얼굴엔진"] == "정밀", cfg["얼굴엔진"])
     check("cfg 정밀 기준 42%", abs(cfg["얼굴유사도정밀"] - 0.42) < 1e-6, cfg["얼굴유사도정밀"])
     check("cfg 정밀 보조 35%", abs(cfg["복합보조유사도정밀"] - 0.35) < 1e-6,
@@ -110,10 +113,10 @@ def test_version_docs():
     S = lm.load_land_settings()
     check("land_settings 뉴스데스크주소", "뉴스데스크주소" in S, list(S)[:5])
 
-    for name in ("face_insight.py", "newsdesk_sync.py", "preview_play.py"):
+    for name in ("face_insight.py", "newsdesk_sync.py", "preview_play.py", "end_screen.py"):
         check(f"설치 파일 목록 — {name}", name in bi.APP_FILES, name)
     spec = text_of("ShortsMaker.spec")
-    for name in ("face_insight", "newsdesk_sync", "preview_play"):
+    for name in ("face_insight", "newsdesk_sync", "preview_play", "end_screen"):
         check(f"spec hiddenimports — {name}", f'"{name}"' in spec, name)
     check("설치 파일 onnxruntime", "onnxruntime" in str(bi.PREINSTALL), bi.PREINSTALL)
     req = text_of("requirements.txt")

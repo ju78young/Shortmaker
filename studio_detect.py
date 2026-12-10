@@ -854,12 +854,60 @@ def anchor_runs(rows, min_len=1.0):
     return keep
 
 
-def anchor_reports(rows, total=None, min_len=60.0, max_len=300.0, eps=MIN_SEPARATION):
-    """화면만으로 리포트 구간 잡기 (v2.0.3 · v2.1.0 경계 1초 띄움)
+def merge_dan_blocks(items, gap=5.0):
+    """이어진 단신 구간들을 하나의 단신 블록으로 묶습니다 (v2.1.2)
+
+    · **단신 화면에서만** 묶습니다 — 다른 화면(리포트)은 그대로 둡니다.
+    · 단신 블록 안에서 화면이 조금씩 바뀌어도(헤드라인 교체) 같은 블록으로 봅니다:
+      단신끼리 gap 초 안에 이어지면 합칩니다. 사이에 리포트가 끼면 합치지 않습니다.
+    돌려주는 값: 원래 순서의 항목 목록 — 단신은 묶인 블록 하나로, 나머지는 그대로.
+    묶인 블록에는 "묶음" (합친 단신 수)이 들어갑니다.
+    """
+    out = []
+    for it in items or []:
+        if not (it or {}).get("단신"):
+            out.append(it)
+            continue
+        if out and out[-1].get("단신") and out[-1].get("_단신블록"):
+            prev = out[-1]
+            if float(it.get("시작") or 0.0) - float(prev.get("끝") or 0.0) <= float(gap):
+                prev["끝"] = max(float(prev.get("끝") or 0.0), float(it.get("끝") or 0.0))
+                prev["묶음"] = int(prev.get("묶음") or 1) + 1
+                blues = [b for b in (prev.get("파랑목록") or []) + [it.get("파랑")]
+                         if b is not None]
+                if blues:
+                    prev["파랑"] = round(sum(blues) / len(blues), 3)
+                    prev["파랑목록"] = blues
+                continue
+        block = dict(it)
+        block["_단신블록"] = True
+        block["묶음"] = 1
+        if block.get("파랑") is not None:
+            block["파랑목록"] = [block.get("파랑")]
+        out.append(block)
+    for it in out:
+        it.pop("_단신블록", None)
+        it.pop("파랑목록", None)
+    return out
+
+
+# v2.1.2 — 단신 따로 자르기: 이어진 단신 블록을 하나의 단신 구간으로 자릅니다.
+#   단신 블록은 보통 4개 헤드라인이 이어져 40~80초 — 리포트 최소(60초)를 그대로
+#   쓰면 짧은 블록이 통째로 빠져서, 단신 최소 길이는 따로 둡니다 (기본 30초,
+#   설정.ini `단신최소길이`로 변경).
+DAN_MERGE_GAP = 5.0             # 단신끼리 이 안에 이어지면 같은 블록으로 묶음 (초)
+DAN_MIN_LEN = 30.0              # 단신 구간으로 자를 최소 길이(초) — 기본 30초
+
+
+def anchor_reports(rows, total=None, min_len=60.0, max_len=300.0, eps=MIN_SEPARATION,
+                   dan_separate=False, dan_min_len=DAN_MIN_LEN):
+    """화면만으로 리포트 구간 잡기 (v2.0.3 · v2.1.0 경계 1초 띄움 · v2.1.2 단신 따로 자르기)
 
     아나운서가 화면에 나오는 자리(리포트 시작) → 다음에 앵커가 다시 나오거나
     **파란 배경 단신**이 시작되는 순간 직전까지가 한 리포트입니다.
-    단신 구간은 자르지 않고, 바로 앞 리포트의 끝으로만 씁니다.
+    단신 구간은 기본적으로 자르지 않고, 바로 앞 리포트의 끝으로만 씁니다.
+    `dan_separate` 를 켜면 이어진 단신 화면들을 하나의 단신 블록으로 묶어
+    단신 구간으로 따로 자릅니다 (단신 최소 길이는 `dan_min_len`, 기본 30초).
     """
     runs = anchor_runs(rows)
     try:
@@ -868,19 +916,44 @@ def anchor_reports(rows, total=None, min_len=60.0, max_len=300.0, eps=MIN_SEPARA
         end_all = 0.0
     if end_all <= 0:
         end_all = max([r["끝"] for r in runs] or [0.0])
+    # v2.1.2 — 단신 따로 자르기를 켜면 이어진 단신들을 하나의 블록으로 묶습니다.
+    #   (단신 화면에서만 묶고, 리포트는 그대로 둡니다)
+    items = merge_dan_blocks(runs) if dan_separate else list(runs)
     reports, skipped = [], []
-    for i, r in enumerate(runs):
+    for i, r in enumerate(items):
         if r.get("단신"):
             a = float(r["시작"])
-            b = (float(runs[i + 1]["시작"]) - float(eps)
-                 if i + 1 < len(runs) else end_all)
-            skipped.append({"start": round(a, 2), "end": round(b, 2),
-                            "길이": round(max(0.0, b - a), 2),
-                            "이유": "파란 배경 단신 화면 — 자르지 않음(직전 리포트 끝 경계)",
-                            "단신": True})
+            b = (float(items[i + 1]["시작"]) - float(eps)
+                 if i + 1 < len(items) else end_all)
+            if not dan_separate:
+                skipped.append({"start": round(a, 2), "end": round(b, 2),
+                                "길이": round(max(0.0, b - a), 2),
+                                "이유": "파란 배경 단신 화면 — 자르지 않음(직전 리포트 끝 경계)",
+                                "단신": True})
+                continue
+            # 단신 블록을 따로 자름 — 리포트 최소(60초)가 아니라 단신 최소(기본 30초)
+            if b <= a:
+                continue
+            if b - a < max(1.0, float(dan_min_len)):
+                skipped.append({"start": round(a, 2), "end": round(b, 2),
+                                "길이": round(b - a, 2),
+                                "이유": f"단신 최소 {float(dan_min_len):g}초보다 짧음",
+                                "단신": True})
+                continue
+            capped = False
+            if max_len and (b - a) > float(max_len):
+                b = a + float(max_len)
+                capped = True
+            reports.append({"no": len(reports) + 1, "start": round(a, 2),
+                            "end": round(b, 2), "길이": round(b - a, 2),
+                            "화면": "단신", "상한": capped,
+                            "파랑": r.get("파랑"), "단신": True,
+                            "묶음": int(r.get("묶음") or 1)})
+            if len(reports) >= 40:
+                break
             continue
         a = float(r["시작"])
-        b = float(runs[i + 1]["시작"]) - float(eps) if i + 1 < len(runs) else end_all
+        b = float(items[i + 1]["시작"]) - float(eps) if i + 1 < len(items) else end_all
         if b <= a:
             continue
         if b - a < max(1.0, float(min_len)):

@@ -405,6 +405,14 @@ class LandscapePanel(tk.Frame):
                                    "가벼움 (OpenCV)" if _eng_raw in ("opencv", "sface", "yunet", "가벼움")
                                    else "정밀 (InsightFace)")
         self._face_save_job = None
+        # v2.1.2 — 끝 화면 등록 (로고 등 · 값은 설정.ini [가로영상] 에 저장)
+        try:
+            _end_sim = float(S.get("끝화면유사도") or 80)
+        except (TypeError, ValueError):
+            _end_sim = 80.0
+        self.v["끝화면"] = bv("끝화면", lm._b(S.get("끝화면"), True))
+        self.v["끝화면유사도"] = sv("끝화면유사도", f"{_end_sim:g}")
+        self._end_save_job = None
         # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (값은 설정.ini [가로영상] 에 저장)
         try:
             _face_min = float(S.get("얼굴최소길이") or 60)
@@ -426,6 +434,13 @@ class LandscapePanel(tk.Frame):
         self.v["복합끝멘트"] = bv("복합끝멘트", lm._b(S.get("복합끝멘트"), True))
         self.v["복합채택신호"] = sv("복합채택신호", str(max(1, min(4, _need))))
         self.v["파랑단신"] = bv("파랑단신", lm._b(S.get("파랑단신"), True))
+        # v2.1.2 — 단신 따로 자르기 (기본 꺼짐) · 단신 최소 길이 (기본 30초)
+        try:
+            _dan_min = float(S.get("단신최소길이") or 30)
+        except (TypeError, ValueError):
+            _dan_min = 30.0
+        self.v["단신따로자르기"] = bv("단신따로자르기", lm._b(S.get("단신따로자르기"), False))
+        self.v["단신최소"] = sv("단신최소", f"{_dan_min:g}")
         self._combo_job = None
         # v2.0.0 — 제작 뒤 구글 드라이브로 자동 복사
         self.v["드라이브복사"] = bv("드라이브복사", lm._b(S.get("드라이브자동복사"), False))
@@ -1085,6 +1100,7 @@ class LandscapePanel(tk.Frame):
         self._build_opening_rule(self.adv_detail)
         self._build_studio_boundary(self.adv_detail)
         self._build_face_anchor(self.adv_detail)
+        self._build_end_screen(self.adv_detail)
         self._apply_adv_state()
         self._sync_adv_summary()
 
@@ -1127,6 +1143,12 @@ class LandscapePanel(tk.Frame):
         except Exception:
             n = 0
         parts.append(f"얼굴 {n}장" + ("" if self.v["얼굴인식"].get() else " (OFF)"))
+        try:
+            import end_screen as es
+            n_end = es.count()
+        except Exception:
+            n_end = 0
+        parts.append(f"끝화면 {n_end}장" + ("" if self.v["끝화면"].get() else " (OFF)"))
         try:
             co = self.combo_options()
             if co["사용"]:
@@ -1629,6 +1651,260 @@ class LandscapePanel(tk.Frame):
             except Exception:
                 pass
 
+    # ------------------------------------------------------------ v2.1.2 끝 화면 등록
+    def _build_end_screen(self, parent):
+        """[✓] 끝 화면으로 끝 자르기 · [끝 화면 등록…] (v2.1.2)
+
+        리포트가 끝나고 스튜디오가 아닌 로고·단신 화면이 나올 때가 있습니다.
+        그 화면을 사진으로 등록해 두면, 영상에서 같은 화면이 나올 때 그 직전을
+        구간 끝으로 자릅니다. 사진은 프로그램 폴더 `끝화면/` 에만 두고
+        배포 파일에는 넣지 않습니다. 등록이 없으면 아무것도 하지 않습니다.
+        """
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=10, column=0, sticky="ew", pady=(3, 0))
+        row = _flow(box, gap=6)
+        row.pack(fill="x")
+        self.cb_end = uw.BigCheck(row, text="끝 화면으로 끝 자르기",
+                                  variable=self.v["끝화면"], bg=CARD, fg=TEXT,
+                                  font=F_SMALL, pady=1)
+        row.add(self.cb_end)
+        row.add(tk.Label(row, text="유사도", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_end_sim = ttk.Entry(row, textvariable=self.v["끝화면유사도"], width=4,
+                                   font=F_SMALL, justify="center")
+        row.add(self.e_end_sim)
+        row.add(tk.Label(row, text="% 이상", bg=CARD, fg=MUTED, font=F_SMALL))
+        row2 = _flow(box, gap=6)
+        row2.pack(fill="x", pady=(2, 0))
+        self.b_end_reg = ttk.Button(row2, text="🖼 끝 화면 등록…",
+                                    command=self.open_end_register)
+        row2.add(self.b_end_reg)
+        self.b_end_clear = ttk.Button(row2, text="🧹 모두 지우기",
+                                      command=self.clear_end_photos)
+        row2.add(self.b_end_clear)
+        row2.add(ttk.Button(row2, text="↻", width=3, command=self.refresh_end_note))
+        self.end_count = tk.StringVar(value="")
+        self.l_end_count = tk.Label(box, textvariable=self.end_count, bg=CARD, fg=TEXT,
+                                    font=F_BOLD, anchor="w", justify="left")
+        self.l_end_count.pack(fill="x", pady=(2, 0))
+        self.end_status = tk.StringVar(value="")
+        self.l_end_status = tk.Label(box, textvariable=self.end_status, bg=CARD, fg="#b00020",
+                                     font=F_SMALL, anchor="w", justify="left")
+        self.l_end_hint = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL,
+                                   anchor="w", justify="left")
+        self.l_end_hint.pack(fill="x", pady=(2, 0))
+        for lb in (self.l_end_count, self.l_end_status, self.l_end_hint):
+            try:
+                uw.bind_wrap(lb, margin=40, lo=200)
+            except Exception:
+                pass
+        # 등록한 끝 화면 목록 — [✕] 로 한 장씩 지웁니다
+        self.end_list = tk.Frame(box, bg=CARD)
+        self.end_list.pack(fill="x", pady=(2, 0))
+        for key in ("끝화면", "끝화면유사도"):
+            self.v[key].trace_add("write", lambda *_a: self._on_end_opt_change())
+        self.refresh_end_note()
+
+    def end_options(self):
+        """화면의 끝 화면 값 → {'사용','유사도'} (범위 안으로)"""
+        try:
+            sim = float(str(self.v["끝화면유사도"].get()).strip().replace("%", ""))
+        except (TypeError, ValueError):
+            sim = 80.0
+        return {"사용": bool(self.v["끝화면"].get()),
+                "유사도": max(50.0, min(99.0, sim))}
+
+    def _on_end_opt_change(self):
+        self.refresh_end_note(save=True)
+
+    def _save_end_opts(self):
+        self._end_save_job = None
+        opt = self.end_options()
+        try:
+            lm.save_land_settings({"끝화면": opt["사용"],
+                                   "끝화면유사도": opt["유사도"]})
+        except Exception as e:
+            try:
+                self.app.log(f"※ 끝 화면 설정을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+
+    def refresh_end_note(self, save=False):
+        """등록 장수·목록을 다시 그리고 (0.7초 뒤 설정 저장) — v2.1.2"""
+        if save:
+            try:
+                if getattr(self, "_end_save_job", None) is not None:
+                    self.after_cancel(self._end_save_job)
+                self._end_save_job = self.after(700, self._save_end_opts)
+            except Exception:
+                self._save_end_opts()
+        try:
+            on = bool(self.v["끝화면"].get())
+            for w in (getattr(self, "cb_end", None), getattr(self, "b_end_reg", None)):
+                try:
+                    w.configure(fg=(TEXT if on else "#a8b2bf"))
+                except Exception:
+                    pass
+            try:
+                self.e_end_sim.configure(state=("normal" if on else "disabled"))
+            except Exception:
+                pass
+            import end_screen as es
+            n = es.count()
+            rule = ("등록한 끝 화면이 나오면 그 직전을 구간 끝으로 자릅니다 "
+                    "(로고·주요 단신 화면 등).")
+            note = rule if on else \
+                "끝 화면 자르기를 끄면 얼굴·스튜디오 보정 결과만 씁니다."
+            self.l_end_hint.configure(text=note)
+            try:
+                self.end_count.set(
+                    f"등록됨: {n} / {es.END_KEEP}장 (로고 화면 캡처 1~3장 권장)")
+                self.l_end_count.configure(fg=(TEXT if n else MUTED))
+            except Exception:
+                pass
+            self._draw_end_list()
+        except Exception:
+            pass
+        self._sync_adv_summary()
+
+    def _set_end_status(self, text, error=False):
+        """끝 화면 영역의 결과 줄 — 등록 실패 이유를 화면에 남깁니다 (v2.1.2)"""
+        text = str(text or "").strip()
+        try:
+            self.end_status.set(text)
+            if text:
+                self.l_end_status.configure(fg=("#b00020" if error else GO))
+                if not self.l_end_status.winfo_manager():
+                    try:
+                        self.l_end_status.pack(fill="x", pady=(1, 0), after=self.l_end_count)
+                    except Exception:
+                        self.l_end_status.pack(fill="x", pady=(1, 0))
+            else:
+                self.l_end_status.pack_forget()
+        except Exception:
+            pass
+
+    def _draw_end_list(self):
+        """등록한 끝 화면 이름 목록 — [✕] 로 지우기"""
+        try:
+            for w in self.end_list.winfo_children():
+                w.destroy()
+            import end_screen as es
+            items = es.load_registry()
+            if not items:
+                tk.Label(self.end_list, text="등록한 끝 화면이 없습니다", bg=CARD,
+                         fg=MUTED, font=F_SMALL).pack(side="left")
+                return
+            for it in items:
+                name = it.get("이름") or it.get("파일") or ""
+                cell = tk.Frame(self.end_list, bg=CARD)
+                cell.pack(side="left", padx=(0, 8))
+                tk.Label(cell, text=f"🖼 {name}", bg=CARD, fg=TEXT,
+                         font=F_SMALL).pack(side="left")
+                tk.Button(cell, text="✕", font=F_SMALL, bd=0, bg=CARD, fg="#b00020",
+                          cursor="hand2",
+                          command=lambda n=name: self.remove_end_photo(n)).pack(side="left")
+        except Exception:
+            pass
+
+    def open_end_register(self):
+        """[끝 화면 등록…] — 로고·단신 화면 캡처 여러 장을 한 번에 고릅니다"""
+        paths = filedialog.askopenfilenames(
+            title="끝 화면 사진 고르기 (여러 장 가능)",
+            filetypes=[("사진", "*.jpg *.jpeg *.png *.bmp *.webp"), ("모든 파일", "*.*")])
+        if not paths:
+            return
+        self.register_end_photos(list(paths))
+
+    def register_end_photos(self, paths):
+        """고른 사진들을 끝 화면으로 등록 (백그라운드)"""
+        try:
+            import end_screen as es
+            n_left = max(0, int(es.END_KEEP) - int(es.count()))
+        except Exception as e:
+            messagebox.showwarning("끝 화면", f"끝 화면을 불러오지 못했습니다: {e}")
+            self._set_end_status(f"끝 화면을 불러오지 못했습니다: {e}", error=True)
+            return
+        self._set_end_status(f"끝 화면 등록 중… (사진 {len(paths)}장 · 남은 자리 {n_left}장)")
+        self.app.log(f"  · 끝 화면 등록 중… (사진 {len(paths)}장)")
+
+        def done(added, failed):
+            """화면 스레드 — 결과를 상태 줄과 안내 창으로"""
+            n = len(added)
+            if failed:
+                head = failed[:3]
+                why = " · ".join(f"{Path(p).name}: {w}" for p, w in head)
+                if len(failed) > len(head):
+                    why += f" … 외 {len(failed) - len(head)}장"
+                self._set_end_status(f"{n}장 등록 · {len(failed)}장 실패 — {why}", error=True)
+            elif n:
+                self._set_end_status(f"✔ {n}장 등록 — [끝 화면으로 끝 자르기]를 켜면 씁니다.")
+            else:
+                self._set_end_status("등록한 사진이 없습니다.", error=True)
+            self.refresh_end_note()
+            if failed:
+                detail = "\n".join(f"· {Path(p).name}: {w}" for p, w in failed[:6])
+                more = f"\n… 외 {len(failed) - 6}장" if len(failed) > 6 else ""
+                try:
+                    messagebox.showwarning("끝 화면 등록",
+                                           f"{len(failed)}장은 등록하지 못했습니다.\n\n"
+                                           f"{detail}{more}")
+                except Exception:
+                    pass
+
+        def work():
+            try:
+                import end_screen as es2
+                added, failed = es2.register(paths,
+                                             log=lambda m: self.app.q.put("  " + m.strip()))
+                self.app.q.put(f"  · 끝 화면 {len(added)}장 등록"
+                               + (f" · {len(failed)}장 실패" if failed else ""))
+                for p, why in failed[:4]:
+                    self.app.q.put(f"    ✖ {Path(p).name}: {why}")
+                self.app.q.put(("call", lambda a=added, f=failed: done(a, f)))
+            except Exception as e:
+                self.app.q.put(f"  ※ 끝 화면 등록 실패: {e}")
+                self.app.q.put(("call", lambda m=str(e): (
+                    self._set_end_status(f"끝 화면 등록 실패 — {m}", error=True),
+                    self.refresh_end_note())))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def clear_end_photos(self):
+        """[🧹 모두 지우기] — 등록한 끝 화면 사진과 목록을 모두 지웁니다"""
+        try:
+            import end_screen as es
+            n = es.count()
+        except Exception as e:
+            self._set_end_status(f"등록한 끝 화면을 확인하지 못했습니다: {e}", error=True)
+            return
+        if n <= 0:
+            self._set_end_status("지울 등록 끝 화면이 없습니다.")
+            return
+        try:
+            yes = messagebox.askyesno("끝 화면",
+                                      f"등록한 끝 화면 {n}장을 모두 지울까요?\n"
+                                      "(사진 파일과 목록이 함께 지워집니다. 되돌릴 수 없습니다.)")
+        except Exception:
+            yes = True
+        if not yes:
+            return
+        try:
+            gone = es.clear()
+            self._set_end_status(f"등록한 끝 화면 {gone}장을 지웠습니다.")
+            self.app.log(f"  · 등록한 끝 화면 {gone}장을 모두 지웠습니다")
+        except Exception as e:
+            self._set_end_status(f"끝 화면을 지우지 못했습니다: {e}", error=True)
+        self.refresh_end_note()
+
+    def remove_end_photo(self, name):
+        try:
+            import end_screen as es
+            if es.remove(name):
+                self.app.log(f"  · 등록한 끝 화면을 지웠습니다: {name}")
+        except Exception as e:
+            self.app.log(f"  ※ 끝 화면을 지우지 못했습니다: {e}")
+        self.refresh_end_note()
+
     def refresh_face_note(self, save=False):
         """등록 장수·엔진 상태·미리보기를 다시 그리고 (0.7초 뒤 설정 저장) — v2.0.2"""
         if save:
@@ -1943,6 +2219,16 @@ class LandscapePanel(tk.Frame):
                                   variable=self.v["파랑단신"], bg=CARD, fg=TEXT,
                                   font=F_SMALL, pady=1)
         row3.add(self.cb_dan)
+        # v2.1.2 — 단신 화면도 따로 자르기 (기본 꺼짐) · 단신 최소 길이
+        self.cb_dan_sep = uw.BigCheck(row3, text="단신 화면도 따로 자르기",
+                                      variable=self.v["단신따로자르기"], bg=CARD, fg=TEXT,
+                                      font=F_SMALL, pady=1)
+        row3.add(self.cb_dan_sep)
+        row3.add(tk.Label(row3, text="단신 최소", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_dan_min = ttk.Entry(row3, textvariable=self.v["단신최소"], width=4,
+                                   font=F_SMALL, justify="center")
+        row3.add(self.e_dan_min)
+        row3.add(tk.Label(row3, text="초", bg=CARD, fg=MUTED, font=F_SMALL))
         self.l_combo_hint = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL,
                                      anchor="w", justify="left")
         self.l_combo_hint.pack(fill="x", pady=(2, 0))
@@ -1951,23 +2237,30 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
         for key in ("복합판단", "복합기사", "복합얼굴", "복합스튜디오", "복합끝멘트",
-                    "복합채택신호", "파랑단신"):
+                    "복합채택신호", "파랑단신", "단신따로자르기", "단신최소"):
             self.v[key].trace_add("write", lambda *_a: self._on_combo_change())
         self._sync_combo()
 
     def combo_options(self):
-        """화면의 복합 판단 값 → {'사용','신호':{...},'채택신호','파랑단신'}"""
+        """화면의 복합 판단 값 → {'사용','신호':{...},'채택신호','파랑단신',
+        '단신따로자르기','단신최소'}"""
         try:
             need = int(float(str(self.v["복합채택신호"].get()).strip().replace("개", "")))
         except (TypeError, ValueError):
             need = 2
+        try:
+            dan_min = float(str(self.v["단신최소"].get()).strip().replace("초", ""))
+        except (TypeError, ValueError):
+            dan_min = 30.0
         return {"사용": bool(self.v["복합판단"].get()),
                 "신호": {"기사": bool(self.v["복합기사"].get()),
                        "얼굴": bool(self.v["복합얼굴"].get()),
                        "스튜디오": bool(self.v["복합스튜디오"].get()),
                        "끝멘트": bool(self.v["복합끝멘트"].get())},
                 "채택신호": max(1, min(4, need)),
-                "파랑단신": bool(self.v["파랑단신"].get())}
+                "파랑단신": bool(self.v["파랑단신"].get()),
+                "단신따로자르기": bool(self.v["단신따로자르기"].get()),
+                "단신최소": max(5.0, min(600.0, dan_min))}
 
     def _on_combo_change(self):
         """값을 바꾸면 안내 줄을 갱신하고 0.7초 뒤 설정.ini 에 저장 (v2.0.3)"""
@@ -1990,7 +2283,9 @@ class LandscapePanel(tk.Frame):
                                    "복합스튜디오": opt["신호"]["스튜디오"],
                                    "복합끝멘트": opt["신호"]["끝멘트"],
                                    "복합채택신호": opt["채택신호"],
-                                   "파랑단신": opt["파랑단신"]})
+                                   "파랑단신": opt["파랑단신"],
+                                   "단신따로자르기": opt["단신따로자르기"],
+                                   "단신최소길이": opt["단신최소"]})
         except Exception as e:
             try:
                 self.app.log(f"※ 복합 판단 설정을 저장하지 못했습니다: {e}")
@@ -2011,6 +2306,8 @@ class LandscapePanel(tk.Frame):
                 self.cb_combo.configure(fg=(HEAD if on else TEXT))
                 self.e_combo_need.configure(state=("normal" if on else "disabled"))
                 self.cb_dan.configure(fg=(TEXT if on else "#a8b2bf"))
+                self.cb_dan_sep.configure(fg=(TEXT if on else "#a8b2bf"))
+                self.e_dan_min.configure(state=("normal" if on else "disabled"))
             except Exception:
                 pass
             opt = self.combo_options()
@@ -2026,6 +2323,9 @@ class LandscapePanel(tk.Frame):
                 msg += " · 얼굴은 보조 기준 28%까지 받아 줍니다"
             if opt["파랑단신"]:
                 msg += " · 파란 배경 단신은 자르지 않고 직전 리포트 끝에서 끊습니다"
+            if opt["단신따로자르기"]:
+                msg += (f" · 단신 화면은 이어진 블록 하나로 따로 자릅니다"
+                        f"(단신 최소 {opt['단신최소']:g}초)")
             self.l_combo_hint.configure(text=msg + ".")
         except Exception:
             pass
@@ -5109,6 +5409,10 @@ class LandscapePanel(tk.Frame):
         S["얼굴엔진"] = face["엔진"]                       # v2.1.0 — 정밀 / 가벼움
         S["얼굴유사도"] = face["유사도가벼움"]
         S["얼굴유사도정밀"] = face["유사도정밀"]
+        # v2.1.2 — 끝 화면 등록
+        end = self.end_options()
+        S["끝화면"] = bool(end["사용"])
+        S["끝화면유사도"] = end["유사도"]
         # v2.0.0 — 기사 없이 얼굴만으로 찾기 · 제작 뒤 드라이브 자동 복사
         fo = self.face_only_options()
         S["얼굴단독"] = bool(fo["사용"])
@@ -5123,6 +5427,8 @@ class LandscapePanel(tk.Frame):
         S["복합끝멘트"] = bool(co["신호"]["끝멘트"])
         S["복합채택신호"] = co["채택신호"]
         S["파랑단신"] = bool(co["파랑단신"])
+        S["단신따로자르기"] = bool(co["단신따로자르기"])
+        S["단신최소길이"] = co["단신최소"]
         dr = self.drive_options()
         S["드라이브자동복사"] = bool(dr["사용"])
         S["드라이브폴더"] = dr["폴더"]
