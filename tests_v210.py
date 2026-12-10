@@ -52,48 +52,49 @@ def text_of(path):
 
 # ================================================================ 1) 버전·문서
 def test_version_docs():
-    # v2.1.2 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
-    #   (tests_v204가 v2.1.0 때, tests_v210이 v2.1.1 때 같은 방식으로 기대값을 올렸습니다).
-    section("1) 버전 v2.1.2 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.1.2", sm.APP_VERSION == "2.1.2", sm.APP_VERSION)
+    # v2.1.3 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
+    #   (tests_v204가 v2.1.0 때, tests_v210이 v2.1.1·v2.1.2 때 같은 방식으로 기대값을 올렸습니다).
+    section("1) 버전 v2.1.3 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
+    check("APP_VERSION = 2.1.3", sm.APP_VERSION == "2.1.3", sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.1.2", bi.VERSION == "2.1.2", bi.VERSION)
+    check("빌드 버전 2.1.3", bi.VERSION == "2.1.3", bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
-    notes = HERE / "docs/release-notes-v2.1.2.md"
+    notes = HERE / "docs/release-notes-v2.1.3.md"
     check("릴리즈 노트 있음", notes.is_file())
     if notes.is_file():
         t = notes.read_text(encoding="utf-8")
-        for need, why in (("end_screen", "끝 화면 모듈"), ("끝화면", "끝 화면"),
-                          ("0.88", "다른 날 유사도"), ("히스토그램", "히스토그램"),
-                          ("주요 단신", "단신 화면"), ("0.80", "기본 기준")):
+        for need, why in (("끝화면여유", "끝 화면 여유"), ("1.0초", "기본 여유"),
+                          ("FlowRow", "줄바꿈"), ("▶", "구간 단추"),
+                          ("1:04.3", "0.1초 단위 표시")):
             check(f"노트 — {why}", need in t, need)
 
     vh = text_of("docs/version-history.md")
-    check("버전 이력에 v2.1.2", "| v2.1.2 |" in vh)
-    for need, why in (("끝 화면", "끝 화면"), ("0.88", "유사도 실측"),
-                      ("로고", "로고")):
+    check("버전 이력에 v2.1.3", "| v2.1.3 |" in vh)
+    for need, why in (("끝 화면 여유", "끝 화면 여유"), ("구간 자르기", "구간 행"),
+                      ("1.0초", "기본 여유")):
         check(f"버전 이력 — {why}", need in vh, need)
 
     readme = text_of("README.md")
-    check("README 제목 v2.1.2", readme.splitlines()[0].rstrip().endswith("v2.1.2"),
+    check("README 제목 v2.1.3", readme.splitlines()[0].rstrip().endswith("v2.1.3"),
           readme.splitlines()[0])
-    check("README v2.1.2 절", "## v2.1.2" in readme)
-    for need, why in (("끝 화면", "끝 화면"), ("주요 단신", "단신 화면"),
-                      ("0.88", "유사도 실측"), ("end_screen", "모듈")):
+    check("README v2.1.3 절", "## v2.1.3" in readme)
+    for need, why in (("끝 화면 여유", "끝 화면 여유"), ("구간 자르기", "구간 행"),
+                      ("1:04.3", "0.1초 단위 표시"), ("FlowRow", "줄바꿈")):
         check(f"README — {why}", need in readme, need)
 
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.2", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.2 사용법",
+    check("사용법 제목 v2.1.3", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.3 사용법",
           usage.splitlines()[0])
-    for need, why in (("끝 화면", "끝 화면"), ("주요 단신", "단신 화면")):
+    for need, why in (("끝 화면 여유", "끝 화면 여유"), ("구간", "구간 행")):
         check(f"사용법 — {why}", need in usage, need)
-    check("맥_사용법 제목 v2.1.2",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.2"))
+    check("맥_사용법 제목 v2.1.3",
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.3"))
 
     ini = sm.DEFAULT_INI
     for key, why in (("끝화면 = 예", "끝화면"), ("끝화면유사도 = 80", "끝 화면 기준"),
+                     ("끝화면여유 = 1.0", "끝 화면 여유"),
                      ("단신따로자르기 = 아니오", "단신 따로 자르기"),
                      ("단신최소길이 = 30", "단신 최소 길이"),
                      ("얼굴엔진 = 정밀", "얼굴엔진"), ("얼굴유사도정밀 = 42", "정밀 기준"),

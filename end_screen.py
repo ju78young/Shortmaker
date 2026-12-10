@@ -23,8 +23,12 @@
   · 감지: 영상 프레임을 같은 크기로 줄여 등록한 화면들과 비교합니다.
     히스토그램 상관 + 축소본 픽셀 차이로 유사도를 재고, 기준값(기본 80%,
     설정.ini `끝화면유사도`로 변경) 이상이면 '끝 화면 나옴'으로 봅니다.
-  · 자르기: 끝 화면이 처음 나오는 프레임의 **0.1초 앞**을 구간 끝으로 합니다
-    (v2.1.1 규칙 — 앞 끝과 뒤 시작 최소 간격 0.1초 유지).
+  · 자르기: 끝 화면이 처음 나오는 프레임의 **여유(기본 1.0초) 앞**을 구간 끝으로
+    합니다 (v2.1.3 — 0.1초 앞만 자르면 화면 전환·감지(0.5초 간격 훑기) 탓에
+    끝 화면 첫 장면이 구간 끝에 딸려 들어갔습니다. 사용자가 끝을 1초 앞으로
+    당기면 나아졌다고 해서 기본 여유를 1.0초로 늘렸습니다. 설정.ini
+    `끝화면여유`·화면에서 0.1~3.0초로 바꿀 수 있고, 앞 끝과 뒤 시작 최소
+    간격 0.1초 규칙(v2.1.1)은 그대로 유지합니다).
 
 무엇으로 알아보나 (외부 모델 없이 — numpy·Pillow 만)
   · 색상 히스토그램(채널별 16칸) 상관 — 로고처럼 색이 고정된 화면은
@@ -56,10 +60,24 @@ HIST_BINS = 16                  # 채널별 히스토그램 칸 수
 SIM_MIN = 0.80                  # 끝 화면으로 볼 유사도 하한 (0~1 · 기본 80%)
 SCAN_FPS = 2.0                  # 초당 몇 장을 볼지 (2 = 0.5초 간격)
 MIN_RUN = 2                     # 이만큼 연속으로 잡혀야 '끝 화면이 나온 것'으로 봄
-EPS = 0.1                       # 끝 — 끝 화면 첫 프레임에서 이만큼 앞 (v2.1.1 규칙)
+EPS = 0.1                       # 끝 화면 여유의 하한 (v2.1.1 규칙 — 이보다 작게는 못 자름)
+END_MARGIN = 1.0                # 끝 — 끝 화면 첫 프레임에서 이만큼 앞 (v2.1.3 기본 1.0초)
+END_MARGIN_MIN = 0.1            # 설정 범위 (초)
+END_MARGIN_MAX = 3.0
 MIN_GAP = 0.1                   # 앞 구간 끝과 뒤 구간 시작의 최소 간격(초)
 END_KEEP = 10                   # 등록할 수 있는 끝 화면 최대 장수
 END_RECOMMEND = (1, 3)          # 화면 안내 — 로고 캡처 1~3장이면 충분
+
+
+def clamp_end_margin(value):
+    """끝 화면 여유(초)를 0.1~3.0 범위로 — 숫자가 아니면 기본 1.0초 (v2.1.3)"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return END_MARGIN
+    if v != v:                            # NaN
+        return END_MARGIN
+    return max(END_MARGIN_MIN, min(END_MARGIN_MAX, v))
 
 
 # ---------------------------------------------------------------- 폴더
@@ -402,17 +420,20 @@ def _end_already_moved(f):
 
 def apply_end_screen(found, ffmpeg, video, total=None, base=None,
                      end_window=25.0, threshold=None, min_len=5.0,
-                     progress=None, should_stop=None):
-    """기사로 찾은 구간들 → 끝 화면이 나오면 그 직전을 구간 끝으로 (v2.1.2)
+                     progress=None, should_stop=None, end_margin=None):
+    """기사로 찾은 구간들 → 끝 화면이 나오면 그 직전을 구간 끝으로 (v2.1.2 · v2.1.3)
 
-    · 구간 끝 뒤 end_window 안에서 끝 화면이 처음 나오는 프레임의 0.1초 앞을
-      끝으로 자릅니다. 얼굴·스튜디오로 끝을 이미 옮긴 구간은 건드리지 않고,
-      등록한 끝 화면이 없으면 그대로 돌려줍니다.
+    · 구간 끝 뒤 end_window 안에서 끝 화면이 처음 나오는 프레임의 여유
+      (`end_margin`, 기본 1.0초 · 0.1~3.0초) 앞을 끝으로 자릅니다.
+      얼굴·스튜디오로 끝을 이미 옮긴 구간은 건드리지 않고, 등록한 끝 화면이
+      없으면 그대로 돌려줍니다. 단신 묶기·얼굴·스튜디오 끝 판정은 건드리지
+      않습니다 — 이 여유는 끝 화면으로 자를 때만 씁니다.
     돌려주는 값: (found, [설명 줄])
     """
     lines = []
     if threshold is None:
         threshold = SIM_MIN
+    margin = clamp_end_margin(END_MARGIN if end_margin is None else end_margin)
     refs = reference_screens(base)
     if not refs or not found or not ffmpeg:
         return found, lines
@@ -440,7 +461,7 @@ def apply_end_screen(found, ffmpeg, video, total=None, base=None,
             lines.append(f"  · 구간 {f.get('no')}: 끝 화면 그대로"
                          f" (끝 뒤 {float(end_window):g}초 안에 끝 화면 없음)")
             continue
-        new_b = round(float(s) - EPS, 3)
+        new_b = round(float(s) - margin, 3)
         if nxt is not None:
             new_b = min(new_b, round(nxt - MIN_GAP, 3))
         if new_b - a < max(5.0, float(min_len)) or new_b <= a:
@@ -452,27 +473,29 @@ def apply_end_screen(found, ffmpeg, video, total=None, base=None,
             continue
         f["원래끝화면전"] = [round(a, 2), round(b, 2)]
         f["end"] = new_b
-        f["끝화면보정"] = [f"끝 {b:.2f} → {new_b:.2f}초(끝 화면 {s:.2f}초 직전)"]
+        f["끝화면보정"] = [f"끝 {b:.2f} → {new_b:.2f}초(끝 화면 {s:.2f}초 {margin:g}초 앞)"]
         f["끝화면유사도"] = round(float(score), 3)
         lines.append(f"  · 구간 {f.get('no')}: 끝 화면 경계 — "
-                     f"끝 {b:.2f} → {new_b:.2f}초(끝 화면 {s:.2f}초 직전)")
+                     f"끝 {b:.2f} → {new_b:.2f}초(끝 화면 {s:.2f}초 {margin:g}초 앞)")
     return found, lines
 
 
 def apply_end_screen_face_only(reports, ffmpeg, video, total=None, base=None,
                                threshold=None, min_len=60.0,
-                               progress=None, should_stop=None):
+                               progress=None, should_stop=None, end_margin=None):
     """얼굴만으로 찾은 리포트들 → 리포트 안에서 끝 화면이 나오면 그 직전을 끝으로
 
     얼굴 단독 경로에서는 리포트 끝이 '다음 얼굴 시작 직전'으로 잡혀 있어,
     리포트 끝과 다음 앵커 사이에 낀 로고 화면이 꼬리에 들어갑니다.
     그래서 각 리포트 안 [시작 + 최소 길이, 끝] 을 훑어 끝 화면이 처음 나오는
-    프레임의 0.1초 앞을 끝으로 자릅니다.
+    프레임의 여유(`end_margin`, 기본 1.0초 · 0.1~3.0초) 앞을 끝으로 자릅니다
+    (v2.1.3 — 기사 경로와 같은 여유를 씁니다).
     돌려주는 값: (reports, [설명 줄])
     """
     lines = []
     if threshold is None:
         threshold = SIM_MIN
+    margin = clamp_end_margin(END_MARGIN if end_margin is None else end_margin)
     refs = reference_screens(base)
     if not refs or not reports or not ffmpeg:
         return reports, lines
@@ -491,17 +514,17 @@ def apply_end_screen_face_only(reports, ffmpeg, video, total=None, base=None,
             lines.append(f"  · 리포트 {r.get('no')}: 끝 화면 그대로"
                          " (리포트 안에 끝 화면 없음)")
             continue
-        new_b = round(float(s) - EPS, 3)
+        new_b = round(float(s) - margin, 3)
         if new_b - a < max(1.0, float(min_len)) or new_b >= b - 0.05:
             lines.append(f"  · 리포트 {r.get('no')}: 끝 화면 그대로"
                          " (자르면 구간이 너무 짧아짐)")
             continue
         r["end"] = new_b
         r["길이"] = round(new_b - a, 2)
-        r["끝화면보정"] = [f"끝 {b:.2f} → {new_b:.2f}초(끝 화면 {s:.2f}초 직전)"]
+        r["끝화면보정"] = [f"끝 {b:.2f} → {new_b:.2f}초(끝 화면 {s:.2f}초 {margin:g}초 앞)"]
         r["끝화면유사도"] = round(float(score), 3)
         lines.append(f"  · 리포트 {r.get('no')}: 끝 화면 경계 — "
-                     f"끝 {b:.2f} → {new_b:.2f}초(끝 화면 {s:.2f}초 직전)")
+                     f"끝 {b:.2f} → {new_b:.2f}초(끝 화면 {s:.2f}초 {margin:g}초 앞)")
     return reports, lines
 
 

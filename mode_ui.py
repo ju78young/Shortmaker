@@ -412,6 +412,12 @@ class LandscapePanel(tk.Frame):
             _end_sim = 80.0
         self.v["끝화면"] = bv("끝화면", lm._b(S.get("끝화면"), True))
         self.v["끝화면유사도"] = sv("끝화면유사도", f"{_end_sim:g}")
+        # v2.1.3 — 끝 화면 여유(초, 0.1~3.0 · 기본 1.0)
+        try:
+            _end_margin = float(S.get("끝화면여유") or 1.0)
+        except (TypeError, ValueError):
+            _end_margin = 1.0
+        self.v["끝화면여유"] = sv("끝화면여유", f"{max(0.1, min(3.0, _end_margin)):g}")
         self._end_save_job = None
         # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (값은 설정.ini [가로영상] 에 저장)
         try:
@@ -1673,6 +1679,12 @@ class LandscapePanel(tk.Frame):
                                    font=F_SMALL, justify="center")
         row.add(self.e_end_sim)
         row.add(tk.Label(row, text="% 이상", bg=CARD, fg=MUTED, font=F_SMALL))
+        # v2.1.3 — 끝 화면 여유(초): 끝 화면 첫 프레임에서 이만큼 앞을 구간 끝으로
+        row.add(tk.Label(row, text="여유", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_end_margin = ttk.Entry(row, textvariable=self.v["끝화면여유"], width=4,
+                                      font=F_SMALL, justify="center")
+        row.add(self.e_end_margin)
+        row.add(tk.Label(row, text="초", bg=CARD, fg=MUTED, font=F_SMALL))
         row2 = _flow(box, gap=6)
         row2.pack(fill="x", pady=(2, 0))
         self.b_end_reg = ttk.Button(row2, text="🖼 끝 화면 등록…",
@@ -1700,18 +1712,23 @@ class LandscapePanel(tk.Frame):
         # 등록한 끝 화면 목록 — [✕] 로 한 장씩 지웁니다
         self.end_list = tk.Frame(box, bg=CARD)
         self.end_list.pack(fill="x", pady=(2, 0))
-        for key in ("끝화면", "끝화면유사도"):
+        for key in ("끝화면", "끝화면유사도", "끝화면여유"):
             self.v[key].trace_add("write", lambda *_a: self._on_end_opt_change())
         self.refresh_end_note()
 
     def end_options(self):
-        """화면의 끝 화면 값 → {'사용','유사도'} (범위 안으로)"""
+        """화면의 끝 화면 값 → {'사용','유사도','여유'} (범위 안으로 · v2.1.3)"""
         try:
             sim = float(str(self.v["끝화면유사도"].get()).strip().replace("%", ""))
         except (TypeError, ValueError):
             sim = 80.0
+        try:
+            margin = float(str(self.v["끝화면여유"].get()).strip().replace("초", ""))
+        except (TypeError, ValueError):
+            margin = 1.0
         return {"사용": bool(self.v["끝화면"].get()),
-                "유사도": max(50.0, min(99.0, sim))}
+                "유사도": max(50.0, min(99.0, sim)),
+                "여유": max(0.1, min(3.0, margin))}
 
     def _on_end_opt_change(self):
         self.refresh_end_note(save=True)
@@ -1721,7 +1738,8 @@ class LandscapePanel(tk.Frame):
         opt = self.end_options()
         try:
             lm.save_land_settings({"끝화면": opt["사용"],
-                                   "끝화면유사도": opt["유사도"]})
+                                   "끝화면유사도": opt["유사도"],
+                                   "끝화면여유": opt["여유"]})
         except Exception as e:
             try:
                 self.app.log(f"※ 끝 화면 설정을 저장하지 못했습니다: {e}")
@@ -1746,12 +1764,13 @@ class LandscapePanel(tk.Frame):
                     pass
             try:
                 self.e_end_sim.configure(state=("normal" if on else "disabled"))
+                self.e_end_margin.configure(state=("normal" if on else "disabled"))
             except Exception:
                 pass
             import end_screen as es
             n = es.count()
-            rule = ("등록한 끝 화면이 나오면 그 직전을 구간 끝으로 자릅니다 "
-                    "(로고·주요 단신 화면 등).")
+            rule = ("등록한 끝 화면이 나오면 그 여유(기본 1.0초) 앞을 구간 끝으로 "
+                    "자릅니다 (로고·주요 단신 화면 등).")
             note = rule if on else \
                 "끝 화면 자르기를 끄면 얼굴·스튜디오 보정 결과만 씁니다."
             self.l_end_hint.configure(text=note)
@@ -2903,10 +2922,14 @@ class LandscapePanel(tk.Frame):
                 if int(ent.cget("width")) != w:
                     ent.configure(width=w)
                     # v1.5.2 — 칸이 넓어지면 그 줄을 다시 배치(넘치면 아래 줄로)
+                    # v2.1.3 — 폭을 바꾼 직후에는 reqwidth 가 아직 낡은 값이라 바로
+                    #   reflow 하면 ▶ 단추가 입력칸 위에 겹쳐 놓입니다. 한 틱 뒤에도
+                    #   다시 배치해 늦게 늘어난 폭을 반영합니다 (FlowRow 검증과 함께).
                     for line in (getattr(self, "_seg_lines", {}) or {}).values():
                         try:
                             if line.winfo_exists():
                                 line.reflow()
+                                line.after_idle(line.reflow)
                         except Exception:
                             pass
             except Exception:
@@ -2927,6 +2950,14 @@ class LandscapePanel(tk.Frame):
         v1.5.2 — 3단에서도 **한 줄**로 놓고, 폭이 모자랄 때만 FlowRow 가 아래로 내립니다.
           (v1.4.7 은 3단을 무조건 두 줄로 갈라, 가운데 칸이 넓어도 두 줄이었습니다)
           시간 칸 폭은 글자 수에 맞춰 늘어나므로 숫자가 잘리지 않습니다.
+        v2.1.3 — 구간 1~4행에서 ▶ 단추가 입력칸을 덮던 문제: fmt_clock_fine 값은
+          '1:04.3'처럼 6~7자인데 기본 폭이 5자라 값이 들어올 때마다 칸이 늦게
+          늘어나고, 그 사이 FlowRow 가 낡은 폭으로 ▶ 를 놓아 겹쳤습니다.
+          좁은 칸(3단)에서는 기본 폭을 7자(시작·끝)·6자(길이)로 넓혀 값이 들어와도
+          칸 폭이 그대로이고, ▶ 단추 폭도 2자로 고정해 글자가 잘리지 않게 했습니다.
+          2단은 기본 폭을 그대로 두고 FlowRow 검증이 늦게 늘어나는 폭을 잡습니다
+          (기본 폭을 넓히면 2단 한 줄 여유 검사가 깨집니다). 그래도 폭이
+          모자라면 FlowRow 가 아래 줄로 내립니다.
         """
         v = self.v
         # v2.0.0 — 9번 이후 칸은 처음 만들 때 없으므로 그때 값을 만듭니다
@@ -2948,7 +2979,10 @@ class LandscapePanel(tk.Frame):
         radio = uw.BigRadio(line1, text="", variable=self.pv_row, value=i, bg=CARD, size=18,
                             pady=1, command=self.on_pv_row)
         line1.add(radio)
-        narrow_w = (5, 5, 4) if self._compact else (5, 5, 5)
+        # v2.1.3 — '1:04.3' 6~7자 기본 폭은 좁은 칸(3단)에만: 2단은 값이 들어와도
+        #   칸이 늦게 늘어나는 일을 FlowRow 검증이 잡아 주고, 기본 폭을 넓히면
+        #   2단 한 줄 여유(12% 흉내 검사)가 깨집니다. 3단은 어차피 좁아 아래로 내립니다.
+        narrow_w = (7, 7, 6) if self._compact else (5, 5, 5)
         for text, key, width in (("시작", "start", narrow_w[0]), ("끝", "end", narrow_w[1]),
                                  ("길이", "len", narrow_w[2])):
             line1.add(self._seg_entry_group(line1, i, text, key, width))
@@ -2958,7 +2992,8 @@ class LandscapePanel(tk.Frame):
         line1.add(self._nav_button(line1, ("▶" if self._compact else "▶ 재생"),
                                    lambda i=i: self.play_clip("구간", row=i),
                                    padx=(3 if self._compact else 5),
-                                   pady=(3 if self._compact else 4)))
+                                   pady=(3 if self._compact else 4),
+                                   width=(2 if self._compact else None)))
         lb = tk.Label(line1, text="", bg=CARD, fg=ACCENT, font=F_SMALL, anchor="w")
         line1.add(lb)
         self.seg_labels[i] = lb
@@ -2978,10 +3013,14 @@ class LandscapePanel(tk.Frame):
             # v1.4.9 — 좁은 3단에서도 [▶] 를 빼지 않습니다. 폭이 모자라면
             #   FlowRow 가 줄을 바꿔 아래로 내려갈 뿐, 단추는 늘 있습니다.
             # v1.5.2 — 여백을 줄여 한 줄에 더 잘 맞게
+            # v2.1.3 — 단추 폭 2자로 고정(좁은 칸에서만): 글꼴에 따라 ▶ 글자가
+            #   reqwidth 보다 넓게 그려져 검은 네모처럼 입력칸을 덮던 일을 막습니다.
+            #   2단은 여유가 적어 폭 고정(+5px씩)이 한 줄 검사를 깨뜨리므로 그대로 둡니다.
             self._nav_button(grp, "▶",
                              lambda i=i, w=text: self.goto_seg(i, w),
                              padx=(2 if self._compact else 4),
-                             pady=(3 if self._compact else 4)).pack(
+                             pady=(3 if self._compact else 4),
+                             width=(2 if self._compact else None)).pack(
                 side="left", padx=(2, 0), pady=1)
         return grp
 
@@ -4569,13 +4608,17 @@ class LandscapePanel(tk.Frame):
     NAV_ACCENT_HOVER = "#1d4ed8"
     NAV_MUTED = "#9aa8b8"
 
-    def _nav_button(self, parent, text, command, accent=False, padx=6, pady=5):
+    def _nav_button(self, parent, text, command, accent=False, padx=6, pady=5, width=None):
         """3열 그리드에 꼭 맞는 단추 — 글자가 잘리지 않게 글꼴·여백을 넉넉히
 
         v1.4.4 — 맥(Aqua Tk)에서는 tk.Button 이 bg·fg 를 무시해 어두운 패널 위 글씨가
         보이지 않습니다. 맥에서는 ui_widgets.make_button 이 Label 로 그린 단추를 씁니다.
         v1.5.2 — padx·pady 를 줄 수 있게 (구간 줄의 작은 [▶]).
+        v2.1.3 — width 를 주면 단추 폭을 글자 수로 고정합니다 (구간 줄 [▶] width=2).
         """
+        kw = {}
+        if width is not None:
+            kw["width"] = width
         btn = uw.make_button(parent, text=text, command=command, relief="flat", bd=0,
                              highlightthickness=0, cursor="hand2",
                              bg=(self.NAV_ACCENT if accent else self.NAV_BTN),
@@ -4584,7 +4627,7 @@ class LandscapePanel(tk.Frame):
                              activeforeground="#ffffff",
                              disabledforeground="#c7d2e0",
                              font=(FONT_NAME, 10, "bold"), padx=padx, pady=pady,
-                             tk_module=tk)
+                             tk_module=tk, **kw)
         btn.configure(takefocus=1)
         return btn
 
@@ -5409,10 +5452,11 @@ class LandscapePanel(tk.Frame):
         S["얼굴엔진"] = face["엔진"]                       # v2.1.0 — 정밀 / 가벼움
         S["얼굴유사도"] = face["유사도가벼움"]
         S["얼굴유사도정밀"] = face["유사도정밀"]
-        # v2.1.2 — 끝 화면 등록
+        # v2.1.2 — 끝 화면 등록 · v2.1.3 여유
         end = self.end_options()
         S["끝화면"] = bool(end["사용"])
         S["끝화면유사도"] = end["유사도"]
+        S["끝화면여유"] = end["여유"]
         # v2.0.0 — 기사 없이 얼굴만으로 찾기 · 제작 뒤 드라이브 자동 복사
         fo = self.face_only_options()
         S["얼굴단독"] = bool(fo["사용"])

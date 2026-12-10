@@ -727,6 +727,8 @@ class FlowRow(tk.Frame):
         self._height = 1
         self._width = 0
         self._last_error = None
+        self._sig = None          # v2.1.3 — 마지막 배치 때의 폭 지문 (검증용)
+        self._verify_job = None
         try:
             self.bind("<Configure>", self._on_configure, add="+")
         except Exception:
@@ -875,9 +877,35 @@ class FlowRow(tk.Frame):
                 self._height = total
                 self.configure(height=total)
             self._last_error = None
+            # v2.1.3 — 배치 직후에는 아직 폭이 안 잡힌 위젯이 있습니다. 구간 시간칸처럼
+            #   글자가 들어와 입력칸 폭이 늘어나는 경우, winfo_reqwidth() 가 낡은 값을
+            #   돌려줘서 다음 위젯(▶ 단추)이 입력칸 위에 겹쳐 놓였습니다. 한 틱 뒤에
+            #   폭 지문을 다시 재어 달라졌으면 다시 배치합니다 (달라지지 않으면 끝).
+            try:
+                self._sig = (int(self.winfo_width()),
+                             tuple((id(it), int(it.winfo_reqwidth()),
+                                    int(it.winfo_reqheight())) for it in self._items))
+                if getattr(self, "_verify_job", None) is None:
+                    self._verify_job = self.after_idle(self._verify_reflow)
+            except Exception:
+                pass
         except Exception as e:
             import traceback
             self._last_error = repr(e) + "\n" + traceback.format_exc()
+
+    def _verify_reflow(self):
+        """v2.1.3 — 배치 뒤 폭이 바뀌었으면(입력칸이 늦게 늘어남) 다시 배치"""
+        self._verify_job = None
+        try:
+            if not self.winfo_exists():
+                return
+            sig = (int(self.winfo_width()),
+                   tuple((id(it), int(it.winfo_reqwidth()),
+                          int(it.winfo_reqheight())) for it in self._items))
+            if sig != getattr(self, "_sig", None):
+                self.reflow()
+        except Exception:
+            pass
 
 def bind_wrap(label, margin: int = 40, lo: int = 240):
     """부모 폭이 바뀌면 글 줄바꿈 폭도 따라 바꿈 (글자가 잘리지 않게)"""

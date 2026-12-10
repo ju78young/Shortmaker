@@ -12,7 +12,7 @@
        같은 화면 재인코딩 0.9996 · 헤드라인이 바뀐 다른 날 0.88 ·
        잡음 현장 화면 0.55 · 단색 파랑 0.46 → 기본 기준 0.80.
     3) 끝 화면으로 구간 끝 자르기 — 합성 영상(현장 10초 + 파란 화면 5초)에서
-       기사 경로·얼굴 단독 경로 둘 다 끝 화면 직전(0.1초 앞)으로 자르는지,
+       기사 경로·얼굴 단독 경로 둘 다 끝 화면 직전(여유 앞)으로 자르는지,
        끝 화면이 없으면 그대로 두는지.
     4) 화면·설정 — mode_ui에 끝 화면 등록 버튼·목록·삭제가 있고,
        설정.ini·설치 파일 목록에 끝 화면이 들어가는지.
@@ -176,12 +176,12 @@ def test_end_screen_cut():
         added, failed = _register_blue_frame(tmp, base)
         check("파란 화면 등록됨", len(added) == 1 and not failed, (added, failed))
 
-        # 기사 경로 — 끝 10.0초 뒤에 파란 화면이 오면 9.9초로 자름
+        # 기사 경로 — 끝 10.0초 뒤에 파란 화면이 오면 여유(기본 1.0초) 앞인 9.0초로 자름 (v2.1.3)
         found = [{"no": 1, "start": 0.0, "end": 10.0, "찾음": True}]
         out, lines = es.apply_end_screen(found, FFMPEG, video, total=15.0,
                                          base=base, end_window=25.0,
                                          threshold=None, min_len=5.0)
-        check("기사 경로 — 끝이 9.9초로 잘림", abs(float(out[0]["end"]) - 9.9) < 0.15,
+        check("기사 경로 — 끝이 9.0초로 잘림", abs(float(out[0]["end"]) - 9.0) < 0.15,
               out[0]["end"])
         check("기사 경로 — 끝화면보정 기록됨", bool(out[0].get("끝화면보정")),
               out[0].get("끝화면보정"))
@@ -198,7 +198,7 @@ def test_end_screen_cut():
         out3, _lines3 = es.apply_end_screen_face_only(
             reports, FFMPEG, video, total=15.0, base=base,
             threshold=None, min_len=5.0)
-        check("얼굴 단독 — 끝이 9.9초로 잘림", abs(float(out3[0]["end"]) - 9.9) < 0.15,
+        check("얼굴 단독 — 끝이 9.0초로 잘림", abs(float(out3[0]["end"]) - 9.0) < 0.15,
               out3[0]["end"])
         # 끝 화면이 없는 영상에서는 그대로
         plain, rc2 = _make_plain_video(tmp)

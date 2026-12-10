@@ -83,7 +83,8 @@ DEFAULT = {
     # v2.1.0 — 얼굴 엔진 (정밀 InsightFace / 가벼움 YuNet+SFace · 빈 값이면 자동)과 정밀 기준
     "얼굴엔진": "정밀", "얼굴유사도정밀": 42.0, "복합보조유사도정밀": 35.0,
     # v2.1.2 — 끝 화면 등록 (로고 등): 리포트가 끝나고 그 화면이 나오면 그 직전을 끝으로
-    "끝화면": True, "끝화면유사도": 80.0,
+    # v2.1.3 — 그 직전 여유 기본 1.0초 (0.1~3.0초, 설정.ini '끝화면여유')
+    "끝화면": True, "끝화면유사도": 80.0, "끝화면여유": 1.0,
     # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (최소 길이 60초 · 찾은 만큼 구간 늘리기)
     "얼굴단독": False, "얼굴최소길이": 60.0, "얼굴최대길이": 300.0, "얼굴단독늘리기": True,
     # v2.0.0 — 제작이 끝나면 구글 드라이브로 자동 복사 (폴더 ID·URL·이름)
@@ -185,7 +186,7 @@ def load_land_settings(path=None, base=None):
               "로고2크기", "로고2가로", "로고2세로", "자막여백",
               "2단계여유초", "검토일치하한", "검토최소길이", "검토최대길이", "후보일치하한",
               "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유",
-              "얼굴유사도정밀", "복합보조유사도정밀", "끝화면유사도"):
+              "얼굴유사도정밀", "복합보조유사도정밀", "끝화면유사도", "끝화면여유"):
         S[k] = _f(S.get(k), DEFAULT[k])
     # v1.5.0 — 2단계 인식·검토 판정 값은 범위를 넘지 않게
     S["2단계인식"] = str(S.get("2단계인식") or "자동").strip()
@@ -231,6 +232,8 @@ def load_land_settings(path=None, base=None):
     # v2.1.2 — 끝 화면 등록 (로고 등)
     S["끝화면"] = _b(S.get("끝화면"), DEFAULT["끝화면"])
     S["끝화면유사도"] = max(50.0, min(99.0, _f(S.get("끝화면유사도"), DEFAULT["끝화면유사도"])))
+    # v2.1.3 — 끝 화면 여유 (0.1~3.0초, 기본 1.0초)
+    S["끝화면여유"] = max(0.1, min(3.0, _f(S.get("끝화면여유"), DEFAULT["끝화면여유"])))
     # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 · 구글 드라이브 자동 복사
     S["얼굴단독"] = _b(S.get("얼굴단독"), DEFAULT["얼굴단독"])
     S["얼굴최소길이"] = max(5.0, min(600.0, _f(S.get("얼굴최소길이"), DEFAULT["얼굴최소길이"])))
@@ -1249,7 +1252,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                     end_window=cfg["얼굴뒤여유"],
                     threshold=float(cfg["끝화면유사도"]),
                     min_len=cfg["최소길이"],
-                    progress=progress, should_stop=should_stop)
+                    progress=progress, should_stop=should_stop,
+                    end_margin=float(cfg.get("끝화면여유") or 1.0))
                 times["끝화면"] = time.time() - t0
                 if progress:
                     for line in es_lines:
@@ -1401,6 +1405,7 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
         engine=face_engine,
         end_check=bool(cfg.get("끝화면", True)),
         end_threshold=float(cfg.get("끝화면유사도") or 0.80),
+        end_margin=float(cfg.get("끝화면여유") or 1.0),
         dan_separate=bool(cfg.get("단신따로자르기", False)),
         dan_min_len=float(cfg.get("단신최소길이") or 30.0))
     if not reports and combo and not (should_stop and should_stop()):
@@ -1852,8 +1857,10 @@ def analysis_config(S=None):
             "얼굴유사도정밀": num("얼굴유사도정밀", 42.0, 20.0, 90.0) / 100.0,
             "복합보조유사도정밀": num("복합보조유사도정밀", 35.0, 15.0, 90.0) / 100.0,
             # v2.1.2 — 끝 화면 등록 (로고 등): 그 화면이 나오면 그 직전을 끝으로
+            # v2.1.3 — 여유 기본 1.0초 (0.1~3.0초)
             "끝화면": _b(S.get("끝화면"), True),
             "끝화면유사도": num("끝화면유사도", 80.0, 50.0, 99.0) / 100.0,
+            "끝화면여유": num("끝화면여유", 1.0, 0.1, 3.0),
 
             # v2.0.3 — 복합 판단(중복 체크)
             "복합판단": _b(S.get("복합판단"), True),

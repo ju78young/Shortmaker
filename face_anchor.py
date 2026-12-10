@@ -1402,7 +1402,7 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                    embedder=None, refs=None, threshold=None, limit=FACE_MAX_REPORTS,
                    refine=True, progress=None, should_stop=None, companion=None,
                    classify=True, blue_min=None, min_share=None, engine=None,
-                   end_check=True, end_threshold=None,
+                   end_check=True, end_threshold=None, end_margin=None,
                    dan_separate=False, dan_min_len=30.0):
     """기사 없이 **얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0 · v2.1.0 InsightFace)
 
@@ -1478,7 +1478,8 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
             reports, es_lines = es.apply_end_screen_face_only(
                 reports, ffmpeg, video, total=total, base=base,
                 threshold=end_threshold, min_len=min_len,
-                progress=progress, should_stop=should_stop)
+                progress=progress, should_stop=should_stop,
+                end_margin=end_margin)
             if progress:
                 for line in es_lines:
                     progress(line)
