@@ -245,6 +245,28 @@ def _install_from_release(log, tmp: Path, dest: Path = None):
     return got
 
 
+def manual_ffmpeg_lines():
+    """수동 설치 안내 요약 — 진행 기록·안내 창에 그대로 쓰는 줄 (v2.0.3)"""
+    where = FFMPEG_DIR
+    try:
+        where = ffmpeg_dest_dirs()[0]
+    except Exception:
+        pass
+    ff_url = FFMPEG_ASSET_URL + FFMPEG_ASSETS[0][0]
+    fp_url = FFMPEG_ASSET_URL + FFMPEG_ASSETS[1][0]
+    return [f"  · ffmpeg 직접 받기 : {ff_url}",
+            f"  · ffprobe 직접 받기: {fp_url}",
+            "  · 터미널 명령      : winget install Gyan.FFmpeg   (맥: brew install ffmpeg)",
+            f"  · 넣을 폴더        : {where}",
+            "  · 진행 기록의 예외 메시지(SSL·403·권한·용량)를 보면 원인을 알 수 있습니다."]
+
+
+def _log_manual_ffmpeg(log):
+    log("  · 직접 받아 넣는 방법:")
+    for line in manual_ffmpeg_lines():
+        log(line.replace("  · ", "      "))
+
+
 def install_ffmpeg(log):
     """ffmpeg·ffprobe 내려받기 — 두 길(gyan.dev · 릴리즈 파일) × 여러 폴더 (v2.0.3)
 
@@ -286,8 +308,10 @@ def install_ffmpeg(log):
                     errs.append(f"{where}: {e}" + (f" [{hint}]" if hint else ""))
                     log(f"  · {where} 에서 받지 못했습니다 — {e}"
                         + (f"  ({hint})" if hint else "") + " — 다른 길로 다시 시도합니다")
+        _log_manual_ffmpeg(log)
         raise RuntimeError("ffmpeg 를 받지 못했습니다.\n" + "\n".join(errs)
-                           + "\n  · 도움말 [?] → 수동 설치 · 다운로드 주소에서 직접 받아 넣을 수 있습니다.")
+                           + "\n  · 도움말 [?] → 수동 설치 · 다운로드 주소에서 직접 받아 넣을 수 있습니다.\n"
+                           + "  · 직접 받기: " + FFMPEG_ASSET_URL + FFMPEG_ASSETS[0][0])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -413,9 +437,8 @@ def run(items, model, log):
             log(f"✖ {NAMES[key]} 설치 실패: {e}")
             if key == "ffmpeg":
                 # 회사 망·프록시로 내려받기가 막히는 경우가 있습니다.
-                # 설치형(Setup.exe)은 ffmpeg 를 함께 넣으므로(bin\ffmpeg.exe) 보통은 이 단계까지 오지 않습니다.
-                log("  · 인터넷이 막힌 곳이라면 설치 파일(Setup.exe)을 다시 실행해 주세요 — "
-                    "ffmpeg 가 설치 폴더의 bin\\ffmpeg.exe 로 함께 설치됩니다.")
+                # v2.0.3 — 주소·명령어·폴더를 진행 기록에 그대로 남겨 매번 찾지 않게 합니다.
+                _log_manual_ffmpeg(log)
             failed.append(key)
     return failed
 

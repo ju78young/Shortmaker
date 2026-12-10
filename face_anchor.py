@@ -489,9 +489,10 @@ def download_models(progress=None, should_stop=None, base=None, timeout=60):
                 pass
     if not models_ready(base):
         where = str(model_dir(base))
+        urls = "\n".join(f"  · {name}: {url}" for name, url in MODEL_FILES.values())
         raise RuntimeError("얼굴 모델을 받지 못했습니다.\n"
                            + ("  · " + "\n  · ".join(errs) if errs else "  · 받은 파일이 없습니다")
-                           + f"\n  · 받는 곳: github.com/opencv/opencv_zoo (models 폴더)\n"
+                           + f"\n  · 직접 받는 주소(OpenCV Zoo):\n{urls}\n"
                            f"  · 직접 받은 파일을 이 폴더에 넣어도 됩니다: {where}")
     return got
 

@@ -447,6 +447,10 @@ def test_help_manual():
     import bootstrap as bs
     check("bootstrap — SSL 원인", "SSL" in bs.error_hint(ssl.SSLError("certificate")),
           bs.error_hint(ssl.SSLError("certificate")))
+    ml = "\n".join(bs.manual_ffmpeg_lines())
+    for need, why in (("ffmpeg-only.zip", "직접 받기"), ("ffprobe-only.zip", "ffprobe 주소"),
+                      ("winget install Gyan.FFmpeg", "명령어"), ("넣을 폴더", "폴더")):
+        check(f"진행 기록용 수동 안내 — {why}", need in ml, need)
     check("대체 폴더 목록에 LOCALAPPDATA/Shortmaker",
           any("Shortmaker" in str(d) for d in sm.fallback_dirs()), sm.fallback_dirs())
     check("find_tool 이 대체 폴더도 봄",
