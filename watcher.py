@@ -153,18 +153,19 @@ def scan(folder, seen=None, exts=None, min_bytes=1, on_error=None):
     return out
 
 
-def plan_action(mode, has_articles=False, has_jobs=False, face_only=False):
+def plan_action(mode, has_articles=False, has_jobs=False, face_only=False, combo=False):
     """새 파일이 왔을 때 무엇을 할지 — 'land_articles' / 'land_face' / 'land_default' / 'shorts'
 
-    · 16:9 탭 + 기사 있음          → 기사로 구간 찾기 → 제작 (land_articles)
-    · 16:9 탭 + 기사 없음 + 얼굴  → 얼굴만으로 구간 찾기 → 제작 (land_face, v2.0.0)
-    · 16:9 탭 + 기사 없음          → 지금 구간 그대로 제작 (land_default)
-    · 그 밖(쇼츠·썸네일)           → 쇼츠 제작 (shorts)
+    · 16:9 탭 + 기사 있음            → 기사로 구간 찾기 → 제작 (land_articles)
+    · 16:9 탭 + 기사 없음 + 얼굴·화면만 → 얼굴·화면으로 구간 찾기 → 제작 (land_face, v2.0.0)
+    · 16:9 탭 + 기사 없음 + 복합 판단   → 얼굴·화면으로 구간 찾기 → 제작 (land_face, v2.0.4)
+    · 16:9 탭 + 기사 없음            → 지금 구간 그대로 제작 (land_default)
+    · 그 밖(쇼츠·썸네일)            → 쇼츠 제작 (shorts)
     """
     if mode == "land":
         if has_articles:
             return "land_articles"
-        return "land_face" if face_only else "land_default"
+        return "land_face" if (face_only or combo) else "land_default"
     return "shorts"
 
 

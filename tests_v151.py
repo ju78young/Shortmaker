@@ -51,10 +51,10 @@ NEW_KEYS = ("첫구간규칙", "첫구간최소사용", "첫구간최소시각",
 def test_version_docs():
     section("1) 버전 v1.5.1 · 문서 · 설정.ini 새 키 · 설치 목록")
     check("APP_VERSION = 1.5.1 이상",
-          sm.APP_VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3"), sm.APP_VERSION)
+          sm.APP_VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), sm.APP_VERSION)
     import build_installer as bi
     check("빌드 버전 1.5.1 이상",
-          bi.VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3"), bi.VERSION)
+          bi.VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.1", "v1.5.1" in text_of("README.md"))
     check("사용법에 v1.5.1", "v1.5.1" in text_of("사용법.txt"))
@@ -1034,6 +1034,8 @@ def test_auto_mode_ui():
         app._launch = lambda *a, **k: started.append("launch")
         try:
             app.land_panel.start = lambda *a, **k: started.append("land_start")
+            # v2.0.4 — 찾기 방식 기본값이 ① 복합 판단이라, 기사가 없으면 얼굴·화면으로 찾습니다
+            app.land_panel.find_by_face = lambda *a, **k: started.append("land_face")
         except Exception:
             pass
         src = folder / "20261208_저녁뉴스.mp4"

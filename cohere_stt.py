@@ -6,6 +6,12 @@
       Cohere 는 torch(2~3GB) + transformers(main) 를 쓰므로 **프로그램 안에 묶으면**
       설치 파일이 몇 GB 가 됩니다. 그래서 묶지 않고, 사용자가 원할 때
       `~/.shortmaker_cohere_venv` 에 따로 설치해 그 Python 으로 **워커**를 띄웁니다.
+    · v2.0.4 — 윈도우 설치형의 내장 파이썬(%LOCALAPPDATA%\\Shortmaker\\python)에는
+      venv 런처(venvlauncher.exe·venvwlauncher.exe)가 빠져 있어 `python -m venv` 가
+      "Unable to copy '…\\venvwlauncher.exe'" 로 100% 실패했습니다. 이제는
+      venv 를 못 만들면 `~/.shortmaker_cohere_site` 에 `pip install --target` 으로 받고,
+      워커를 `-c "sys.path.insert(0, 폴더); runpy…"` 로 띄워 내장 python.exe 로 그대로 돌립니다.
+      (embeddable 파이썬은 PYTHONPATH 마저 무시하므로 환경 변수만 믿지 않습니다)
     · 워커는 한 번 띄워 두고 계속 씁니다 — 인식할 때마다 2B 모델을 다시 읽으면
       매번 수십 초~수 분이 걸리기 때문입니다. (JSON 한 줄씩 주고받는 단순한 약속)
 
@@ -24,6 +30,7 @@
     · 엔진 이름 정리(normalize) — 설정.ini [자막] 음성엔진 = whisper / cohere / cohere-nano
     · 환경 확인(check_env) · 설치(install_env) — torch · torchaudio · accelerate ·
       soundfile · librosa · transformers(main, 단어 타임스탬프 지원)
+      (venv 를 만들 수 있으면 venv, 아니면 `~/.shortmaker_cohere_site` 폴더에 --target)
     · 클립 하나 받아쓰기(transcribe_clip) — 120초 창으로 나눠 워커에 보내고
       [(시작, 끝, 글자), ...] 로 돌려줍니다 (shorts_maker.transcribe 와 같은 형식)
 
@@ -197,6 +204,33 @@ def venv_dir():
     return Path.home() / ".shortmaker_cohere_venv"
 
 
+def site_dir():
+    """venv 를 만들 수 없을 때 쓰는 **독립 패키지 폴더** (v2.0.4)
+
+    윈도우 설치형의 내장 파이썬(%LOCALAPPDATA%\\Shortmaker\\python)에는
+    venv 런처(venvlauncher.exe·venvwlauncher.exe)가 빠져 있어 `python -m venv` 가
+    100% 실패합니다 — "Unable to copy '…\\venvwlauncher.exe'".
+    그때는 이 폴더에 `pip install --target` 으로 받고, Cohere 워커를 띄울 때
+    sys.path(PYTHONPATH) 맨 앞에 넣어 내장 python.exe 로 그대로 돌립니다.
+    """
+    env = os.environ.get("SHORTMAKER_COHERE_SITE")
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".shortmaker_cohere_site"
+
+
+def site_ready(path=None):
+    """--target 폴더에 무엇이든 받아져 있는가 (없으면 확인할 필요도 없음)"""
+    d = Path(path) if path else site_dir()
+    try:
+        for name in ("torch", "transformers", "torchaudio"):
+            if (d / name).exists():
+                return True
+        return any(d.iterdir())
+    except Exception:
+        return False
+
+
 def venv_python(path=None):
     """venv 안의 Python 실행 파일 (없으면 None)"""
     d = Path(path) if path else venv_dir()
@@ -315,12 +349,46 @@ _ENV_CACHE = {}
 _ENV_LOCK = threading.Lock()
 
 
-def _run_probe(cmd, timeout=240):
-    """이 Python 에 torch·transformers 가 있는지 확인 → dict / 실패면 None"""
+def _probe_script_path():
+    """확인 코드를 임시 파일로 (--target 폴더를 sys.path 에 넣고 runpy 로 돌리기 위해)"""
+    path = Path(tempfile.gettempdir()) / "shortmaker_cohere_probe.py"
     try:
-        r = subprocess.run(list(cmd) + ["-c", PROBE_SCRIPT], capture_output=True,
+        if not path.is_file() or path.read_text(encoding="utf-8") != PROBE_SCRIPT:
+            path.write_text(PROBE_SCRIPT, encoding="utf-8")
+    except Exception:
+        path = Path(tempfile.mkdtemp(prefix="sm_cohere_probe_")) / "probe.py"
+        path.write_text(PROBE_SCRIPT, encoding="utf-8")
+    return path
+
+
+def py_with_site(cmd, site, script):
+    """(v2.0.4) 이 Python 으로 script 를 돌리되 site 폴더를 sys.path 맨 앞에
+
+    내장(embeddable) 파이썬은 `python312._pth` 가 있으면 PYTHONPATH 마저 무시합니다.
+    그래서 환경 변수만 믿지 않고 **-c 로 sys.path 에 직접 꽂은 뒤** runpy 로 돌립니다.
+    """
+    cmd = [str(c) for c in cmd]
+    if not site:
+        return cmd + [str(script)]
+    code = ("import sys;sys.path.insert(0, %r);"
+            "import runpy;runpy.run_path(%r, run_name='__main__')" % (str(site), str(script)))
+    return cmd + ["-c", code]
+
+
+def _run_probe(cmd, timeout=240, site=None):
+    """이 Python 에 torch·transformers 가 있는지 확인 → dict / 실패면 None"""
+    if site:
+        run = py_with_site(cmd, site, _probe_script_path())
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(site) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        opts = {"env": env}
+    else:
+        run = list(cmd) + ["-c", PROBE_SCRIPT]
+        opts = {}
+    try:
+        r = subprocess.run(run, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, creationflags=NOWIN)
+                           timeout=timeout, creationflags=NOWIN, **opts)
     except Exception:
         return None
     text = (r.stdout or "") + "\n" + (r.stderr or "")
@@ -343,27 +411,36 @@ def _run_probe(cmd, timeout=240):
 
 
 def check_env(model=None, force=False):
-    """Cohere 를 돌릴 수 있는지 — {"ok", "python", "why", "hint", "torch", …}
+    """Cohere 를 돌릴 수 있는지 — {"ok", "python", "why", "hint", "torch", "site", …}
 
     · 프로그램과 같은 Python 에 이미 설치돼 있으면 그것을,
-    · 아니면 `~/.shortmaker_cohere_venv` 의 Python 을 씁니다.
+    · 아니면 `~/.shortmaker_cohere_venv` 의 Python 을,
+    · venv 를 만들 수 없는 내장 파이썬이면 `~/.shortmaker_cohere_site`(--target) 를 씁니다.
     """
     key = str(venv_dir())
     with _ENV_LOCK:
         if not force and key in _ENV_CACHE:
             return dict(_ENV_CACHE[key])
     tries = []
-    vp = venv_python()
-    if vp:
-        tries.append(("venv", [str(vp)]))
-    if not FROZEN:
-        tries.append(("앱", [str(_app_python())]))
     env_py = os.environ.get("SHORTMAKER_COHERE_PYTHON")
     if env_py:
-        tries.insert(0, ("지정", [env_py]))
+        tries.append(("지정", [env_py], None))
+    vp = venv_python()
+    if vp:
+        tries.append(("venv", [str(vp)], None))
+    sd = site_dir()
+    if site_ready(sd):
+        # v2.0.4 — --target 폴더: 내장 파이썬 + sys.path 주입
+        if not FROZEN:
+            tries.append(("폴더", [str(_app_python())], str(sd)))
+        for cmd in base_python_candidates():
+            if [str(c) for c in cmd] not in ([str(c) for c in t[1]] for t in tries):
+                tries.append(("폴더", cmd, str(sd)))
+    if not FROZEN:
+        tries.append(("앱", [str(_app_python())], None))
     last = None
-    for how, cmd in tries:
-        row = _run_probe(cmd)
+    for how, cmd, site in tries:
+        row = _run_probe(cmd, site=site)
         if row is None:
             continue
         last = row
@@ -373,7 +450,10 @@ def check_env(model=None, force=False):
                    "transformers": row.get("transformers") or "",
                    "cuda": bool(row.get("cuda")),
                    "device": row.get("device") or "",
-                   "why": "", "hint": "", "venv": str(venv_dir())}
+                   "why": "", "hint": "", "venv": str(venv_dir()),
+                   "site": site or "",
+                   "path": ([str(site) + os.pathsep + str(row.get("exe") or "")]
+                            if site else [])}
             with _ENV_LOCK:
                 _ENV_CACHE[key] = dict(out)
             return out
@@ -381,7 +461,7 @@ def check_env(model=None, force=False):
     out = {"ok": False, "how": "없음", "python": "", "version": "", "torch": (last or {}).get("torch") or "",
            "transformers": (last or {}).get("transformers") or "",
            "cuda": bool((last or {}).get("cuda")), "device": (last or {}).get("device") or "",
-           "why": why, "hint": hint, "venv": str(venv_dir()),
+           "why": why, "hint": hint, "venv": str(venv_dir()), "site": str(sd) if site_ready(sd) else "",
            "missing": _missing(last)}
     with _ENV_LOCK:
         _ENV_CACHE[key] = dict(out)
@@ -486,7 +566,7 @@ def status_lines(S=None, allow_probe=True):
     head = f"{name} · 환경 설치 필요"
     tail = str(env["why"])
     tail += f" — {env['hint']}" if env.get("hint") else \
-        f" — [환경 설치]를 누르면 {env['venv']} 에 한 번에 받습니다"
+        f" — [환경 설치]를 누르면 {env.get('site') or env['venv']} 에 한 번에 받습니다"
     tail += f"\n{size} 모델은 첫 인식 때 · 기사 힌트 프롬프트 미지원 · CUDA GPU 권장"
     return head, False, tail
 
@@ -672,8 +752,14 @@ class _Worker:
         env2["PYTHONUNBUFFERED"] = "1"
         env2["HF_HUB_DISABLE_TELEMETRY"] = "1"
         env2["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"   # 진행 막대가 통신 줄을 채우지 않게
+        # v2.0.4 — --target 폴더(torch·transformers)를 워커가 찾게
+        self.site = str((env or {}).get("site") or "")
+        if self.site:
+            old = env2.get("PYTHONPATH") or ""
+            env2["PYTHONPATH"] = self.site + (os.pathsep + old if old else "")
+        self.cmd = py_with_site([self.python, "-u"], self.site, self.script)
         self.proc = subprocess.Popen(
-            [self.python, "-u", str(self.script)],
+            self.cmd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1, env=env2, **opts)
         self._reader = threading.Thread(target=self._read_stdout, daemon=True)
@@ -877,11 +963,99 @@ def _stream(cmd, say, cwd=None, timeout=None, should_stop=None):
     return (p.returncode == 0), "\n".join(tail[-6:])
 
 
+GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
+
+
+def _pip_ok(cmd):
+    """이 Python 에 pip 가 있나 — (됨?, 버전 줄)"""
+    try:
+        r = subprocess.run([str(c) for c in list(cmd) + ["-m", "pip", "--version"]],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120, creationflags=NOWIN)
+    except Exception as e:
+        return False, str(e)
+    text = ((r.stdout or "") + (r.stderr or "")).strip()
+    return (r.returncode == 0), text
+
+
+def _urlopen(url, timeout=90):
+    """SSL 인증서를 챙긴 urlopen (맥·사내망 — net_ssl 이 있으면 그것)"""
+    try:
+        import net_ssl
+        return net_ssl.urlopen(url, timeout=timeout)
+    except Exception:
+        import urllib.request
+        return urllib.request.urlopen(url, timeout=timeout)
+
+
+def ensure_pip(python, say=None, should_stop=None):
+    """pip 가 없으면 get-pip.py 로 받아 둡니다 (embeddable 파이썬 대비) — (됨?, 출력)"""
+    say = say or (lambda s: None)
+    ok, out = _pip_ok([python])
+    if ok:
+        return True, out
+    say("  pip 가 없습니다 — get-pip.py 로 pip 를 먼저 받습니다")
+    dest = Path(tempfile.gettempdir()) / "shortmaker_get-pip.py"
+    try:
+        with _urlopen(GET_PIP_URL) as r:
+            data = r.read()
+        dest.write_bytes(data)
+        say(f"  get-pip.py 를 받았습니다 ({len(data) / 1024:.0f}KB)")
+    except Exception as e:
+        msg = f"get-pip.py 를 받지 못했습니다 ({type(e).__name__}: {e})"
+        say("  " + msg)
+        return False, msg
+    ok, out = _stream([str(python), str(dest), "--no-warn-script-location",
+                       "--disable-pip-version-check"], say, should_stop=should_stop)
+    ok2, out2 = _pip_ok([python])
+    if not ok2:
+        say("  pip 를 갖추지 못했습니다 — " + (out2 or out))
+        return False, out2 or out
+    return True, out2
+
+
+def _venv_broken_reason(text):
+    """venv 만들기 실패 출력 → 사람이 읽는 한 줄 (내장 파이썬이면 런처 복사 실패)"""
+    text = str(text or "").strip()
+    low = text.lower()
+    if "venvwlauncher" in low or "venvlauncher" in low or "unable to copy" in low:
+        return "내장 파이썬에 venv 런처(venvlauncher.exe)가 없습니다"
+    if not text:
+        return "알 수 없는 이유"
+    return text.splitlines()[-1][:200]
+
+
+def _venv_capable(python):
+    """이 Python 으로 `-m venv` 를 만들 수 있나 (내장 파이썬에는 런처가 없다) — (됨?, 이유)
+
+    `python` 은 명령 목록([python3.12]) 이거나 실행 파일 경로 하나 모두 됩니다.
+    임시 폴더에 한 번 만들어 보고 지웁니다. 윈도우 설치형의 내장 파이썬은 venv 런처
+    (venvlauncher.exe·venvwlauncher.exe)가 빠져 있어 "Unable to copy '…\\venvwlauncher.exe'"
+    로 실패합니다 (v2.0.4).
+    """
+    cmd = [str(c) for c in (python if isinstance(python, (list, tuple)) else [python])]
+    tmp = Path(tempfile.mkdtemp(prefix="sm_venvtest_")) / "v"
+    try:
+        r = subprocess.run(cmd + ["-m", "venv", str(tmp)], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=300,
+                           creationflags=NOWIN)
+        text = ((r.stdout or "") + (r.stderr or "")).strip()
+        ok = (r.returncode == 0) and bool(venv_python(tmp))
+        return ok, ("" if ok else _venv_broken_reason(text))
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def install_env(say=None, should_stop=None, python=None):
-    """Cohere 환경(torch·transformers main·torchaudio …)을 venv 에 설치
+    """Cohere 환경(torch·transformers main·torchaudio …)을 설치
 
     · 처음 한 번만 하면 됩니다. torch 는 2~3GB, transformers main 은 수십 MB 입니다.
-    · already 설치돼 있으면 곧바로 {'ok': True, '이미': True} 를 돌려줍니다.
+    · 이미 설치돼 있으면 곧바로 {'ok': True, '이미': True} 를 돌려줍니다.
+    · **venv 를 만들 수 있는 Python 이면 venv 에**, 윈도우 설치형의 내장 파이썬처럼
+      venv 런처가 없으면 `~/.shortmaker_cohere_site` 에 `pip install --target` 으로 받고
+      워커를 띄울 때 그 폴더를 sys.path 맨 앞에 넣습니다 (v2.0.4).
     """
     say = say or (lambda s: None)
     env = check_env()
@@ -902,44 +1076,88 @@ def install_env(say=None, should_stop=None, python=None):
                "다시 [환경 설치]를 눌러 주세요")
         say(msg)
         return {"ok": False, "error": msg}
-    vd = venv_dir()
-    say(f"Cohere 환경을 만듭니다 — Python {ver} · 폴더 {vd}")
     if should_stop and should_stop():
         return {"ok": False, "error": "사용자가 멈춤"}
-    if not venv_python(vd):
-        ok, out = _stream(list(base) + ["-m", "venv", str(vd)], say, should_stop=should_stop)
-        if not ok or not venv_python(vd):
-            msg = f"venv 를 만들지 못했습니다 — {out}"
+    vd = venv_dir()
+    py = str(venv_python(vd) or "")
+    mode = "venv"
+    if not py:
+        say(f"Cohere 환경을 만듭니다 — Python {ver} · 폴더 {vd}")
+        able, why = _venv_capable(base)
+        if able:
+            ok, out = _stream(list(base) + ["-m", "venv", str(vd)], say, should_stop=should_stop)
+            if not ok or not venv_python(vd):
+                able = False
+                why = _venv_broken_reason(out)
+        if able and venv_python(vd):
+            py = str(venv_python(vd))
+        else:
+            # v2.0.4 — venv 를 만들 수 없는 내장 파이썬: 독립 패키지 폴더에 --target
+            mode = "site"
+            py = str(base[0])
+            sd = site_dir()
+            say("  이 Python 으로는 venv 를 만들 수 없습니다" + (f" ({why})" if why else ""))
+            say(f"  → 폴더 설치로 바꿉니다 — {py} + {sd} (sys.path 주입)")
+            try:
+                shutil.rmtree(vd, ignore_errors=True)      # 실패해 남은 반쪽 venv 정리
+            except Exception:
+                pass
+            sd.mkdir(parents=True, exist_ok=True)
+    else:
+        say(f"이미 만든 venv 를 씁니다 — {py}")
+    target = str(site_dir()) if mode == "site" else None
+    if mode == "site":
+        ok, out = ensure_pip(py, say, should_stop)
+        if not ok:
+            msg = ("이 내장 파이썬에는 pip 도 없어 Cohere 환경을 받지 못했습니다 — "
+                   f"{out}\n  수동 설치: {py} -m pip install --target \"{target}\" "
+                   + " ".join(PKGS))
             say(msg)
-            return {"ok": False, "error": msg}
-    py = str(venv_python(vd))
-    say("pip 를 최신으로 올립니다")
-    _stream([py, "-m", "pip", "install", "--upgrade", "pip", "wheel", "setuptools"],
-            say, should_stop=should_stop)
+            return {"ok": False, "error": msg, "mode": mode}
+        say("pip 를 최신으로 올립니다")
+        _stream([py, "-m", "pip", "install", "--upgrade", "--target", target,
+                 "pip", "wheel", "setuptools", "--disable-pip-version-check",
+                 "--no-warn-script-location"], say, should_stop=should_stop)
+    else:
+        say("pip 를 최신으로 올립니다")
+        _stream([py, "-m", "pip", "install", "--upgrade", "pip", "wheel", "setuptools"],
+                say, should_stop=should_stop)
+
+    def pip_install(reqs, what):
+        cmd = [py, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check",
+               "--no-warn-script-location"]
+        if target:
+            cmd += ["--target", target]
+        cmd += list(reqs)
+        ok, out = _stream(cmd, say, should_stop=should_stop)
+        if not ok:
+            msg = f"{what} 설치에 실패했습니다 — {out}"
+            say(msg)
+            return False, msg
+        return True, ""
+
     say("torch · torchaudio · accelerate · soundfile · librosa 를 받습니다 (약 2~3GB, 오래 걸립니다)")
-    ok, out = _stream([py, "-m", "pip", "install", "--upgrade"] + PKGS, say,
-                      should_stop=should_stop)
+    ok, msg = pip_install(PKGS, "torch")
     if not ok:
-        msg = f"torch 설치에 실패했습니다 — {out}"
-        say(msg)
-        return {"ok": False, "error": msg}
+        return {"ok": False, "error": msg, "mode": mode}
     req = transformers_requirement()
     say("transformers 최신판(GitHub main)을 받습니다 — Cohere 2.0 단어 타임스탬프에 필요")
-    ok, out = _stream([py, "-m", "pip", "install", "--upgrade", req], say,
-                      should_stop=should_stop)
+    ok, msg = pip_install([req], "transformers")
     if not ok:
-        msg = f"transformers 설치에 실패했습니다 — {out}"
-        say(msg)
-        return {"ok": False, "error": msg}
+        return {"ok": False, "error": msg, "mode": mode}
     clear_env_cache()
     env = check_env(force=True)
     if env["ok"]:
         where = f"GPU · {env['device']}" if env.get("cuda") else "CPU"
-        say(f"✔ Cohere 환경 준비 완료 ({where} · torch {env['torch']})")
-        return {"ok": True, "env": env}
+        say(f"✔ Cohere 환경 준비 완료 ({where} · torch {env['torch']})"
+            + (f" · 폴더 방식" if env.get("site") else ""))
+        return {"ok": True, "env": env, "mode": mode}
     msg = f"설치는 끝났지만 확인에 실패했습니다 — {env['why']}"
+    if mode == "site":
+        msg += (f"\n  받은 폴더: {target}\n  수동 확인: {py} -c \"import sys;"
+                f"sys.path.insert(0, r'{target}');import torch,transformers\"")
     say(msg)
-    return {"ok": False, "error": msg, "env": env}
+    return {"ok": False, "error": msg, "env": env, "mode": mode}
 
 
 def install_async(say=None, done=None, should_stop=None):

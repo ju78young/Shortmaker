@@ -431,7 +431,8 @@ def test_build_smoke():
     # v1.4.2 — 구간 줄의 '📝 기사' 단추 하나로 (창 안에서 .txt 도 고름)
     check("기사 넣기 단추가 화면에 있음",
           any("📝" in t for t in texts) or any("기사" in t for t in texts), str(texts)[:120])
-    check("기사로 구간 찾기 단추가 있음", any("기사로 구간 찾기" in t for t in texts))
+    check("구간 찾기 단추가 있음(예전 기사로 구간 찾기)",
+          any("구간 찾기" in t for t in texts), [t for t in texts if "찾기" in str(t)])
     check("기사 안내 문구", "기사 원고가 없습니다" in p.article_note.get(), p.article_note.get())
 
     real_nav_tk, real_nav_ttk = mode_ui.tk, mode_ui.ttk

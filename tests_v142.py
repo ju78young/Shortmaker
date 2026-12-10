@@ -165,7 +165,8 @@ def test_land_rows_and_article():
     check("창에 .txt 파일 단추", "📄 .txt 파일" in src)
     check("첫 줄은 제목으로 안내", "첫 줄은 유튜브 제목으로도 쓰입니다" in src)
     check("기사가 있으면 단추 글자가 바뀜", "_paint_article_button" in src and "📝 " in src)
-    check("구간 카드 머리에 '🔍 기사로 찾기'", 'action=("🔍 기사로 찾기", self.find_by_articles)' in src)
+    # v2.0.4 — 머리 단추는 [🔍 구간 찾기] 하나 (무엇으로 찾을지는 위 '찾기 방식' 콤보)
+    check("구간 카드 머리에 '🔍 구간 찾기'", 'action=(self.FIND_BTN, self.find_segments)' in src)
 
     # set_article → 단추 표시
     p = object.__new__(v124.make_panel().__class__)
@@ -530,7 +531,7 @@ def test_boundary_detect():
 def test_manual_fill_real_tk():
     section("9) 기사로 찾기(수동) — Auto 꺼짐 상태에서도 세 칸이 채워짐")
     src = text_of("mode_ui.py")
-    check("기사 머리에 단추", "🔍 기사로 찾기" in src)
+    check("기사 머리에 단추", "🔍 구간 찾기" in src or "FIND_BTN" in src)
     check("수동이어도 apply_articles 로 채움", "def apply_articles" in src)
     check("길이 칸도 다시 계산", "self._update_len_from_range(i)" in src)
     check("Auto 가 아니면 자동 제작은 안 함", "_auto_start" in src)

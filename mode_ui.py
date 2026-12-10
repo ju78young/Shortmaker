@@ -329,6 +329,10 @@ class LandscapePanel(tk.Frame):
         self._thumb_photos = {}
         self.article_note = tk.StringVar(value="")
         self.face_note = tk.StringVar(value="")     # v2.0.0 — 얼굴 단독 찾기 안내
+        # v2.0.4 — 찾기 방식(복합 판단 · 얼굴·화면만 · 기사 원고만) — 복합판단/얼굴단독 값에서 나옵니다
+        self.v["찾기방식"] = sv("찾기방식", "")
+        self.mode_hint = tk.StringVar(value="")
+        self._mode_guard = False
         # v1.3.2 — ▶ 1초 넘김 (느린 재생) 상태
         self.playing_text = tk.StringVar(value=lm.PLAY_LABEL_OFF)
         self._playing = False
@@ -403,7 +407,7 @@ class LandscapePanel(tk.Frame):
             _need = int(float(S.get("복합채택신호") or 2))
         except (TypeError, ValueError):
             _need = 2
-        self.v["복합판단"] = bv("복합판단", lm._b(S.get("복합판단"), False))
+        self.v["복합판단"] = bv("복합판단", lm._b(S.get("복합판단"), True))   # v2.0.4 — 기본 켬
         self.v["복합기사"] = bv("복합기사", lm._b(S.get("복합기사"), True))
         self.v["복합얼굴"] = bv("복합얼굴", lm._b(S.get("복합얼굴"), True))
         self.v["복합스튜디오"] = bv("복합스튜디오", lm._b(S.get("복합스튜디오"), True))
@@ -971,12 +975,14 @@ class LandscapePanel(tk.Frame):
     def _build_segment_card(self, parent=None):
         host = parent if parent is not None else self
         b = card(host, "구간 자르기", "기본 4개 · ＋ 로 추가",
-                 action=("🔍 기사로 찾기", self.find_by_articles))
+                 action=(self.FIND_BTN, self.find_segments))
         self._register("segment", b)
         self.b_find_head = getattr(b, "_action_btn", None)   # v2.0.0 — 글자를 바꿔 씁니다
         b.grid_columnconfigure(0, weight=1)
+        # v2.0.4 — "무엇으로 찾을지"를 맨 위에서 고릅니다 (수동 찾기·Auto 모드 공통)
+        self._build_search_mode_row(b)
         self.seg_host = tk.Frame(b, bg=CARD)
-        self.seg_host.grid(row=0, column=0, sticky="ew")
+        self.seg_host.grid(row=1, column=0, sticky="ew")
         self.seg_labels = {}
         self.seg_entries = {}
         self.art_labels = {}
@@ -986,7 +992,7 @@ class LandscapePanel(tk.Frame):
         for i in range(1, self.nseg + 1):
             self._add_seg_row(i)
         tools = _flow(b, gap=6)      # v1.4.6 — 폭이 모자라면 아래 줄로
-        tools.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(5, 0))
+        tools.grid(row=2, column=0, columnspan=8, sticky="ew", pady=(5, 0))
         self.b_add_seg = ttk.Button(tools, text="＋ 구간 추가", command=self.add_segment)
         tools.add(self.b_add_seg)
         tools.add(ttk.Button(tools, text="전체 구간", command=self.reset_range))
@@ -996,8 +1002,8 @@ class LandscapePanel(tk.Frame):
             tools.add(ttk.Button(tools, text="📄 기사 여러 개",
                                  command=self.load_articles_bundle))
         else:
-            self.b_find_tools = ttk.Button(tools, text="🔍 기사로 구간 찾기",
-                                           command=self.find_by_articles)
+            self.b_find_tools = ttk.Button(tools, text=self.FIND_BTN,
+                                           command=self.find_segments)
             tools.add(self.b_find_tools)
             tools.add(ttk.Button(tools, text="📄 기사 여러 개",
                                  command=self.load_articles_bundle))
@@ -1006,16 +1012,16 @@ class LandscapePanel(tk.Frame):
                               bg=CARD, fg=TEXT, font=F_SMALL, pady=1))
         self._build_adv_group(b)
         tk.Label(b, textvariable=self.seg_hint, bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
-                 justify="left").grid(row=3, column=0, sticky="ew", pady=(3, 0))
+                 justify="left").grid(row=4, column=0, sticky="ew", pady=(3, 0))
         self.l_art_note = tk.Label(b, textvariable=self.article_note, bg=CARD, fg=ACCENT,
                                    font=F_SMALL, anchor="w", justify="left")
-        self.l_art_note.grid(row=4, column=0, sticky="ew")
+        self.l_art_note.grid(row=5, column=0, sticky="ew")
         self.l_found = tk.Label(b, textvariable=self.found_text, bg=CARD, fg=ACCENT,
                                 font=F_SMALL, anchor="w", justify="left")
-        self.l_found.grid(row=5, column=0, sticky="ew")
+        self.l_found.grid(row=6, column=0, sticky="ew")
         self.l_face_only = tk.Label(b, textvariable=self.face_note, bg=CARD, fg=MUTED,
                                     font=F_SMALL, anchor="w", justify="left")
-        self.l_face_only.grid(row=6, column=0, sticky="ew")
+        self.l_face_only.grid(row=7, column=0, sticky="ew")
         for var, lb in ((self.article_note, self.l_art_note), (self.found_text, self.l_found)):
             var.trace_add("write", lambda *_a, lb=lb, var=var: self._hide_if_empty(lb, var))
             try:
@@ -1035,7 +1041,7 @@ class LandscapePanel(tk.Frame):
         접혀 있어도 값은 그대로 적용되고 설정.ini 에 저장됩니다.
         """
         box = tk.Frame(parent, bg=CARD)
-        box.grid(row=2, column=0, sticky="ew", pady=(3, 0))
+        box.grid(row=3, column=0, sticky="ew", pady=(3, 0))
         self.adv_box = box
         self.b_adv = ttk.Button(box, text=self.ADV_CLOSED, command=self.toggle_adv)
         self.b_adv.pack(fill="x")
@@ -1113,13 +1119,136 @@ class LandscapePanel(tk.Frame):
             pass
 
     # ------------------------------------------------------------ v2.0.0 얼굴만으로 찾기
-    FIND_FACE_TEXT = "🔍 얼굴로 구간 찾기"
-    FIND_ARTICLE_TEXT = "🔍 기사로 구간 찾기"
-    FIND_FACE_HEAD = "🔍 얼굴로 찾기"
-    FIND_ARTICLE_HEAD = "🔍 기사로 찾기"
+    #   v2.0.4 — 찾기 단추는 늘 **🔍 구간 찾기** 하나입니다(무엇으로 찾을지는 위 "찾기 방식"에서 고름)
+    FIND_BTN = "🔍 구간 찾기"
+    FIND_FACE_TEXT = "🔍 구간 찾기"          # (예전 '🔍 얼굴로 구간 찾기')
+    FIND_ARTICLE_TEXT = "🔍 구간 찾기"       # (예전 '🔍 기사로 구간 찾기')
+    FIND_FACE_HEAD = "🔍 구간 찾기"          # (예전 '🔍 얼굴로 찾기' — 카드 머리 파란 단추)
+    FIND_ARTICLE_HEAD = "🔍 구간 찾기"       # (예전 '🔍 기사로 찾기' — 카드 머리 파란 단추)
+    # v2.0.4 — 상단 '찾기 방식' 세 가지 (복합판단 · 얼굴단독 설정과 바로 연동)
+    FIND_MODES = ("복합 판단 (기사+얼굴+화면)", "얼굴·화면만 (기사 없이)", "기사 원고만")
+    FIND_MODE_COMPLEX, FIND_MODE_FACE, FIND_MODE_ARTICLE = FIND_MODES
+    FIND_MODE_HINTS = {
+        FIND_MODES[0]: "복합 판단 — 기사·얼굴·스튜디오·끝 멘트를 함께 보고, 켠 신호 중 정한 개수 이상 맞으면 잡습니다",
+        FIND_MODES[1]: "얼굴·화면만 — 기사 원고 없이 등록한 아나운서 얼굴·화면 신호만으로 잡습니다",
+        FIND_MODES[2]: "기사 원고만 — 기사 문장으로만 잡습니다 (얼굴·화면 신호는 쓰지 않음)",
+    }
     FACE_ONLY_HINT = (
         "기사 원고를 한 줄도 넣지 않아도 됩니다 — 등록한 아나운서 얼굴이 나오면 시작, "
         "현장 화면 뒤 다시 나오면 끝 바로 직전에서 잘라 리포트를 채웁니다.")
+
+    def _build_search_mode_row(self, parent):
+        """구간 카드 맨 윗줄 — [찾기 방식] 콤보 (v2.0.4)
+
+        무엇으로 구간을 찾을지(복합 판단 / 얼굴·화면만 / 기사 원고만)를 카드 맨 위에서
+        고릅니다. 고르는 즉시 복합판단·얼굴단독 값과 설정.ini 가 함께 바뀌어,
+        수동 [🔍 구간 찾기] 와 Auto 모드가 같은 방식으로 동작합니다.
+        """
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=0, column=0, columnspan=8, sticky="ew", pady=(0, 4))
+        self.mode_box = box
+        row = _flow(box, gap=6)
+        row.pack(fill="x")
+        row.add(tk.Label(row, text="찾기 방식", bg=CARD, fg=HEAD, font=F_BOLD))
+        self.cb_mode = ttk.Combobox(row, textvariable=self.v["찾기방식"],
+                                    values=list(self.FIND_MODES), state="readonly",
+                                    font=F_SMALL, width=(22 if self._compact else 28))
+        row.add(self.cb_mode)
+        try:
+            self.cb_mode.bind("<<ComboboxSelected>>", lambda _e: self._on_search_mode_change())
+        except Exception:
+            pass
+        # 안내는 콤보 아래 줄에 (3단 좁은 칸에서도 카드 밖으로 넘치지 않게 줄바꿈)
+        self.l_mode = tk.Label(box, textvariable=self.mode_hint, bg=CARD, fg=MUTED,
+                               font=F_SMALL, anchor="w", justify="left")
+        self.l_mode.pack(fill="x", pady=(2, 0))
+        try:
+            uw.bind_wrap(self.l_mode, margin=40, lo=200)
+        except Exception:
+            pass
+        try:
+            self.v["찾기방식"].trace_add("write", lambda *_a: self._on_search_mode_change())
+        except Exception:
+            pass
+        self._refresh_mode_label(force=True)
+
+    def search_mode(self):
+        """화면의 '찾기 방식' — FIND_MODES 중 하나 (없으면 지금 설정값에서)"""
+        try:
+            v = str(self.v["찾기방식"].get() or "").strip()
+        except Exception:
+            v = ""
+        return v if v in self.FIND_MODES else self._mode_from_settings()
+
+    def _mode_from_settings(self):
+        """복합판단·얼굴단독 값 → 찾기 방식 (기존 설정.ini 와 100% 호환)"""
+        try:
+            if bool(self.v["복합판단"].get()):
+                return self.FIND_MODE_COMPLEX
+            if bool(self.v["얼굴단독"].get()):
+                return self.FIND_MODE_FACE
+        except Exception:
+            pass
+        return self.FIND_MODE_ARTICLE
+
+    def _refresh_mode_label(self, force=False):
+        """설정값 → 콤보 글자·안내 (다른 체크를 켜고 끌 때도 따라 바뀌게)"""
+        if getattr(self, "_mode_guard", False) and not force:
+            return
+        want = self._mode_from_settings()
+        try:
+            cur = str(self.v["찾기방식"].get() or "")
+        except Exception:
+            cur = ""
+        if force or cur != want:
+            self._mode_guard = True
+            try:
+                self.v["찾기방식"].set(want)
+            finally:
+                self._mode_guard = False
+        try:
+            self.mode_hint.set(self.FIND_MODE_HINTS.get(want, ""))
+        except Exception:
+            pass
+
+    def _on_search_mode_change(self):
+        """콤보에서 방식을 고르면 → 복합판단 · 얼굴단독 값과 설정.ini 를 함께 바꿉니다"""
+        if getattr(self, "_mode_guard", False):
+            return
+        label = self.search_mode()
+        self._mode_guard = True
+        try:
+            self.v["복합판단"].set(label == self.FIND_MODE_COMPLEX)
+            self.v["얼굴단독"].set(label == self.FIND_MODE_FACE)
+        finally:
+            self._mode_guard = False
+        try:
+            self.mode_hint.set(self.FIND_MODE_HINTS.get(label, ""))
+        except Exception:
+            pass
+        try:
+            lm.save_land_settings({"복합판단": label == self.FIND_MODE_COMPLEX,
+                                   "얼굴단독": label == self.FIND_MODE_FACE})
+        except Exception:
+            pass
+        try:
+            self.app.log(f"  · 찾기 방식 — {label}")
+        except Exception:
+            pass
+        self._refresh_mode_label()
+
+    def find_segments(self, auto_start=False, prewords=None):
+        """[🔍 구간 찾기] — 위에서 고른 '찾기 방식'대로 찾습니다 (v2.0.4)
+
+        ① 복합 판단 — 기사·얼굴·스튜디오·끝 멘트 중복 체크 (기사가 없으면 얼굴·화면으로)
+        ② 얼굴·화면만 — 기사 원고 없이 등록한 얼굴·화면 신호로
+        ③ 기사 원고만 — 순수 기사 텍스트 매칭
+        """
+        mode = self.search_mode()
+        if mode == self.FIND_MODE_FACE:
+            return self.find_by_face(auto_start=auto_start)
+        return self.find_by_articles(auto_start=auto_start, prewords=prewords,
+                                     face_only=(mode == self.FIND_MODE_FACE))
 
     def _build_face_only_line(self, row):
         """[☐ 기사 없이 얼굴로만 찾기] 최소 [60]초 [☐ 찾은 만큼 늘리기] — 찾기 단추 옆 한 줄 (v2.0.0)"""
@@ -1153,7 +1282,31 @@ class LandscapePanel(tk.Frame):
                 "최소": max(5.0, min(600.0, mn)),
                 "늘리기": bool(self.v["얼굴단독늘리기"].get())}
 
+    def _make_find_exclusive(self, keep):
+        """복합 판단과 얼굴·화면만은 함께 켜지지 않게 — 마지막에 켠 쪽을 살립니다 (v2.0.4)
+
+        둘 다 켜지면 실제 동작은 얼굴·화면만(얼굴단독)이라 화면의 '찾기 방식'과
+        값이 어긋나 보입니다. 사용자가 직접 켜고 끔 때만 서로를 끄고,
+        예전 설정.ini 에 둘 다 켜져 있던 경우는 그대로 둡니다(처음에는 둘 다 인정).
+        """
+        if getattr(self, "_mode_guard", False):
+            return
+        try:
+            if not (bool(self.v["얼굴단독"].get()) and bool(self.v["복합판단"].get())):
+                return
+            self._mode_guard = True
+            try:
+                if keep == "얼굴":
+                    self.v["복합판단"].set(False)
+                else:
+                    self.v["얼굴단독"].set(False)
+            finally:
+                self._mode_guard = False
+        except Exception:
+            pass
+
     def _on_face_only_change(self):
+        self._make_find_exclusive("얼굴")
         self._sync_face_only()
         try:
             if self._face_opt_job is not None:
@@ -1214,6 +1367,7 @@ class LandscapePanel(tk.Frame):
             self.l_face_only.grid() if note else self.l_face_only.grid_remove()
         except Exception:
             pass
+        self._refresh_mode_label()          # v2.0.4 — 찾기 방식 콤보도 함께
 
     # ------------------------------------------------------------ v2.0.0 드라이브 자동 복사
     def drive_options(self):
@@ -1748,6 +1902,7 @@ class LandscapePanel(tk.Frame):
 
     def _on_combo_change(self):
         """값을 바꾸면 안내 줄을 갱신하고 0.7초 뒤 설정.ini 에 저장 (v2.0.3)"""
+        self._make_find_exclusive("복합")
         self._sync_combo()
         try:
             if self._combo_job is not None:
@@ -1775,6 +1930,7 @@ class LandscapePanel(tk.Frame):
 
     def _sync_combo(self):
         """켜고 끈 상태·안내를 화면에 반영 (v2.0.3)"""
+        self._refresh_mode_label()          # v2.0.4 — 찾기 방식 콤보도 함께
         try:
             on = bool(self.v["복합판단"].get())
             for _key, cb in getattr(self, "combo_signal_cbs", []):
@@ -3415,12 +3571,22 @@ class LandscapePanel(tk.Frame):
         self._update_seg_labels()
 
     def segment_settings(self):
-        """화면의 구간 5칸만 → 설정 모양 dict (파일을 읽지 않아 빠름)"""
+        """화면의 구간 칸 → 설정 모양 dict (파일을 읽지 않아 빠름)
+
+        v2.0.4 — 화면에 없는 9~20번 키도 False/빈 값으로 채웁니다.
+        (예전에는 구간이 8개뿐이면 `구간9사용` 키가 없어 KeyError: '구간9사용' 이 났습니다)
+        """
         S = {}
-        for i in self._seg_ids():
-            S[f"구간{i}사용"] = bool(self.v[f"s{i}_on"].get())
-            S[f"구간{i}시작"] = self.v[f"s{i}_start"].get().strip()
-            S[f"구간{i}끝"] = self.v[f"s{i}_end"].get().strip()
+        ids = set(self._seg_ids())
+        for i in range(1, NSEG_MAX + 1):
+            if i in ids:
+                S[f"구간{i}사용"] = bool(self.v[f"s{i}_on"].get())
+                S[f"구간{i}시작"] = self.v[f"s{i}_start"].get().strip()
+                S[f"구간{i}끝"] = self.v[f"s{i}_end"].get().strip()
+            else:
+                S.setdefault(f"구간{i}사용", False)
+                S.setdefault(f"구간{i}시작", "")
+                S.setdefault(f"구간{i}끝", "")
         return S
 
     def segments(self, total=None):
@@ -4606,8 +4772,8 @@ class LandscapePanel(tk.Frame):
         style = {v: k for k, v in STYLE_LABELS.items()}.get(self.v["style"].get(), "박스")
         S = lm.load_land_settings()
         segs = self.segment_settings()
-        first = next((segs[f"구간{i}시작"] for i in range(1, NSEG_MAX + 1)
-                      if segs[f"구간{i}사용"]), "")
+        first = next((str(segs.get(f"구간{i}시작") or "") for i in range(1, NSEG_MAX + 1)
+                      if segs.get(f"구간{i}사용")), "")
         try:
             first_sec = lm.parse_timecode(first) if first else 0.0
         except ValueError:
@@ -4634,7 +4800,11 @@ class LandscapePanel(tk.Frame):
             "썸네일": getattr(self.app, "thumb_file", "") or "",
             "NLE내보내기": bool(getattr(self, "v_nle", None) and self.v_nle.get()),
         })
-        S.update(segs)
+        # v2.0.4 — 화면에 있는 구간 줄만 덮어씁니다 (화면에 없는 9~20번 값은 그대로)
+        for _i in self._seg_ids():
+            S[f"구간{_i}사용"] = segs[f"구간{_i}사용"]
+            S[f"구간{_i}시작"] = segs[f"구간{_i}시작"]
+            S[f"구간{_i}끝"] = segs[f"구간{_i}끝"]
         # v1.5.1 — 첫 구간 오프닝 규칙도 설정.ini 에 남깁니다
         rule = self.opening_rule()
         S["첫구간규칙"] = bool(rule["켜기"])

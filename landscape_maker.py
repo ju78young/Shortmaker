@@ -85,7 +85,8 @@ DEFAULT = {
     # v2.0.0 — 제작이 끝나면 구글 드라이브로 자동 복사 (폴더 ID·URL·이름)
     "드라이브자동복사": False, "드라이브폴더": "Shortmaker 완성",
     # v2.0.3 — 복합 판단(중복 체크) — 켜 둔 신호를 함께 따져 구간을 확정합니다
-    "복합판단": False,
+    #   v2.0.4 — '찾기 방식' 기본값(① 복합 판단)에 맞춰 기본을 켬으로 바꿈
+    "복합판단": True,
     "복합기사": True, "복합얼굴": True, "복합스튜디오": True, "복합끝멘트": True,
     "복합채택신호": 2, "복합보조유사도": 28.0, "복합끝멘트문구": "",
     # v2.0.3 — 파란 배경 단신 화면: 자르지 않고 직전 리포트 끝 경계로 씁니다 (기본 켬)
@@ -236,6 +237,13 @@ def load_land_settings(path=None, base=None):
             S[f"구간{i}사용"] = _b(S.get(f"구간{i}사용"), False)
             for w in ("시작", "끝"):
                 S[f"구간{i}{w}"] = str(S.get(f"구간{i}{w}") or "").strip()
+    # v2.0.4 — 9~20번 키는 **항상** 있습니다 (KeyError: '구간9사용')
+    #   설정.ini 에 없어도 False/빈 값으로 채워 두어, 구간을 20개까지 늘렸을 때
+    #   Auto 모드·찾기·저장 어느 곳에서도 S["구간9사용"] 같은 직접 읽기가 안전합니다.
+    for _i in range(1, MAX_SEGMENTS_FACE + 1):
+        S.setdefault(f"구간{_i}사용", _b(DEFAULT.get(f"구간{_i}사용"), False))
+        for _w in ("시작", "끝"):
+            S.setdefault(f"구간{_i}{_w}", "")
     if not any(str(S.get(f"구간{i}{w}") or "").strip()
                for i in range(1, MAX_SEGMENTS + 1) for w in ("시작", "끝")):
         # 예전 설정 — 구간사작/구간끝(초) 을 그대로 구간1 로
@@ -1680,7 +1688,7 @@ def analysis_config(S=None):
             "얼굴유사도": num("얼굴유사도", 36.3, 20.0, 90.0) / 100.0,
 
             # v2.0.3 — 복합 판단(중복 체크)
-            "복합판단": _b(S.get("복합판단"), False),
+            "복합판단": _b(S.get("복합판단"), True),
             "복합기사": _b(S.get("복합기사"), True),
             "복합얼굴": _b(S.get("복합얼굴"), True),
             "복합스튜디오": _b(S.get("복합스튜디오"), True),

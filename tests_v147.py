@@ -44,10 +44,10 @@ def text_of(path):
 def test_version_docs():
     section("1) 버전 v1.4.7 · 문서")
     check("APP_VERSION = 1.4.7 이상", sm.APP_VERSION in ("1.4.7", "1.4.8", "1.4.9", "1.5.0", "1.5.1",
-                                             "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3"), sm.APP_VERSION)
+                                             "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), sm.APP_VERSION)
     import build_installer as bi
     check("빌드 버전 1.4.7 이상", bi.VERSION in ("1.4.7", "1.4.8", "1.4.9", "1.5.0", "1.5.1",
-                                        "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3"), bi.VERSION)
+                                        "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), bi.VERSION)
     check("README 에 v1.4.7", "v1.4.7" in text_of("README.md"))
     check("사용법에 v1.4.7", "v1.4.7" in text_of("사용법.txt"))
     check("버전 이력에 v1.4.7", "v1.4.7" in text_of("docs/version-history.md"))
@@ -307,11 +307,11 @@ def test_screen():
             for info in app._cards_ui.get("segment", []):
                 for ch in info["head"].winfo_children():
                     if ch.winfo_class() in ("Button", "TButton", "Label") and \
-                            "기사로 찾기" in str(ch.cget("text") if hasattr(ch, "cget") else ""):
+                            "구간 찾기" in str(ch.cget("text") if hasattr(ch, "cget") else ""):
                         btn = ch
-            check(f"{layout}단 [기사로 찾기] 단추가 있음", btn is not None)
+            check(f"{layout}단 [구간 찾기] 단추가 있음", btn is not None)
             if btn is not None:
-                check(f"{layout}단 [기사로 찾기] 칸 안에 들어옴",
+                check(f"{layout}단 [구간 찾기] 칸 안에 들어옴",
                       btn.winfo_rootx() + btn.winfo_width()
                       <= btn.master.winfo_rootx() + btn.master.winfo_width() + 1,
                       f"{btn.winfo_rootx() + btn.winfo_width()} / "

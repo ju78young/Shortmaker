@@ -39,7 +39,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -83,8 +83,11 @@ APP_DIRS = ["글꼴", "배경", "프리셋", "오픈소스_라이선스", "docs"
 APP_EMPTY = ["입력", "완성", "처리완료"]
 
 # 내장 파이썬에서 덜어 낼 것 (디버그 심볼·헤더·예제 — 실행에는 쓰이지 않음)
+#   v2.0.4 — 'Lib/venv/scripts/nt' 는 **남깁니다**. 그 안의 venvlauncher.exe·venvwlauncher.exe 가
+#            없으면 `python -m venv` 가 "Unable to copy '…\\venvwlauncher.exe'" 로 실패해
+#            Cohere 환경(venv)을 만들 수 없습니다 (200KB 정도입니다).
 STRIP_DIRS = ["include", "libs", "Lib/test", "Lib/idlelib", "Lib/turtledemo", "Lib/lib2to3",
-              "Lib/venv/scripts/nt", "tcl/tix8.4.3", "tcl/nmake",
+              "tcl/tix8.4.3", "tcl/nmake",
               "tcl/tcl8.6/demos", "tcl/tk8.6/demos"]
 STRIP_GLOBS = ("**/*.pdb", "tcl/*.lib", "tcl/*Config.sh")
 
@@ -659,6 +662,10 @@ def verify(exe: Path) -> bool:
             "python/tcl/tcl8.6/init.tcl", "python/tcl/tk8.6/tk.tcl",
             "python/Lib/tkinter/__init__.py", "python/Lib/site-packages/PIL/__init__.py",
             "python/Lib/site-packages/pip/__init__.py",
+            # v2.0.4 — venv 런처가 있어야 Cohere 환경(venv)을 만들 수 있습니다
+            #   (내장 파이썬은 Lib/venv/scripts/nt/python.exe 가 런처 — 이게 없으면
+            #    venv 가 venvwlauncher.exe 를 찾다가 "Unable to copy …" 로 실패합니다)
+            "python/Lib/venv/scripts/nt/python.exe",
             "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "youtube_panel.py",
             "landscape_maker.py", "cohere_stt.py",
             "live_stt.py", "studio_detect.py", "help_ui.py",

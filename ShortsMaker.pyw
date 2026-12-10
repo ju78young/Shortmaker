@@ -6518,21 +6518,29 @@ class App:
             self.log(f"※ 기사 원고를 읽지 못했습니다: {e}")
             has_articles = False
         # v2.0.0 — 기사가 없어도 '얼굴로만 찾기'가 켜져 있으면 얼굴로 구간을 찾습니다
+        # v2.0.4 — '찾기 방식' 콤보(복합 판단/얼굴·화면만/기사 원고만)를 그대로 따릅니다
         face_only = False
+        combo = False
+        find_mode = ""
         try:
-            face_only = bool(self.land_panel is not None
-                             and self.land_panel.v["얼굴단독"].get())
+            if self.land_panel is not None:
+                face_only = bool(self.land_panel.v["얼굴단독"].get())
+                combo = bool(self.land_panel.combo_options()["사용"])
+                find_mode = str(self.land_panel.search_mode())
         except Exception:
-            face_only = False
+            face_only, combo, find_mode = False, False, ""
         if self.land_panel is not None and (self.mode == "land" or has_articles):
             if has_articles and self.mode != "land":
                 self.set_mode("land")            # Auto 모드 — 기사가 있으면 16:9 기사 흐름
             self.land_panel.set_video(path)      # 원본 영상 칸에 이 파일을 잡습니다
             self.show_duration()
-            action = watcher.plan_action("land", has_articles, face_only=face_only)
+            action = watcher.plan_action("land", has_articles, face_only=face_only,
+                                         combo=combo)
+            if find_mode:
+                self.log(f"  · 찾기 방식 — {find_mode}")
             self.log(f"  · Auto 모드: {path.name} — "
                      + {"land_articles": "기사로 구간 찾기",
-                        "land_face": "얼굴만으로 구간 찾기",
+                        "land_face": "얼굴·화면으로 구간 찾기",
                         "land_default": "16:9 제작"}.get(action, action))
             self.set_auto_status(
                 "처리 중",

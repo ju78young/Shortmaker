@@ -57,9 +57,9 @@ def no_overlap(rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.0 · 문서 · 릴리즈 노트 · 설정.ini 새 키")
-    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3"), bi.VERSION)
+    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 제목 v2.0.x", "v2.0." in text_of("README.md").splitlines()[0],
           text_of("README.md").splitlines()[0])
@@ -671,18 +671,21 @@ def test_screen():
         check("늘리기 체크 기본 켜짐", bool(p.v["얼굴단독늘리기"].get()) is True)
         check("늘리기 글자", p.cb_face_grow.cget("text") == "찾은 만큼 늘리기",
               p.cb_face_grow.cget("text"))
-        check("기본 단추 글자(머리)", p.b_find_head.cget("text") == "🔍 기사로 찾기",
+        # v2.0.4 — 단추는 [🔍 구간 찾기] 하나 (무엇으로 찾을지는 위 '찾기 방식' 콤보)
+        check("기본 단추 글자(머리)", p.b_find_head.cget("text") == "🔍 구간 찾기",
               p.b_find_head.cget("text"))
-        check("기본 단추 글자(도구줄)", p.b_find_tools.cget("text") == "🔍 기사로 구간 찾기",
+        check("기본 단추 글자(도구줄)", p.b_find_tools.cget("text") == "🔍 구간 찾기",
               p.b_find_tools.cget("text"))
         made = shot(p.cb_face_only.master, "1_가로_얼굴단독_옵션줄.png")
         check("사진 — 얼굴 단독 옵션 줄", bool(made) and made.is_file() and made.stat().st_size > 800)
         # 켜면 글자·안내
         p.v["얼굴단독"].set(True)
         pump(root, 12)
-        check("켜면 머리 단추가 얼굴로", p.b_find_head.cget("text") == "🔍 얼굴로 찾기",
+        # v2.0.4 — 체크를 켜면 '찾기 방식' 콤보가 ② 로 따라 바뀝니다 (단추 이름은 그대로)
+        check("켜면 찾기 방식이 얼굴·화면만", p.search_mode() == p.FIND_MODE_FACE, p.search_mode())
+        check("켜면 머리 단추 그대로", p.b_find_head.cget("text") == "🔍 구간 찾기",
               p.b_find_head.cget("text"))
-        check("켜면 도구줄 단추가 얼굴로", p.b_find_tools.cget("text") == "🔍 얼굴로 구간 찾기",
+        check("켜면 도구줄 단추 그대로", p.b_find_tools.cget("text") == "🔍 구간 찾기",
               p.b_find_tools.cget("text"))
         check("안내 줄 보임", p.l_face_only.winfo_ismapped() == 1)
         check("안내 글자", "얼굴" in p.face_note.get(), p.face_note.get())

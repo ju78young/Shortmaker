@@ -74,9 +74,9 @@ def _words(rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.3 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.0.3", sm.APP_VERSION == "2.0.3", sm.APP_VERSION)
+    check("APP_VERSION = 2.0.3 이상", sm.APP_VERSION in ("2.0.3", "2.0.4"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.3", bi.VERSION == "2.0.3", bi.VERSION)
+    check("빌드 버전 2.0.3 이상", bi.VERSION in ("2.0.3", "2.0.4"), bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
     check("설치형 파일 목록에 help_ui", "help_ui.py" in bi.APP_FILES, bi.APP_FILES[:6])
@@ -100,11 +100,12 @@ def test_version_docs():
                       ("수어", "수어 통역사"), ("수동 설치", "수동 설치")):
         check(f"버전 이력 — {why}", need in vh, need)
     readme = text_of("README.md")
-    check("README 제목 v2.0.3", readme.splitlines()[0].rstrip().endswith("v2.0.3"),
+    check("README 제목 v2.0.3 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.3", "v2.0.4")),
           readme.splitlines()[0])
     check("README v2.0.3 절", "## v2.0.3" in readme)
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.0.3", "v2.0.3 사용법" in usage.splitlines()[0], usage.splitlines()[0])
+    check("사용법 제목 v2.0.3 이상", ("v2.0.3 사용법" in usage.splitlines()[0]
+                                   or "v2.0.4 사용법" in usage.splitlines()[0]), usage.splitlines()[0])
     for need, why in (("복합 판단", "복합 판단"), ("파란 배경 단신", "파란 배경"),
                       ("수동 설치", "수동 설치")):
         check(f"사용법 — {why}", need in usage, need)
@@ -113,7 +114,8 @@ def test_version_docs():
                 "복합채택신호", "복합보조유사도", "파랑단신", "파랑기준"):
         check(f"설정.ini 기본값 — {key}", key in ini, key)
     cfg = lm.analysis_config({})
-    check("기본 복합판단 꺼짐", cfg["복합판단"] is False, cfg["복합판단"])
+    # v2.0.4 — 찾기 방식 기본값이 ① 복합 판단이라 기본이 켜짐
+    check("기본 복합판단 켜짐", cfg["복합판단"] is True, cfg["복합판단"])
     check("기본 파랑단신 켜짐", cfg["파랑단신"] is True, cfg["파랑단신"])
     check("기본 채택 신호 2개", cfg["복합채택신호"] == 2, cfg["복합채택신호"])
     check("기본 보조 유사도 28%", abs(cfg["복합보조유사도"] - 0.28) < 1e-6,
