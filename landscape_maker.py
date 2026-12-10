@@ -84,6 +84,12 @@ DEFAULT = {
     "얼굴단독": False, "얼굴최소길이": 60.0, "얼굴최대길이": 300.0, "얼굴단독늘리기": True,
     # v2.0.0 — 제작이 끝나면 구글 드라이브로 자동 복사 (폴더 ID·URL·이름)
     "드라이브자동복사": False, "드라이브폴더": "Shortmaker 완성",
+    # v2.0.3 — 복합 판단(중복 체크) — 켜 둔 신호를 함께 따져 구간을 확정합니다
+    "복합판단": False,
+    "복합기사": True, "복합얼굴": True, "복합스튜디오": True, "복합끝멘트": True,
+    "복합채택신호": 2, "복합보조유사도": 28.0, "복합끝멘트문구": "",
+    # v2.0.3 — 파란 배경 단신 화면: 자르지 않고 직전 리포트 끝 경계로 씁니다 (기본 켬)
+    "파랑단신": True, "파랑기준": 55.0,
     # v1.5.6 — AUTO(폴더 감시)에서 녹화 중 실시간 받아쓰기
     "실시간받아쓰기": True,
 }
@@ -1114,7 +1120,9 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     # 3d) 스튜디오(앵커) 화면 경계 보정 (v1.5.6)
     #   리포트가 끝나면 늘 스튜디오 화면으로 돌아옵니다. 기사 끝은 **스튜디오로 바뀍는 순간 직전**,
     #   다음 기사 시작은 **앵커가 소개하는 스튜디오 화면부터** 맞춥니다.
-    if cfg["스튜디오보정"] and any(f.get("찾음") for f in found) \
+    #   v2.0.3 — 복합 판단에서 '스튜디오(앵커) 감지'를 켜 두면 단독 옵션이 꺼져 있어도 함께 씁니다.
+    use_studio = bool(cfg["스튜디오보정"] or (cfg["복합판단"] and cfg["복합스튜디오"]))
+    if use_studio and any(f.get("찾음") for f in found) \
             and not (should_stop and should_stop()):
         if on_stage:
             try:
@@ -1138,7 +1146,9 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
         ok = [f for f in found if f.get("찾음")]
     # 3e) 아나운서 얼굴 앵커 (v1.5.7) — 등록한 얼굴이 나오면 시작, 다시 나오면 끝 버로 직전
     #   cv2·모델·등록 사진이 없으면 아무것도 하지 않고 위 스튜디오 보정 결과를 그대로 씁니다.
-    if cfg["얼굴인식"] and any(f.get("찾음") for f in found) \
+    #   v2.0.3 — 복합 판단에서 '얼굴 인식'을 켜 두면 단독 옵션이 꺼져 있어도 함께 씁니다.
+    use_face = bool(cfg["얼굴인식"] or (cfg["복합판단"] and cfg["복합얼굴"]))
+    if use_face and any(f.get("찾음") for f in found) \
             and not (should_stop and should_stop()):
         try:
             import face_anchor as fa
@@ -1167,10 +1177,38 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
         except Exception as e:
             if progress:
                 progress(f"아나운서 얼굴 인식을 건너뜁니다: {e}")
+    # 3f) 복합 판단(중복 체크) — 켜 둔 신호를 함께 따져 채택·보충 (v2.0.3)
+    combo_lines = []
+    if cfg["복합판단"] and not (should_stop and should_stop()):
+        if on_stage:
+            try:
+                on_stage("🧩 복합 판단 중", "기사·얼굴·스튜디오·끝 멘트를 함께 확인")
+            except Exception:
+                pass
+        t0 = time.time()
+        try:
+            ctx = combo_context(ffmpeg, video, S, total=total, progress=progress,
+                                should_stop=should_stop)
+            found, combo_lines = combo_apply(found, ctx, ffmpeg=ffmpeg, video=video,
+                                             words=words, total=total, progress=progress,
+                                             should_stop=should_stop)
+            times["복합 판단"] = time.time() - t0
+        except Exception as e:
+            times["복합 판단"] = time.time() - t0
+            combo_lines = [f"  · 복합 판단을 건너뜁니다: {e}"]
+            if progress:
+                progress(combo_lines[0])
     # 4) 신뢰도 판정 — 자동 업로드를 해도 되는 구간인지 (v1.5.0)
     found, reviews = art.judge_found(found, lower=cfg["일치하한"], min_len=cfg["최소길이"],
                                      max_len=cfg["최대길이"], video=video,
                                      min_report_sec=min_rep, max_report_sec=max_rep)
+    if cfg["복합판단"]:
+        # v2.0.3 — 신호 두 개 이상이 맞은 구간은 '검토 필요'에서 빼고 자동 진행으로 되돌립니다
+        before = len(reviews)
+        reviews = combo_override_reviews(found, reviews)
+        if progress and len(reviews) != before:
+            progress(f"복합 판단: 신호가 맞은 구간 {before - len(reviews)}개를 자동 진행으로 "
+                     "되돌렸습니다")
     if progress:
         ok = [f for f in found if f.get("찾음")]
         for line in found_report_lines(found, source="기사"):
@@ -1204,6 +1242,9 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                      fa=(f" [7. 얼굴 {float(times['얼굴']):.1f}초]"
                          if times.get("얼굴") else ""),
                      tot=time.time() - t_all, two=two_step))
+        if times.get("복합 판단"):
+            progress(f"복합 판단(중복 체크)에 {float(times['복합 판단']):.1f}초 걸렸습니다 "
+                     f"— 켠 신호: {', '.join(art.combo_signals(cfg))}")
     return found
 
 
@@ -1228,8 +1269,12 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
     limit = int(limit or cfg["얼굴최대리포트"] or fa.FACE_MAX_REPORTS)
     limit = max(1, min(int(fa.FACE_MAX_REPORTS), limit))
     st = fa.engine_state(base)
-    if not st.get("준비"):
+    combo = bool(cfg["복합판단"] and cfg["복합스튜디오"])
+    if not st.get("준비") and not combo:
         raise RuntimeError(st.get("안내") or "아나운서 얼굴 인식을 쓸 수 없습니다.")
+    if not st.get("준비") and progress:
+        progress("아나운서 얼굴을 쓸 수 없습니다 — 복합 판단의 화면(스튜디오·파란 단신) "
+                 "신호로 리포트를 찾아봅니다")
     if not ffmpeg:
         raise RuntimeError("ffmpeg 가 없어 영상을 훑을 수 없습니다.")
     if not total:
@@ -1248,7 +1293,21 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
         ffmpeg, video, total=total, t0=t0, min_len=cfg["얼굴최소길이"],
         max_len=cfg["얼굴최대길이"], fps=cfg["얼굴스캔간격"], base=base,
         detector=detector, embedder=embedder, refs=refs, threshold=cfg["얼굴유사도"],
-        limit=limit, refine=refine, progress=progress, should_stop=should_stop)
+        limit=limit, refine=refine, progress=progress, should_stop=should_stop,
+        companion=(cfg["복합보조유사도"] if cfg["복합판단"] else None),
+        classify=cfg["파랑단신"], blue_min=cfg["파랑기준"], min_share=cfg["스튜디오비중"])
+    if not reports and combo and not (should_stop and should_stop()):
+        # v2.0.3 — 얼굴로 못 찾았으면 화면(파란 단신 앞 리포트)만으로 다시 찾습니다
+        if progress and note:
+            progress(f"  · {note}")
+            progress("화면 신호만으로 리포트를 다시 찾아봅니다")
+        reports, initro = find_studio_reports(
+            ffmpeg, video, S, total=total, slots=slots, limit=limit,
+            progress=progress, should_stop=should_stop)
+        if reports:
+            for k, r in enumerate(reports):
+                r["화면단독"] = True
+            return reports, dict(initro, 뺀구간=skipped, 얼굴없음=True)
     if not reports:
         raise RuntimeError(note or "얼굴이 나오는 구간을 찾지 못했습니다.")
     nums = list(slots) if slots else []
@@ -1619,6 +1678,19 @@ def analysis_config(S=None):
             # v1.5.7 — 아나운서 얼굴 등록·인식
             "얼굴인식": _b(S.get("얼굴인식"), True),
             "얼굴유사도": num("얼굴유사도", 36.3, 20.0, 90.0) / 100.0,
+
+            # v2.0.3 — 복합 판단(중복 체크)
+            "복합판단": _b(S.get("복합판단"), False),
+            "복합기사": _b(S.get("복합기사"), True),
+            "복합얼굴": _b(S.get("복합얼굴"), True),
+            "복합스튜디오": _b(S.get("복합스튜디오"), True),
+            "복합끝멘트": _b(S.get("복합끝멘트"), True),
+            "복합채택신호": int(num("복합채택신호", 2.0, 1.0, 4.0)),
+            "복합보조유사도": num("복합보조유사도", 28.0, 15.0, 90.0) / 100.0,
+            "복합끝멘트문구": str(S.get("복합끝멘트문구") or "").strip(),
+            # v2.0.3 — 파란 배경 단신 판별 (직전 리포트 끝 경계·단신은 제외)
+            "파랑단신": _b(S.get("파랑단신"), True),
+            "파랑기준": num("파랑기준", 55.0, 30.0, 95.0) / 100.0,
             "얼굴스캔간격": num("얼굴스캔간격", 2.0, 1.0, 5.0),
             "얼굴뒤여유": num("얼굴뒤여유", 25.0, 5.0, 60.0),
             # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기
@@ -2352,3 +2424,358 @@ def summary(S, L=None, logos=(None, None)):
     parts.append(" · ".join(on) if on else "로고 없음")
     parts.append(f"자막 {style}({L['font']}px)" if S.get("자막사용") else "자막 끔")
     return " · ".join(parts)
+
+
+# ================================================================ 복합 판단 (v2.0.3)
+# 사용자 요청
+#   "얼굴 인식으로도, 기사 인식으로도 구간을 못 찾았다. 중복 체크(복합 판단) 옵션은 안 되나."
+# 켜 둔 신호(기사·얼굴·스튜디오·끝멘트)를 **함께** 따져 점수를 합산하고, 두 개 이상이 맞으면
+# 구간을 채택합니다. 신호 하나가 약해도 나머지가 받쳐 주므로 실방송에서 훨씬 덜 놓칩니다.
+COMBO_SILENCE_TOL = 4.0
+
+
+def combo_context(ffmpeg, video, S=None, total=None, base=None, detector=None,
+                  embedder=None, refs=None, progress=None, should_stop=None):
+    """켜 둔 신호를 미리 모읍니다 — 얼굴 한 번, 스튜디오(화면) 한 번 (v2.0.3)
+
+    돌려주는 값: {'켠': [...], 'cfg': {...}, '얼굴rows':…, '스튜디오rows':…, '전체': 초}
+    """
+    import article_segments as art
+    import face_anchor as fa
+    import studio_detect as sd
+
+    cfg = analysis_config(S)
+    on = art.combo_signals(cfg)
+    ctx = {"켠": sorted(on), "cfg": cfg, "얼굴rows": None, "스튜디오rows": None,
+           "얼굴진단": "", "스튜디오진단": "", "전체": float(total or 0.0)}
+    if not ffmpeg or not ctx["전체"]:
+        ctx["얼굴진단"] = ctx["스튜디오진단"] = "영상 길이를 알 수 없어 화면 신호를 건너뜁니다"
+        return ctx
+    if "얼굴" in on:
+        use = list(refs if refs is not None else fa.reference_embeddings(base))
+        if use:
+            try:
+                rows = fa.scan(ffmpeg, video, 0.0, ctx["전체"], fps=cfg["얼굴스캔간격"],
+                               base=base, detector=detector, embedder=embedder, refs=use,
+                               threshold=cfg["얼굴유사도"], progress=progress,
+                               should_stop=should_stop,
+                               companion=cfg["복합보조유사도"])
+                ctx["얼굴rows"] = rows
+                ctx["얼굴진단"] = fa.diag_line(rows, cfg["얼굴유사도"],
+                                               cfg["복합보조유사도"])
+            except Exception as e:
+                ctx["얼굴진단"] = f"얼굴을 확인하지 못했습니다: {e}"
+        else:
+            ctx["얼굴진단"] = "등록한 아나운서 얼굴이 없어 얼굴 신호를 건너뜁니다"
+    if "스튜디오" in on:
+        try:
+            rows = sd.scan_video(ffmpeg, video, ctx["전체"], fps=2.0,
+                                 min_share=cfg["스튜디오비중"], progress=progress,
+                                 should_stop=should_stop)
+            ctx["스튜디오rows"] = rows
+            ctx["스튜디오진단"] = sd.studio_diag(rows)
+            if progress and rows:
+                dans = sd.dan_starts(rows)
+                if dans:
+                    progress("파란 배경 단신 화면 " + str(len(dans)) + "곳 — "
+                             + " · ".join(fmt_clock(t) for t in dans[:6])
+                             + " (직전 리포트를 이 앞에서 자릅니다)")
+        except Exception as e:
+            ctx["스튜디오진단"] = f"화면을 확인하지 못했습니다: {e}"
+    if progress:
+        for line in (ctx["얼굴진단"], ctx["스튜디오진단"]):
+            if line:
+                progress("  " + line)
+    return ctx
+
+
+def combo_row_signals(f, ctx, ffmpeg=None, video=None, words=None, total=None):
+    """구간 하나의 신호들 → {이름: combo_entry} (v2.0.3)"""
+    import article_segments as art
+    import face_anchor as fa
+    import studio_detect as sd
+
+    cfg = ctx.get("cfg") or analysis_config({})
+    on = set(ctx.get("켠") or art.combo_signals(cfg))
+    try:
+        a = float(f.get("start") or 0.0)
+        b = float(f.get("end") or 0.0)
+    except (TypeError, ValueError):
+        return {}
+    sig = {}
+    # ── 기사 원고 매칭
+    if "기사" in on and ("시작일치" in f or "끝일치" in f or f.get("score") is not None):
+        s_ratio = float(f.get("시작일치") or 0.0)
+        e_ratio = float(f.get("끝일치") or 0.0)
+        if not s_ratio and f.get("score") is not None:
+            try:
+                s_ratio = float(f.get("score") or 0.0)
+            except (TypeError, ValueError):
+                s_ratio = 0.0
+        v = max(s_ratio, e_ratio * 0.85)
+        floor = float(cfg.get("판정하한") or 0.34)
+        sig["기사"] = art.combo_entry(
+            v, f"시작 {s_ratio * 100:.0f}%·끝 {e_ratio * 100:.0f}% (하한 {floor * 100:.0f}%)",
+            matched=bool(v >= floor))
+    # ── 아나운서 얼굴
+    if "얼굴" in on and ctx.get("얼굴rows") is not None:
+        fs = fa.face_signal(ctx["얼굴rows"], a, b, cfg.get("얼굴유사도") or fa.SIM_MIN,
+                            cfg.get("복합보조유사도"))
+        sig["얼굴"] = art.combo_entry(fs["값"], fs["글자"], matched=fs["맞음"],
+                                      present=fs["있음"])
+    # ── 스튜디오(앵커) 화면
+    if "스튜디오" in on and ctx.get("스튜디오rows") is not None:
+        ss = sd.studio_signal(ctx["스튜디오rows"], a, b)
+        text = ss["글자"]
+        if sd.is_dan_at(ctx["스튜디오rows"], b, span=6.0):
+            text += " · 파란 단신 앞 ✓"
+            ss = dict(ss, 값=max(float(ss["값"]), 1.0), 맞음=True)
+        sig["스튜디오"] = art.combo_entry(ss["값"], text, matched=ss["맞음"],
+                                          present=ss["있음"])
+    # ── 끝 멘트 · 무음 경계
+    if "끝멘트" in on:
+        pats = cfg.get("복합끝멘트문구") or ""
+        if isinstance(pats, str):
+            pats = [p.strip() for p in pats.replace(",", " ").split() if p.strip()]
+        pats = list(pats or art.COMBO_CLOSING)
+        val, phrase, when = art.closing_strength(words, b, patterns=pats) if words \
+            else (0.0, "", None)
+        text = (f"'{phrase}'" + (f" {fmt_clock(when)}" if when is not None else "")) \
+            if phrase else "끝 멘트 없음"
+        if ffmpeg and video:
+            try:
+                _cuts, sils = detect_boundaries(ffmpeg, video, max(0.0, b - 2.0), b + 2.0,
+                                                pad=6.0, total=total)
+            except Exception:
+                sils = []
+            if any(abs(float(s) - b) <= COMBO_SILENCE_TOL for s in sils or []):
+                val = max(float(val), 0.6)
+                text += " · 무음 경계 ✓"
+        sig["끝멘트"] = art.combo_entry(val, text, matched=bool(val >= 0.5),
+                                        present=bool(words))
+    return sig
+
+
+def combo_judge_row(f, ctx, ffmpeg=None, video=None, words=None, total=None):
+    """구간 하나 → (신호들, 판정)"""
+    import article_segments as art
+    signals = combo_row_signals(f, ctx, ffmpeg=ffmpeg, video=video, words=words,
+                                total=total)
+    return signals, art.combo_evaluate(signals, ctx.get("cfg") or {})
+
+
+def combo_candidates(ctx, cfg=None, total=None):
+    """다른 신호로 만들 수 있는 후보 구간 — 기사 매칭이 놓친 자리를 메웁니다 (v2.0.3)
+
+    · 얼굴: 등록한 얼굴이 나오는 자리 → 다음 얼굴(또는 단신)이 나오기 직전까지
+    · 화면: 사람이 있는데 파란 배경이 아닌 화면 → 다음 앵커·단신 직전까지
+    """
+    import face_anchor as fa
+    import studio_detect as sd
+
+    cfg = cfg or analysis_config({})
+    min_len = float(cfg["리포트최소"] if cfg["리포트검증"] else cfg["최소길이"])
+    max_len = float(cfg["리포트최대"] if cfg["리포트검증"] else cfg["최대길이"])
+    out = []
+    rows = ctx.get("얼굴rows") or []
+    if rows:
+        runs = fa.face_clusters(rows)
+        for i, r in enumerate(runs):
+            a = float(r.get("시작") or 0.0)
+            b = (float(runs[i + 1].get("시작") or 0.0) - fa.EPS
+                 if i + 1 < len(runs) else float(total or 0.0))
+            if b - a < min_len:
+                continue
+            if sd.is_dan_at(ctx.get("스튜디오rows") or [], a, span=4.0):
+                continue                      # 파란 배경 단신은 자르지 않습니다
+            out.append({"start": round(a, 2), "end": round(min(b, a + max_len), 2),
+                        "from": "얼굴"})
+    srows = ctx.get("스튜디오rows") or []
+    if srows:
+        reps, _skip = sd.anchor_reports(srows, total=total, min_len=min_len,
+                                        max_len=max_len)
+        for r in reps:
+            out.append({"start": float(r["start"]), "end": float(r["end"]), "from": "화면"})
+    out.sort(key=lambda c: float(c["start"]))
+    return out
+
+
+def _combo_free(rows, a, b):
+    """[a, b] 가 이미 채택된 구간과 겹치지 않는지"""
+    for f in rows or []:
+        if not f.get("찾음"):
+            continue
+        try:
+            s, e = float(f.get("start") or 0.0), float(f.get("end") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if a < e - 0.5 and b > s + 0.5:
+            return False
+    return True
+
+
+def combo_apply(found, ctx, ffmpeg=None, video=None, words=None, total=None,
+                progress=None, should_stop=None, slots=None):
+    """복합 판단 — 찾은 구간을 다듬고, 못 찾은 구간을 다른 신호로 채웁니다 (v2.0.3)
+
+    돌려주는 값: (found, [진행 기록 줄])
+    """
+    import article_segments as art
+
+    cfg = ctx.get("cfg") or analysis_config({})
+    if not cfg.get("복합판단"):
+        return found, []
+    rows = list(found or [])
+    if not rows:
+        return found, []
+    lines = []
+    # 1) 찾은 구간 — 신호를 모아 판정(진단 줄을 남깁니다)
+    for f in rows:
+        if should_stop and should_stop():
+            break
+        if not f.get("찾음"):
+            continue
+        signals, dec = combo_judge_row(f, ctx, ffmpeg=ffmpeg, video=video, words=words,
+                                       total=total)
+        if not signals or not any(v.get("있음", True) for v in signals.values()):
+            continue
+        f["복합신호"] = {k: v.get("글자") for k, v in signals.items()}
+        f["복합판정"] = {"채택": dec["채택"], "점수": dec["점수"], "맞은": dec["맞은"]}
+        f["복합근거"] = art.combo_evidence(signals, dec)
+        line = art.combo_diag_line(f.get("no"), signals, dec)
+        lines.append(line)
+        if progress:
+            progress(line)
+    # 2) 못 찾은 구간 — 다른 신호로 후보를 찾아 채택
+    cands = combo_candidates(ctx, cfg, total=total)
+    miss = sorted([f for f in rows if not f.get("찾음")],
+                  key=lambda x: int(x.get("no") or 0))
+    if miss and not cands:
+        line = (f"  · 복합 판단: 기사로 못 찾은 구간 {len(miss)}개 — 다른 신호로 만든 후보가 "
+                "없어 채우지 못했습니다")
+        lines.append(line)
+        if progress:
+            progress(line)
+    if cands and miss:
+        if progress:
+            progress(f"복합 판단: 기사로 못 찾은 구간 {len(miss)}개를 다른 신호로 찾아봅니다 "
+                     f"(후보 {len(cands)}곳)")
+        for f in miss:
+            if should_stop and should_stop():
+                break
+            best = None
+            prev_end = 0.0
+            try:
+                no = int(f.get("no") or 0)
+                earlier = [x for x in rows if x.get("찾음") and int(x.get("no") or 0) < no]
+                later = [x for x in rows if x.get("찾음") and int(x.get("no") or 0) > no]
+                if earlier:
+                    prev_end = max(float(x.get("end") or 0.0) for x in earlier)
+                nxt = min([float(x.get("start") or 0.0) for x in later]) if later else None
+            except (TypeError, ValueError):
+                nxt = None
+            for c in cands:
+                a, b = float(c["start"]), float(c["end"])
+                if a < prev_end - 0.5:
+                    continue
+                if nxt is not None and b > nxt + 0.5:
+                    continue
+                if not _combo_free(rows, a, b):
+                    continue
+                probe = {"no": f.get("no"), "start": a, "end": b,
+                         "찾음": False, "시작일치": f.get("시작일치"),
+                         "끝일치": f.get("끝일치")}
+                signals, dec = combo_judge_row(probe, ctx, ffmpeg=ffmpeg, video=video,
+                                               words=words, total=total)
+                if not signals or not any(v.get("있음", True) for v in signals.values()):
+                    continue
+                if dec["채택"] and (best is None or dec["점수"] > best[0]):
+                    best = (dec["점수"], a, b, c, signals, dec)
+            if best is None:
+                if progress:
+                    progress(f"  · 구간 {f.get('no')}: 다른 신호로도 확정하지 못했습니다")
+                continue
+            score, a, b, c, signals, dec = best
+            f["start"], f["end"] = round(a, 2), round(b, 2)
+            f["길이"] = round(b - a, 2)
+            f["찾음"] = True
+            f["복합보충"] = True
+            f["score"] = round(float(score), 3)
+            f["복합신호"] = {k: v.get("글자") for k, v in signals.items()}
+            f["복합판정"] = {"채택": True, "점수": dec["점수"], "맞은": dec["맞은"]}
+            f["복합근거"] = art.combo_evidence(signals, dec)
+            f.pop("이유", None)
+            line = (f"  · 구간 {f.get('no')}: 다른 신호로 채택 — "
+                    f"{fmt_clock(a)} ~ {fmt_clock(b)} ({c.get('from')} 후보) · "
+                    + art.combo_evidence(signals, dec))
+            lines.append(line)
+            if progress:
+                progress(line)
+    return rows, lines
+
+
+def combo_override_reviews(found, reviews):
+    """복합 판단으로 채택된 구간은 자동 진행으로 되돌립니다 (v2.0.3)
+
+    기사 일치율만 낮을 뿐 얼굴·스튜디오·끝 멘트가 서로 맞은 구간은 '검토 필요'에서 뺍니다.
+    반대로 복합 판정도 미달이면 그 이유를 검토 목록에 남깁니다.
+    """
+    out = []
+    rows = list(found or [])
+    for r in reviews or []:
+        no = int(r.get("no") or 0)
+        f = next((x for x in rows if int(x.get("no") or 0) == no), None)
+        dec = (f or {}).get("복합판정") or {}
+        if f is not None and f.get("찾음") and dec.get("채택"):
+            f["자동진행"] = True
+            f["검토이유"] = []
+            f["복합채택"] = True
+            continue
+        out.append(r)
+    for f in rows:
+        dec = f.get("복합판정") or {}
+        if f.get("찾음") and dec and not dec.get("채택"):
+            why = f.get("복합근거") or "복합 판단 신호 부족"
+            if why not in (f.get("검토이유") or []):
+                f.setdefault("검토이유", [])
+                f["검토이유"] = list(f.get("검토이유") or []) + [why]
+    return out
+
+
+def find_studio_reports(ffmpeg, video, S, total=None, slots=None, limit=None,
+                        progress=None, should_stop=None, rows=None):
+    """화면(스튜디오·파란 단신)만으로 리포트 구간 찾기 — 얼굴·기사가 모두 실패했을 때 (v2.0.3)
+
+    사람이 있는데 **파란 배경이 아닌** 화면이 리포트 시작, 앵커가 다시 나오거나
+    파란 단신이 시작되는 순간 직전이 리포트 끝입니다.
+    """
+    import studio_detect as sd
+
+    cfg = analysis_config(S)
+    total = float(total or 0.0)
+    if rows is None:
+        rows = sd.scan_video(ffmpeg, video, total, fps=2.0,
+                             min_share=cfg["스튜디오비중"], progress=progress,
+                             should_stop=should_stop)
+    if not rows:
+        return [], {"이유": "화면을 훑지 못했습니다"}
+    min_len = float(cfg["리포트최소"] if cfg["리포트검증"] else cfg["최소길이"])
+    max_len = float(cfg["리포트최대"] if cfg["리포트검증"] else max(300.0, min_len))
+    reps, skipped = sd.anchor_reports(rows, total=total, min_len=min_len, max_len=max_len)
+    if limit:
+        reps = reps[:int(limit)]
+    nums = list(slots) if slots else []
+    found = []
+    for k, r in enumerate(reps):
+        no = int(nums[k]) if k < len(nums) else (k + 1)
+        found.append({"no": no, "start": float(r["start"]), "end": float(r["end"]),
+                      "score": 0.6, "제목": f"리포트 {k + 1}", "찾음": True,
+                      "자동진행": True, "화면단독": True,
+                      "길이": float(r.get("길이") or 0.0), "검토이유": []})
+    info = {"리포트": reps, "뺀구간": skipped, "전체": total}
+    if progress:
+        progress(sd.studio_diag(rows))
+        for r in reps:
+            progress(f"  · 화면으로 찾은 리포트: {fmt_clock(r['start'])} ~ "
+                     f"{fmt_clock(r['end'])} ({r['길이']:.0f}초)")
+    return found, info

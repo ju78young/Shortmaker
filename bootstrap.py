@@ -168,57 +168,126 @@ def _fetch(url, dest: Path, log, tag="ffmpeg"):
         url, dest, _progress_hook(log, tag))
 
 
-def _unzip_tools(zpath: Path):
+def error_hint(exc):
+    """내려받기 실패 → 원인 한 줄 (v2.0.3)
+
+    사내망 SSL·403 차단·쓰기 권한·디스크 부족을 가려 냅니다. 진행 기록과 수동 설치 창에
+    **정확한 예외 메시지와 함께** 남겨, 사용자가 무엇을 고쳐야 하는지 바로 알게 합니다.
+    """
+    text = str(exc or "")
+    low = text.lower()
+    if "certificate" in low or "ssl" in low:
+        return "SSL 인증서를 확인하지 못함(회사망 프록시·백신)"
+    if "403" in text or "forbidden" in low:
+        return "서버가 403 으로 막음(방화벽·사내망 차단)"
+    if "404" in text or "not found" in low:
+        return "주소가 바뀌었거나 파일이 없음"
+    if "permission" in low or "access is denied" in low or "errno 13" in low:
+        return "쓰기 권한 없음"
+    if "no space" in low or "errno 28" in low:
+        return "디스크 공간 부족"
+    if "timed out" in low or "timeout" in low:
+        return "내려받다 시간이 끊김"
+    if "getaddrinfo" in low or "name or service" in low:
+        return "주소를 찾지 못함(인터넷·DNS 차단)"
+    return ""
+
+
+def ffmpeg_dest_dirs():
+    r"""ffmpeg.exe 를 놓아 볼 폴더 — 설치 폴더 → %LOCALAPPDATA%\Shortmaker (v2.0.3)
+
+    설치 폴더에 쓸 권한이 없는 경우(예: Program Files)가 있어 대체 폴더까지 차례로 시도합니다.
+    """
+    out = [FFMPEG_DIR]
+    try:
+        if FFMPEG_DIR == sm.BASE / "ffmpeg":
+            out += [d / "ffmpeg" for d in sm.fallback_dirs()]
+    except Exception:
+        pass
+    keep = []
+    for d in out:
+        if d not in keep:
+            keep.append(d)
+    return keep
+
+
+def _unzip_tools(zpath: Path, dest: Path = None):
     """압축 안의 bin/ffmpeg.exe·ffprobe.exe 를 설치 폴더에 푼다"""
     got = []
-    FFMPEG_DIR.mkdir(parents=True, exist_ok=True)
+    dest = Path(dest or FFMPEG_DIR)
+    dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zpath) as z:
         for info in z.infolist():
             name = Path(info.filename).name.lower()
             path = info.filename.replace("\\", "/")
             if name in ("ffmpeg.exe", "ffprobe.exe") and ("/bin/" in path or path.startswith("bin/")):
-                with z.open(info) as src, open(FFMPEG_DIR / name, "wb") as dst:
+                with z.open(info) as src, open(dest / name, "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 got.append(name)
     return got
 
 
-def _install_from_gyan(log, tmp: Path):
+def _install_from_gyan(log, tmp: Path, dest: Path = None):
     log(f"ffmpeg 내려받는 중... ({FFMPEG_URL})")
     zpath = tmp / "ffmpeg.zip"
     _fetch(FFMPEG_URL, zpath, log)
-    return _unzip_tools(zpath)
+    return _unzip_tools(zpath, dest)
 
 
-def _install_from_release(log, tmp: Path):
+def _install_from_release(log, tmp: Path, dest: Path = None):
     """릴리즈에 함께 올린 ffmpeg-only.zip · ffprobe-only.zip (사내망 대비)"""
     log(f"ffmpeg 내려받는 중... (프로그램 릴리즈 파일 — {FFMPEG_ASSET_URL})")
     got = []
     for asset, tool in FFMPEG_ASSETS:
         zpath = tmp / asset
         _fetch(FFMPEG_ASSET_URL + asset, zpath, log, tag=tool.replace(".exe", ""))
-        got += _unzip_tools(zpath)
+        got += _unzip_tools(zpath, dest)
     return got
 
 
 def install_ffmpeg(log):
+    """ffmpeg·ffprobe 내려받기 — 두 길(gyan.dev · 릴리즈 파일) × 여러 폴더 (v2.0.3)
+
+    설치 폴더에 쓸 수 없으면(PermissionError) %LOCALAPPDATA%\\Shortmaker\\ffmpeg 등
+    쓰기 가능한 폴더에 풀고, sm.find_tool 이 그곳도 찾도록 해 두었습니다.
+    """
     if sys.platform == "darwin":
         raise RuntimeError("맥에서는 Homebrew 로 ffmpeg 를 설치해 주세요:  brew install ffmpeg\n"
                            "(실행_맥.command 를 쓰면 처음 실행 때 알아서 확인합니다.)")
     tmp = Path(tempfile.mkdtemp(prefix="ffmpeg_dl_"))
     errs = []
     try:
-        for where, fn in (("gyan.dev", _install_from_gyan), ("릴리즈 파일", _install_from_release)):
+        for dest in ffmpeg_dest_dirs():
             try:
-                fn(log, tmp)
-                if (FFMPEG_DIR / "ffmpeg.exe").exists():
-                    log(f"  ffmpeg 설치 완료 ({where})")
-                    return
-                errs.append(f"{where}: 받은 파일 안에서 ffmpeg.exe 를 찾지 못했습니다")
+                dest.mkdir(parents=True, exist_ok=True)
             except Exception as e:
-                errs.append(f"{where}: {e}")
-                log(f"  · {where} 에서 받지 못했습니다 — 다른 길로 다시 시도합니다")
-        raise RuntimeError("ffmpeg 를 받지 못했습니다.\n" + "\n".join(errs))
+                errs.append(f"{dest}: 폴더를 만들지 못했습니다 — {e} ({error_hint(e)})")
+                log(f"  · {dest} 폴더를 만들지 못했습니다 — {e}")
+                continue
+            if not sm.writable_dir(dest):
+                errs.append(f"{dest}: 쓰기 권한 없음 — 다른 폴더로 넘어갑니다")
+                log(f"  · {dest} 에 쓸 수 없습니다(권한) — 다른 폴더로 넘어갑니다")
+                continue
+            log(f"  ffmpeg 설치 폴더: {dest}")
+            for where, fn in (("gyan.dev", _install_from_gyan),
+                              ("릴리즈 파일", _install_from_release)):
+                try:
+                    fn(log, tmp, dest)
+                    if (Path(dest) / "ffmpeg.exe").exists():
+                        log(f"  ffmpeg 설치 완료 ({where}) → {dest}")
+                        return
+                    errs.append(f"{where}: 받은 파일 안에서 ffmpeg.exe 를 찾지 못했습니다")
+                except PermissionError as e:
+                    errs.append(f"{where} → {dest}: 쓰기 권한 없음 — {e}")
+                    log(f"  ✖ {where}: 쓰기 권한이 없습니다 — {e}")
+                    break                      # 이 폴더는 포기하고 다음 폴더로
+                except Exception as e:
+                    hint = error_hint(e)
+                    errs.append(f"{where}: {e}" + (f" [{hint}]" if hint else ""))
+                    log(f"  · {where} 에서 받지 못했습니다 — {e}"
+                        + (f"  ({hint})" if hint else "") + " — 다른 길로 다시 시도합니다")
+        raise RuntimeError("ffmpeg 를 받지 못했습니다.\n" + "\n".join(errs)
+                           + "\n  · 도움말 [?] → 수동 설치 · 다운로드 주소에서 직접 받아 넣을 수 있습니다.")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

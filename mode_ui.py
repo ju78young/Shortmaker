@@ -398,6 +398,19 @@ class LandscapePanel(tk.Frame):
         self.v["얼굴최소"] = sv("얼굴최소", f"{_face_min:g}")
         self.v["얼굴단독늘리기"] = bv("얼굴단독늘리기", lm._b(S.get("얼굴단독늘리기"), True))
         self._face_opt_job = None
+        # v2.0.3 — 복합 판단(중복 체크) · 파란 배경 단신 제외
+        try:
+            _need = int(float(S.get("복합채택신호") or 2))
+        except (TypeError, ValueError):
+            _need = 2
+        self.v["복합판단"] = bv("복합판단", lm._b(S.get("복합판단"), False))
+        self.v["복합기사"] = bv("복합기사", lm._b(S.get("복합기사"), True))
+        self.v["복합얼굴"] = bv("복합얼굴", lm._b(S.get("복합얼굴"), True))
+        self.v["복합스튜디오"] = bv("복합스튜디오", lm._b(S.get("복합스튜디오"), True))
+        self.v["복합끝멘트"] = bv("복합끝멘트", lm._b(S.get("복합끝멘트"), True))
+        self.v["복합채택신호"] = sv("복합채택신호", str(max(1, min(4, _need))))
+        self.v["파랑단신"] = bv("파랑단신", lm._b(S.get("파랑단신"), True))
+        self._combo_job = None
         # v2.0.0 — 제작 뒤 구글 드라이브로 자동 복사
         self.v["드라이브복사"] = bv("드라이브복사", lm._b(S.get("드라이브자동복사"), False))
         self.v["드라이브폴더"] = sv("드라이브폴더", str(S.get("드라이브폴더") or gd.DEFAULT_FOLDER))
@@ -1036,6 +1049,7 @@ class LandscapePanel(tk.Frame):
         self.adv_detail = tk.Frame(box, bg=CARD)
         self.adv_detail.grid_columnconfigure(0, weight=1)   # 카드 폭까지 늘어나게 (v1.5.7)
         self._build_report_verify(self.adv_detail)
+        self._build_combo_judge(self.adv_detail)
         self._build_opening_rule(self.adv_detail)
         self._build_studio_boundary(self.adv_detail)
         self._build_face_anchor(self.adv_detail)
@@ -1081,6 +1095,15 @@ class LandscapePanel(tk.Frame):
         except Exception:
             n = 0
         parts.append(f"얼굴 {n}장" + ("" if self.v["얼굴인식"].get() else " (OFF)"))
+        try:
+            co = self.combo_options()
+            if co["사용"]:
+                names = [k for k, v in co["신호"].items() if v]
+                parts.append("복합 " + "/".join(names))
+            else:
+                parts.append("복합 OFF")
+        except Exception:
+            pass
         return " · ".join(parts)
 
     def _sync_adv_summary(self):
@@ -1650,6 +1673,138 @@ class LandscapePanel(tk.Frame):
             self.app.q.put(("call", self.refresh_face_note))
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------ v2.0.3 복합 판단
+    COMBO_HEAD = "🧩 복합 판단 (중복 체크)"
+
+    def _build_combo_judge(self, parent):
+        """[✓] 복합 판단(중복 체크) — 켜 둔 신호를 함께 따져 구간을 확정합니다 (v2.0.3)
+
+        사용자 요청
+            "얼굴 인식으로도, 기사 인식으로도 구간을 못 찾았다. 중복 체크(복합 판단)는 안 되나."
+        한 가지 신호만 쓰지 않고, 아래 네 신호를 **함께** 봅니다.
+            ☑ 기사 원고 매칭       ☑ 아나운서 얼굴 인식
+            ☑ 스튜디오(앵커) 감지  ☑ 끝 멘트/무음 경계("… 기자입니다")
+        신호 두 개 이상이 맞으면 채택하고, 얼굴 유사도는 보조 기준(28%)까지 받아 줍니다.
+        실제 방송 화면에서 확인한 규칙도 함께 씁니다.
+            · 아나운서 + 회색·사진 그래픽 배경 → 리포트 시작(자름)
+            · 아나운서 + 선명한 파란 세계지도 배경 → 단신(자르지 않고 직전 리포트 끝)
+        """
+        box = tk.Frame(parent, bg=CARD)
+        box.grid(row=6, column=0, sticky="ew", pady=(3, 0))
+        row = _flow(box, gap=6)
+        row.pack(fill="x")
+        self.cb_combo = uw.BigCheck(row, text=self.COMBO_HEAD, variable=self.v["복합판단"],
+                                    bg=CARD, fg=TEXT, font=F_SMALL, pady=1)
+        row.add(self.cb_combo)
+        row.add(tk.Label(row, text="신호", bg=CARD, fg=MUTED, font=F_SMALL))
+        self.e_combo_need = ttk.Entry(row, textvariable=self.v["복합채택신호"], width=2,
+                                      font=F_SMALL, justify="center")
+        row.add(self.e_combo_need)
+        row.add(tk.Label(row, text="개 이상 맞으면 채택", bg=CARD, fg=MUTED, font=F_SMALL))
+        # 신호 네 개 — 켜고 끕니다
+        row2 = _flow(box, gap=8)
+        row2.pack(fill="x", pady=(2, 0))
+        self.combo_signal_cbs = []
+        for key, label in (("복합기사", "기사 원고 매칭"), ("복합얼굴", "아나운서 얼굴 인식"),
+                           ("복합스튜디오", "스튜디오(앵커) 감지"),
+                           ("복합끝멘트", "끝 멘트/무음 경계")):
+            cb = uw.BigCheck(row2, text=label, variable=self.v[key], bg=CARD, fg=TEXT,
+                             font=F_SMALL, pady=1)
+            row2.add(cb)
+            self.combo_signal_cbs.append((key, cb))
+        # 파란 배경 단신 — 실제 뉴스 화면 기준 (기본 켬)
+        row3 = _flow(box, gap=6)
+        row3.pack(fill="x", pady=(2, 0))
+        self.cb_dan = uw.BigCheck(row3, text="파란 배경 단신 제외 / 직전 자르기",
+                                  variable=self.v["파랑단신"], bg=CARD, fg=TEXT,
+                                  font=F_SMALL, pady=1)
+        row3.add(self.cb_dan)
+        self.l_combo_hint = tk.Label(box, text="", bg=CARD, fg=MUTED, font=F_SMALL,
+                                     anchor="w", justify="left")
+        self.l_combo_hint.pack(fill="x", pady=(2, 0))
+        try:
+            uw.bind_wrap(self.l_combo_hint, margin=40, lo=200)
+        except Exception:
+            pass
+        for key in ("복합판단", "복합기사", "복합얼굴", "복합스튜디오", "복합끝멘트",
+                    "복합채택신호", "파랑단신"):
+            self.v[key].trace_add("write", lambda *_a: self._on_combo_change())
+        self._sync_combo()
+
+    def combo_options(self):
+        """화면의 복합 판단 값 → {'사용','신호':{...},'채택신호','파랑단신'}"""
+        try:
+            need = int(float(str(self.v["복합채택신호"].get()).strip().replace("개", "")))
+        except (TypeError, ValueError):
+            need = 2
+        return {"사용": bool(self.v["복합판단"].get()),
+                "신호": {"기사": bool(self.v["복합기사"].get()),
+                       "얼굴": bool(self.v["복합얼굴"].get()),
+                       "스튜디오": bool(self.v["복합스튜디오"].get()),
+                       "끝멘트": bool(self.v["복합끝멘트"].get())},
+                "채택신호": max(1, min(4, need)),
+                "파랑단신": bool(self.v["파랑단신"].get())}
+
+    def _on_combo_change(self):
+        """값을 바꾸면 안내 줄을 갱신하고 0.7초 뒤 설정.ini 에 저장 (v2.0.3)"""
+        self._sync_combo()
+        try:
+            if self._combo_job is not None:
+                self.after_cancel(self._combo_job)
+            self._combo_job = self.after(700, self._save_combo_opts)
+        except Exception:
+            self._save_combo_opts()
+
+    def _save_combo_opts(self):
+        self._combo_job = None
+        opt = self.combo_options()
+        try:
+            lm.save_land_settings({"복합판단": opt["사용"],
+                                   "복합기사": opt["신호"]["기사"],
+                                   "복합얼굴": opt["신호"]["얼굴"],
+                                   "복합스튜디오": opt["신호"]["스튜디오"],
+                                   "복합끝멘트": opt["신호"]["끝멘트"],
+                                   "복합채택신호": opt["채택신호"],
+                                   "파랑단신": opt["파랑단신"]})
+        except Exception as e:
+            try:
+                self.app.log(f"※ 복합 판단 설정을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+
+    def _sync_combo(self):
+        """켜고 끈 상태·안내를 화면에 반영 (v2.0.3)"""
+        try:
+            on = bool(self.v["복합판단"].get())
+            for _key, cb in getattr(self, "combo_signal_cbs", []):
+                try:
+                    cb.configure(fg=(TEXT if on else "#a8b2bf"))
+                except Exception:
+                    pass
+            try:
+                self.cb_combo.configure(fg=(HEAD if on else TEXT))
+                self.e_combo_need.configure(state=("normal" if on else "disabled"))
+                self.cb_dan.configure(fg=(TEXT if on else "#a8b2bf"))
+            except Exception:
+                pass
+            opt = self.combo_options()
+            names = [k for k, v in opt["신호"].items() if v]
+            if not on:
+                self.l_combo_hint.configure(
+                    text="복합 판단을 켜면 기사·얼굴·스튜디오·끝 멘트를 함께 보고, "
+                         "두 개 이상 맞으면 구간을 잡습니다.")
+                return
+            msg = (f"켠 신호 {len(names)}개({', '.join(names)}) 중 {opt['채택신호']}개 이상이 "
+                   "맞으면 채택합니다")
+            if opt["신호"]["얼굴"]:
+                msg += " · 얼굴은 보조 기준 28%까지 받아 줍니다"
+            if opt["파랑단신"]:
+                msg += " · 파란 배경 단신은 자르지 않고 직전 리포트 끝에서 끊습니다"
+            self.l_combo_hint.configure(text=msg + ".")
+        except Exception:
+            pass
+        self._sync_adv_summary()
 
     def _build_report_verify(self, parent):
         """[✓] 2차 검증 — 리포트 최소·최대 길이 · 부족 시 정밀 재인식 (v1.5.4)
@@ -4058,14 +4213,22 @@ class LandscapePanel(tk.Frame):
             messagebox.showinfo("가로 영상", "지금 다른 작업이 돌고 있습니다 — 끝난 뒤에 눌러 주세요.")
             return
         use_face = (bool(self.v["얼굴단독"].get()) if face_only is None else bool(face_only))
+        combo_on = bool(self.combo_options()["사용"])
         if use_face:
             self.find_by_face(auto_start=auto_start)
             return
         articles = self.articles()
         if not articles:
+            if combo_on:
+                # v2.0.3 — 복합 판단이면 기사 없이도 화면·얼굴 신호로 찾아봍니다
+                self.app.log("  · 기사 없이 복합 판단(중복 체크)으로 구간을 찾습니다")
+                self.find_by_face(auto_start=auto_start)
+                return
             messagebox.showwarning("기사로 구간 찾기",
                                    "구간 카드에 기사 원고를 먼저 넣어 주세요.\n"
-                                   "[📄 .txt] 또는 [📄 기사 여러 개]")
+                                   "[📄 .txt] 또는 [📄 기사 여러 개]\n\n"
+                                   "기사 없이 찾으려면 [🧩 복합 판단]이나 "
+                                   "[기사 없이 얼굴로만 찾기]를 켜세요.")
             return
         S = self.settings()
         if not sm.speech_available(S):
@@ -4162,14 +4325,18 @@ class LandscapePanel(tk.Frame):
             st = {"준비": False, "안내": f"얼굴 인식을 불러오지 못했습니다: {e}", "등록": 0}
         if not st.get("준비"):
             msg = (st.get("안내") or "아나운서 얼굴 인식을 쓸 수 없습니다.")
-            self.app.log(f"✖ 얼굴로 구간 찾기 — {msg}")
-            self.found_text.set(msg)
-            if not auto_start:
-                try:
-                    messagebox.showwarning("얼굴로 구간 찾기", msg)
-                except Exception:
-                    pass
-            return
+            combo_on = bool(self.combo_options()["사용"])
+            if not combo_on:
+                self.app.log(f"✖ 얼굴로 구간 찾기 — {msg}")
+                self.found_text.set(msg)
+                if not auto_start:
+                    try:
+                        messagebox.showwarning("얼굴로 구간 찾기", msg)
+                    except Exception:
+                        pass
+                return
+            # v2.0.3 — 복합 판단이면 얼굴 없이 화면(스튜디오·파란 단신)만으로도 찾아봍니다
+            self.app.log(f"  · 얼굴 인식을 못 씁니다({msg}) — 화면 신호로 찾아봍니다")
         S = self.settings()
         opt = self.face_only_options()
         self._auto_start = bool(auto_start)
@@ -4497,6 +4664,15 @@ class LandscapePanel(tk.Frame):
         S["얼굴단독"] = bool(fo["사용"])
         S["얼굴최소길이"] = fo["최소"]
         S["얼굴단독늘리기"] = bool(fo["늘리기"])
+        # v2.0.3 — 복합 판단(중복 체크) · 파란 배경 단신
+        co = self.combo_options()
+        S["복합판단"] = bool(co["사용"])
+        S["복합기사"] = bool(co["신호"]["기사"])
+        S["복합얼굴"] = bool(co["신호"]["얼굴"])
+        S["복합스튜디오"] = bool(co["신호"]["스튜디오"])
+        S["복합끝멘트"] = bool(co["신호"]["끝멘트"])
+        S["복합채택신호"] = co["채택신호"]
+        S["파랑단신"] = bool(co["파랑단신"])
         dr = self.drive_options()
         S["드라이브자동복사"] = bool(dr["사용"])
         S["드라이브폴더"] = dr["폴더"]

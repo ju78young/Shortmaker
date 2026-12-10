@@ -51,9 +51,9 @@ def fake_model_dir(base, size=4096):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.2 · 릴리즈 노트 · 버전 이력 · README · 사용법 · .gitignore")
-    check("APP_VERSION = 2.0.2", sm.APP_VERSION == "2.0.2", sm.APP_VERSION)
+    check("APP_VERSION = 2.0.2 이상", sm.APP_VERSION in ("2.0.2", "2.0.3"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.2", bi.VERSION == "2.0.2", bi.VERSION)
+    check("빌드 버전 2.0.2 이상", bi.VERSION in ("2.0.2", "2.0.3"), bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
@@ -72,18 +72,23 @@ def test_version_docs():
     check("버전 이력 — 한글 경로", "한글 경로" in vh or "face_models" in vh)
     check("버전 이력 — EXIF", "EXIF" in vh)
     readme = text_of("README.md")
-    check("README 제목 v2.0.2", readme.splitlines()[0].rstrip().endswith("v2.0.2"),
+    check("README 제목 v2.0.2 이상",
+          readme.splitlines()[0].rstrip().endswith(("v2.0.2", "v2.0.3")),
           readme.splitlines()[0])
     for need, why in (("face_models", "README 폴더"), ("GetShortPathNameW", "README 8.3"),
                       ("등록됨", "README 장수"), ("모두 지우기", "README 모두 지우기"),
                       ("exif_transpose", "README EXIF")):
         check(f"README — {why}", need in readme, need)
     use = text_of("사용법.txt")
-    check("사용법 제목 v2.0.2", use.splitlines()[0].strip() == "쇼츠 메이커 v2.0.2 사용법",
+    check("사용법 제목 v2.0.2 이상",
+          use.splitlines()[0].strip() in ("쇼츠 메이커 v2.0.2 사용법",
+                                          "쇼츠 메이커 v2.0.3 사용법"),
           use.splitlines()[0])
     check("사용법 — 얼굴 등록 설명", "face_models" in use and "40장" in use)
     mac = text_of("맥_사용법.txt")
-    check("맥_사용법 v2.0.2", mac.splitlines()[0].strip().startswith("쇼츠 메이커 v2.0.2"), )
+    check("맥_사용법 v2.0.2 이상",
+          mac.splitlines()[0].strip().startswith(("쇼츠 메이커 v2.0.2",
+                                                 "쇼츠 메이커 v2.0.3")), )
     gi = text_of(".gitignore")
     check(".gitignore — face_models", "face_models/" in gi)
     check(".gitignore — 예전 얼굴모델도 그대로", "얼굴모델/" in gi)

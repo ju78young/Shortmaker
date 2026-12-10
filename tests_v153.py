@@ -45,9 +45,9 @@ def words(*rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.3 · 문서 · 릴리즈 노트")
-    check("APP_VERSION = 1.5.3 이상", sm.APP_VERSION in ("1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2"), sm.APP_VERSION)
+    check("APP_VERSION = 1.5.3 이상", sm.APP_VERSION in ("1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.5.3 이상", bi.VERSION in ("1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2"), bi.VERSION)
+    check("빌드 버전 1.5.3 이상", bi.VERSION in ("1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.3", "v1.5.3" in text_of("README.md"))
     check("사용법에 v1.5.3", "v1.5.3" in text_of("사용법.txt"))

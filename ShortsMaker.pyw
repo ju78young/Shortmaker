@@ -1061,19 +1061,25 @@ class App:
         # v2.0.1 — 탭 줄도 창 폭에 맞춰 접었다 펴기 위해 자리를 기억해 둡니다
         self._remember_packs()
 
-    def open_help(self):
-        """[? 도움말] — 화면에 긴 설명을 늘어놓는 대신 사용법 파일을 연다
+    def open_help(self, tab=None):
+        """[? 도움말] — 사용법 · 수동 설치 · 문제 해결을 한 창에 (v2.0.3)
 
-        맥에서는 '맥_사용법.txt' 를 먼저 엽니다 — 첫 설치·업데이트 때 나오는
-        "손상되었기 때문에 열 수 없습니다" 를 푸는 명령이 그 안에 있습니다 (v1.4.3).
+        예전에는 사용법 파일만 열었지만, ffmpeg·얼굴 모델 자동 설치가 막혔을 때
+        다운로드 주소와 명령어를 매번 찾아야 해서 **수동 설치 · 다운로드 주소** 탭을 넣었습니다.
+        맥에서는 '맥_사용법.txt' 를 먼저 엽니다(첫 설치·업데이트 때 나오는
+        "손상되었기 때문에 열 수 없습니다" 를 푸는 명령이 그 안에 있습니다).
         """
         try:
-            if sys.platform == "darwin" and sm.res_path("맥_사용법.txt").exists():
-                self.open_path(sm.res_path("맥_사용법.txt"))
-                return
-            self.open_path(sm.res_path("사용법.txt"))
+            import help_ui
+            help_ui.open_help(self.root, self, tab=tab)
         except Exception as e:
-            messagebox.showinfo("도움말", f"사용법 파일을 열지 못했습니다:\n{e}")
+            try:
+                if sys.platform == "darwin" and sm.res_path("맥_사용법.txt").exists():
+                    self.open_path(sm.res_path("맥_사용법.txt"))
+                    return
+                self.open_path(sm.res_path("사용법.txt"))
+            except Exception:
+                messagebox.showinfo("도움말", f"사용법 파일을 열지 못했습니다:\n{e}")
 
     def _sync_modebar(self):
         texts = {"shorts": "🎬 쇼츠 제작 (9:16)", "land": "🖥 가로 영상 편집 (16:9)",
@@ -5302,7 +5308,8 @@ class App:
                 self.pv_label.configure(image="", text="미리보기에 필요한 구성요소가 아직 없습니다.\n"
                                                          "[옵션·성능] 카드의 [구성요소 설치]를 눌러 주세요.")
             else:
-                self.pv_label.configure(image="", text="미리보기를 만들지 못했습니다.\n진행 기록을 확인하세요.")
+                # v2.0.3 — 좁은 창(1280×800)에서도 잘리지 않게 두 줄로 짧게
+                self.pv_label.configure(image="", text="미리보기를 만들지 못했습니다\n(진행 기록 확인)")
         if str(msg) != self._pv_err_last:          # 같은 오류가 쌓이지 않게 한 번만
             self._pv_err_last = str(msg)
             self.log(f"미리보기 실패: {msg}")
@@ -5432,10 +5439,16 @@ class App:
         self.schedule_preview(force=True)
         if failed:
             # v2.0.0(재빌드) — 무엇을 못 받았는지 이름으로 보여 준다 (설치형은 ffmpeg 가 함께 들어 있어 보통 여기에 없음)
+            # v2.0.3 — ffmpeg·얼굴 모델이면 수동 설치 안내 창을 바로 띄웁니다
             import bootstrap as _bs
             names = "\n".join("  • " + _bs.NAMES.get(k, k) for k in failed)
-            messagebox.showwarning("쇼츠 메이커", "아래 구성요소를 설치하지 못했습니다.\n\n" + names +
-                                   "\n\n진행 기록을 확인하고 [구성요소 설치] 버튼으로 다시 시도하세요.")
+            why = self.setup_failure_reason()
+            if "ffmpeg" in failed or "face" in failed:
+                self.component_failed_help(failed, why)
+            else:
+                messagebox.showwarning("쇼츠 메이커", "아래 구성요소를 설치하지 못했습니다.\n\n" + names +
+                                       (("\n\n원인: " + why) if why else "") +
+                                       "\n\n진행 기록을 확인하고 [구성요소 설치] 버튼으로 다시 시도하세요.")
         else:
             self.log("━━ 구성요소 준비 완료.")
             messagebox.showinfo("쇼츠 메이커", "설치를 마쳤습니다. 이제 쇼츠를 만들 수 있어요.")
@@ -6118,8 +6131,7 @@ class App:
 
     def collect(self):
         if not self.ffmpeg:
-            messagebox.showerror("쇼츠 메이커", "ffmpeg(영상 처리 도구)를 찾지 못했습니다.\n"
-                                 "[옵션·성능] 카드의 [구성요소 설치]를 눌러 주세요.")
+            self.ffmpeg_missing_help()
             return None
         video = Path(self.v_video.get().strip() or ".")
         if not video.is_file():
@@ -6326,8 +6338,7 @@ class App:
         if self.v_watch.get():
             if not self.ffmpeg:
                 self.v_watch.set(False)
-                messagebox.showerror("쇼츠 메이커", "ffmpeg(영상 처리 도구)를 찾지 못했습니다.\n"
-                                     "[옵션·성능] 카드의 [구성요소 설치]를 눌러 주세요.")
+                self.ffmpeg_missing_help()
                 return
             folder = Path(self.v_watch_dir.get().strip() or sm.입력)
             try:
@@ -6674,8 +6685,81 @@ class App:
         except Exception:
             pass
 
+    # ------------------------------------------------ v2.0.3 수동 설치 안내
+    def setup_failure_reason(self):
+        """마지막 구성요소 실패 이유 → 사람이 읽는 한 줄 (v2.0.3)
+
+        bootstrap 이 남긴 "✖ ... 설치 실패: <예외>" 줄을 잡아, SSL·403·권한을 가려 냅니다.
+        """
+        text = ""
+        try:
+            for line in reversed(list(getattr(self, "_log_lines", []) or [])):
+                low = str(line)
+                if "설치 실패" in low or "받지 못했습니다" in low or "내려받" in low:
+                    text = low
+                    break
+        except Exception:
+            text = ""
+        try:
+            import help_ui
+            hint = help_ui.error_hint(text)
+        except Exception:
+            hint = ""
+        return (hint + (" — " if hint and text else "") + text.strip())[:600]
+
+    def ffmpeg_missing_help(self, tab="수동"):
+        """ffmpeg 가 없을 때 — 이유·주소·명령어가 든 수동 설치 창을 띄웁니다 (v2.0.3)"""
+        try:
+            import help_ui
+            lines = ["ffmpeg(영상 처리 도구)를 찾지 못했습니다.", "",
+                     "아래 주소에서 직접 받아 압축을 풀고, ffmpeg.exe·ffprobe.exe 를",
+                     "표시된 폴더에 넣으면 바로 동작합니다.", ""]
+            for label, value in help_ui.ffmpeg_help_lines():
+                lines.append(f"  {label}: {value}")
+            lines += ["", "터미널이 열린다면 이 한 줄로도 됩니다:",
+                      f"  {help_ui.WINGET_CMD}", "",
+                      "[구성요소 설치]로 자동 설치를 다시 시도할 수도 있습니다."]
+            help_ui.alert(self.root, "ffmpeg 를 찾지 못했습니다", "\n".join(lines), tab=tab)
+        except Exception:
+            messagebox.showerror("쇼츠 메이커", "ffmpeg(영상 처리 도구)를 찾지 못했습니다.\n"
+                                 "[옵션·성능] 카드의 [구성요소 설치]를 눌러 주세요.")
+
+    def component_failed_help(self, failed, why=""):
+        """구성요소 설치 실패 — ffmpeg·얼굴 모델이면 수동 설치 안내를 함께 (v2.0.3)"""
+        try:
+            import bootstrap as _bs
+            import help_ui
+            names = "\n".join("  • " + _bs.NAMES.get(k, k) for k in failed)
+            lines = ["아래 구성요소를 설치하지 못했습니다.", "", names, ""]
+            if why:
+                lines += ["원인: " + str(why), ""]
+            if "ffmpeg" in failed:
+                lines += ["FFmpeg 수동 설치 주소", ""]
+                for label, value in help_ui.ffmpeg_help_lines():
+                    lines.append(f"  {label}: {value}")
+                lines += ["", f"  터미널 명령: {help_ui.WINGET_CMD}", ""]
+            if "face" in failed:
+                lines += ["얼굴 모델 수동 다운로드 주소", ""]
+                for label, value in help_ui.model_help_lines():
+                    lines.append(f"  {label}: {value}")
+                lines += [""]
+            lines.append("[수동 설치 안내 열기]로 주소를 복사해 붙여 넣을 수 있습니다.")
+            help_ui.alert(self.root, "구성요소를 설치하지 못했습니다", "\n".join(lines),
+                          tab=("얼굴 모델" if "face" in failed and "ffmpeg" not in failed
+                               else "수동 설치"))
+        except Exception as e:
+            messagebox.showwarning("쇼츠 메이커", "구성요소를 설치하지 못했습니다.\n" + str(e))
+
     def log(self, line):
         """진행 기록 — 버퍼에 넣고, 지금 보고 있는 탭의 기록 칸에도 넣는다"""
+        try:
+            if not hasattr(self, "_log_lines"):
+                self._log_lines = []
+            self._log_lines.append(str(line))
+            if len(self._log_lines) > 400:
+                del self._log_lines[:200]
+        except Exception:
+            pass
         self._log_add(line)
         box = getattr(self, "logbox", None)
         if box is None:                     # 유튜브 탭처럼 기록 칸이 없는 화면

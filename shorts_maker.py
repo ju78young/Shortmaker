@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.2"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "2.0.3"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
@@ -345,6 +345,25 @@ Cohere창초 = 120
 드라이브자동복사 = 아니오
 ; 폴더 이름(없으면 만들어 줌) 또는 드라이브 폴더 주소/ID
 드라이브폴더 = Shortmaker 완성
+; ── v2.0.3 복합 판단(중복 체크) ── 켜 둔 신호를 함께 따져 구간을 확정합니다
+;   한 가지 신호가 약해도(옆모습·원거리로 얼굴 유사도가 낮아도) 둘 이상이 맞으면 채택합니다.
+복합판단 = 아니오
+; 신호 네 개 ─ 기사 원고 매칭 / 아나운서 얼굴 인식 / 스튜디오(앵커) 감지 / 끝 멘트·무음 경계  예 / 아니오
+복합기사 = 예
+복합얼굴 = 예
+복합스튜디오 = 예
+복합끝멘트 = 예
+; 몇 개 신호가 맞으면 채택할지 (1~4, 기본 2)
+복합채택신호 = 2
+; 복합 판단에서 허용하는 얼굴 유사도 보조 기준(%) — 실방송 원거리·조명 차이 대비 (15~90, 기본 28)
+복합보조유사도 = 28
+; 끝 멘트 문구(쉼표·공백으로 여러 개). 비우면 일반 뉴스 문구를 씁니다.
+복합끝멘트문구 =
+; ── v2.0.3 파란 배경 단신 ── 아나운서 + 선명한 파란 세계지도 화면은 단신으로 보고
+;   자르지 않으며, 그 화면이 시작되는 직전에서 앞 리포트를 끊습니다.  예 / 아니오
+파랑단신 = 예
+; 파란 배경으로 볼 비율(%, 30~95, 기본 55) — 배경 띠에서 파란 픽셀이 이만큼이면 단신
+파랑기준 = 55
 ; 예전 판과 호환 — 구간1 과 같은 뜻
 구간시작 = 0
 구간끝 = 0
@@ -1685,6 +1704,51 @@ def platform_machine():
 
 
 # ---------------------------------------------------------------- 도구
+def fallback_dirs():
+    """설치 폴더에 쓸 수 없을 때 쓰는 대체 폴더 (v2.0.3)
+
+    `C:\\Program Files\\...` 처럼 쓰기 권한이 없는 곳에 설치된 경우가 있어,
+    ffmpeg·얼굴 모델은 아래 폴더에도 놓을 수 있게 합니다.
+      · %LOCALAPPDATA%\\Shortmaker  · %TEMP%\\Shortmaker  · ~/.shortmaker
+    """
+    out = []
+    try:
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            out.append(Path(local) / "Shortmaker")
+    except Exception:
+        pass
+    try:
+        out.append(Path(tempfile.gettempdir()) / "Shortmaker")
+    except Exception:
+        pass
+    try:
+        out.append(Path.home() / ".shortmaker")
+    except Exception:
+        pass
+    keep = []
+    for p in out:
+        try:
+            if p != BASE and p not in keep:
+                keep.append(p)
+        except Exception:
+            continue
+    return keep
+
+
+def writable_dir(path):
+    """그 폴더에 실제로 쓸 수 있는지 (없으면 만들어 보고) — v2.0.3"""
+    try:
+        p = Path(path)
+        p.mkdir(parents=True, exist_ok=True)
+        probe = p / ".쓰기확인"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except Exception:
+        return False
+
+
 def find_tool(name):
     """ffmpeg·ffprobe 를 찾습니다.
     맥 .app 은 Finder 로 열면 터미널의 PATH 를 물려받지 못해 Homebrew ffmpeg
@@ -1705,6 +1769,9 @@ def find_tool(name):
         BASE / "ffmpeg" / name,               # 맥·리눅스에서 처음 실행 때 받은 것
         local / "Microsoft" / "WinGet" / "Links" / f"{name}.exe",
         BASE / f"{name}.exe",
+        # v2.0.3 — 쓰기 권한이 없는 설치 폴더 대신 쓰는 대체 폴더
+        *[d / "ffmpeg" / f"{name}.exe" for d in fallback_dirs()],
+        *[d / "ffmpeg" / name for d in fallback_dirs()],
         Path(r"C:\ffmpeg\bin") / f"{name}.exe",
         # 맥 — Homebrew(애플 실리콘 / 인텔), MacPorts
         Path("/opt/homebrew/bin") / name, Path("/usr/local/bin") / name,

@@ -1929,3 +1929,149 @@ def apply_opening_rule(found, words, cue=OPENING_CUE, greet=OPENING_GREET,
     got["이전시작"] = round(old, 2)
     got["구간"] = f.get("no")
     return rows, got
+
+
+# ================================================================ 복합 판단 — 중복 체크 (v2.0.3)
+# 사용자 요청
+#   "얼굴 인식으로도, 기사 인식으로도 구간을 못 찾았다. 지금은 한 가지만 쓰는 것 같은데
+#    중복 체크(복합 판단) 옵션은 안 되나."
+# 무엇을 하나
+#   한 가지 신호만으로 시작·끝을 정하지 않고, 켜 둔 신호들을 **함께** 따져 점수를 합산합니다.
+#       · 기사 원고 매칭      — 시작·끝 문장이 실제로 말해진 비율
+#       · 아나운서 얼굴 인식  — 그 자리에 등록한 얼굴이 나오는가(보조 기준 허용)
+#       · 스튜디오(앵커) 감지 — 앵커 화면이 시작되거나 끝나는 자리인가
+#       · 끝 멘트·무음 경계   — "… 기자입니다" 같은 끝 멘트와 무음·화면 전환
+#   신호 하나가 약해도(옆모습·원거리로 유사도가 낮아도) **두 개 이상이 서로 맞으면**
+#   그 구간을 채택합니다. 반대로 신호가 모두 약하면 채택하지 않고 이유를 남깁니다.
+COMBO_KEYS = ("기사", "얼굴", "스튜디오", "끝멘트")
+COMBO_LABELS = {"기사": "기사 원고 매칭", "얼굴": "아나운서 얼굴 인식",
+                "스튜디오": "스튜디오(앵커) 감지", "끝멘트": "끝 멘트·무음 경계"}
+# 점수 합산 비중 — 말(기사)이 가장 믿을 만하고, 화면 신호가 그것을 받쳐 줍니다.
+COMBO_WEIGHTS = {"기사": 0.40, "얼굴": 0.30, "스튜디오": 0.20, "끝멘트": 0.10}
+# 신호 하나가 '맞았다'고 볼 값 (0~1)
+COMBO_OK = {"기사": 0.34, "얼굴": 0.0, "스튜디오": 0.55, "끝멘트": 0.50}
+COMBO_ADOPT_SCORE = 0.75        # 합산 점수가 이 이상이고 한 신호라도 맞으면 채택
+COMBO_ADOPT_SIGNALS = 2         # 또는 '맞은 신호'가 이만큼이면 채택
+# 끝 멘트 기본 문구 — 공개 저장소이므로 회사명은 넣지 않고 일반 뉴스 문구만 둡니다.
+COMBO_CLOSING = ("기자입니다", "기자 입니다", "뉴스", "리포트", "입니다")
+
+
+def combo_signals(cfg=None):
+    """설정 → 켜 둔 신호 이름 목록 (없으면 기본값: 넷 다 켬)
+
+    cfg 는 landscape_maker.analysis_config() 가 돌려주는 dict 이거나
+    {'복합기사':True, '복합얼굴':True, ...} 처럼 직접 만든 dict 입니다.
+    """
+    cfg = cfg or {}
+    keys = {"기사": "복합기사", "얼굴": "복합얼굴",
+            "스튜디오": "복합스튜디오", "끝멘트": "복합끝멘트"}
+    if not any(k in cfg for k in keys.values()):
+        return list(COMBO_KEYS)
+    return [name for name in COMBO_KEYS if bool(cfg.get(keys[name], True))]
+
+
+def closing_strength(words, end, span_before=20.0, span_after=6.0, patterns=None,
+                     min_ratio=0.45):
+    """구간 끝 무렵에 '끝 멘트'가 들렸는지 → (세기 0~1, 문구, 시각)
+
+    · "… 기자입니다" 같은 마무리 멘트가 끝자리에서 가까울수록 세게 봅니다.
+    · 말이 없으면(words 없음) 0 을 돌려줍니다 — 화면 신호만으로 판단합니다.
+    """
+    pats = [p for p in (patterns or COMBO_CLOSING) if str(p or "").strip()]
+    if not words or not pats:
+        return 0.0, "", None
+    try:
+        end = float(end)
+    except (TypeError, ValueError):
+        return 0.0, "", None
+    best = (0.0, "", None)
+    for pat in pats:
+        try:
+            hits = phrase_hits(pat, words, min_ratio=min_ratio, limit=40)
+        except Exception:
+            hits = []
+        for a, b, ratio in hits:
+            if b < end - float(span_before) or a > end + float(span_after):
+                continue
+            # 끝자리와 가까울수록 높게 (같은 자리면 1.0)
+            gap = abs(float(b) - end)
+            near = max(0.0, 1.0 - gap / max(1.0, float(span_before)))
+            strength = max(0.5, min(1.0, float(ratio) * 0.7 + near * 0.5))
+            if str(pat).startswith("기자") or "기자" in str(pat):
+                strength = min(1.0, strength + 0.2)
+            if strength > best[0]:
+                best = (strength, str(pat), round(float(b), 2))
+    return best
+
+
+def combo_entry(value, text, matched=None, present=True, count=1):
+    """신호 하나를 담는 dict — 화면·기록에 쓸 글자와 '맞았는가'를 함께 둡니다"""
+    try:
+        value = max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        value = 0.0
+    return {"값": round(value, 3), "글자": str(text or ""),
+            "맞음": (None if matched is None else bool(matched)),
+            "있음": bool(present), "수": int(count)}
+
+
+def combo_evaluate(signals, cfg=None, need=None, adopt_score=COMBO_ADOPT_SCORE):
+    """신호들 → (채택?, 점수, 맞은 신호 목록, 근거 글)
+
+    · 켜 둔 신호만 셉니다(설정에서 끈 신호는 점수를 깎지 않음).
+    · 맞은 신호가 `복합채택신호`(기본 2) 이상이거나 합산 점수가 기준 이상이면 채택.
+    """
+    cfg = cfg or {}
+    on = set(combo_signals(cfg))
+    try:
+        need = int(cfg.get("복합채택신호") or COMBO_ADOPT_SIGNALS) if need is None else int(need)
+    except (TypeError, ValueError):
+        need = COMBO_ADOPT_SIGNALS
+    need = max(1, min(len(COMBO_KEYS), need))
+    used, hits, total_w, score = [], [], 0.0, 0.0
+    for name in COMBO_KEYS:
+        if name not in on:
+            continue
+        # 켜 둔 신호의 비중은 모두 분모에 넣습니다 — 데이터가 없는 신호는 0점으로 셉니다.
+        total_w += COMBO_WEIGHTS.get(name, 0.0)
+        sig = signals.get(name)
+        if not sig or not sig.get("있음", True):
+            continue
+        used.append(name)
+        value = float(sig.get("값") or 0.0)
+        score += COMBO_WEIGHTS.get(name, 0.0) * value
+        if sig.get("맞음") is not None:
+            ok = bool(sig.get("맞음"))
+        else:
+            ok = value >= float(cfg.get(f"복합{name}기준") or COMBO_OK.get(name, 0.0))
+        if ok:
+            hits.append(name)
+    norm = (score / total_w) if total_w > 0 else 0.0
+    hits = list(dict.fromkeys(hits))
+    adopted = bool(used) and (len(hits) >= min(need, len(used))
+                              or (float(norm) >= float(adopt_score) and len(hits) >= 1))
+    return {"채택": adopted, "점수": round(norm, 3), "맞은": hits, "쓴": used,
+            "필요": min(need, len(used)) if used else need}
+
+
+def combo_evidence(signals, decision):
+    """판정 근거를 한 줄로 — "얼굴 최고 29.4% (보조 28.0% ✓) · 스튜디오 0.72 ✓ → 2/3"
+
+    진행 기록에 그대로 남겨, 왜 잡혔는지·왜 못 잡았는지 사용자가 바로 알 수 있게 합니다.
+    """
+    parts = []
+    for name in COMBO_KEYS:
+        sig = signals.get(name)
+        if not sig or not sig.get("있음", True):
+            continue
+        mark = "✓" if name in decision.get("맞은", []) else "✗"
+        text = str(sig.get("글자") or "").strip()
+        parts.append(f"{COMBO_LABELS.get(name, name)[:6]} {text} {mark}".replace("  ", " "))
+    head = f"복합 {len(decision.get('맞은', []))}/{len(decision.get('쓴', []))} 신호 일치"
+    tail = "채택" if decision.get("채택") else "미달"
+    return " · ".join(parts) + f" → {head} — {tail} (점수 {decision.get('점수', 0):.2f})"
+
+
+def combo_diag_line(no, signals, decision):
+    """진행 기록용 한 줄 — '· 구간 2 진단 — …'"""
+    return f"  · 구간 {no} 진단 — {combo_evidence(signals, decision)}"

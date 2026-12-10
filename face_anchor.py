@@ -73,6 +73,11 @@ MODEL_FILES = {
 }
 # SFace 논문·OpenCV 예제가 쓰는 같은 사람 판정 임계값 (코사인 유사도)
 SIM_MIN = 0.363
+# v2.0.3 — 복합 판단(중복 체크)의 보조 기준. 실방송 원거리·조명 차이에서는 같은 사람도
+#   0.28~0.33 이 나오는 일이 많아, 36.3% 하나만 보면 '0건' 이 됩니다. 복합 판단을 켜면
+#   다른 신호(기사·스튜디오·끝 멘트)와 함께 볼 때만 이 값까지 받아 줍니다.
+SIM_MIN_COMPANION = 0.28
+SIM_SUGGEST = 30.0              # 새 설정의 권장 기본값 (예전 저장값 36.3 은 그대로 존중)
 DETECT_SCORE = 0.6               # 얼굴 검출 신뢰도 하한
 SCAN_FPS = 2.0                   # 초당 몇 장을 볼지 (2 = 0.5초 간격)
 START_WINDOW = 12.0             # 시작을 되짚어 볼 최대 거리(초)
@@ -106,8 +111,43 @@ def face_dir(base=None):
     return base_dir(base) / FACE_DIR_NAME
 
 
+def model_dirs(base=None):
+    """모델을 둘 수 있는 폴더들 — 프로그램 폴더 → 쓰기 가능한 대체 폴더 (v2.0.3)
+
+    설치 폴더에 쓸 권한이 없으면(PermissionError) %LOCALAPPDATA%\\Shortmaker 등에
+    모델을 두고, model_path 가 그곳도 찾습니다.
+    """
+    out = [base_dir(base) / MODEL_DIR_NAME]
+    if base is None:
+        try:
+            import shorts_maker as sm
+            out += [d / MODEL_DIR_NAME for d in sm.fallback_dirs()]
+        except Exception:
+            pass
+    keep = []
+    for d in out:
+        if d not in keep:
+            keep.append(d)
+    return keep
+
+
 def model_dir(base=None):
-    return base_dir(base) / MODEL_DIR_NAME
+    """지금 모델을 넣을 폴더 — 이미 모델이 있는 곳 → 쓸 수 있는 곳 순서 (v2.0.3)"""
+    dirs = model_dirs(base)
+    for d in dirs:
+        for kind in MODEL_FILES:
+            if _model_ok(d / MODEL_FILES[kind][0]):
+                return d
+    for d in dirs:
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".쓰기확인"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return d
+        except Exception:
+            continue
+    return dirs[0]
 
 
 def legacy_model_dirs(base=None):
@@ -137,9 +177,10 @@ def _model_ok(path):
 
 
 def model_path(kind, base=None):
-    """모델 파일 경로 — 새 폴더(face_models) → 예전 폴더(얼굴모델) → 소스 폴더 순서"""
+    """모델 파일 경로 — 새 폴더(face_models) → 대체 폴더 → 예전 폴더(얼굴모델) → 소스 폴더"""
     name = MODEL_FILES[kind][0]
-    cands = [model_dir(base) / name] + [d / name for d in legacy_model_dirs(base)]
+    cands = ([d / name for d in model_dirs(base)]
+             + [d / name for d in legacy_model_dirs(base)])
     for c in cands:
         if _model_ok(c):
             return c
@@ -554,6 +595,33 @@ def similarity(v1, v2):
     return max(0.0, min(1.0, dot / (na * nb)))
 
 
+def _usable_faces(faces, rgb_shape):
+    """수어 통역사 자리(우측 하단)의 얼굴을 빼고 남긴다 (v2.0.3)
+
+    실제 뉴스 화면에는 우측 하단(x>0.80, y>0.68)에 수어 통역사가 늘 있습니다.
+    그 얼굴을 '아나운서'로 잘못 잡으면 리포트 시작·끝이 통째로 어긋납니다.
+    """
+    try:
+        import studio_detect as sd
+    except Exception:
+        return list(faces or [])
+    try:
+        h, w = int(rgb_shape[0]), int(rgb_shape[1])
+        if w < 160 or h < 90:      # 분석용 크기(320×180)보다 작은 그림은 그대로 (검사용 그림)
+            return list(faces or [])
+    except Exception:
+        return list(faces or [])
+    out = []
+    for f in faces or []:
+        try:
+            if sd.in_interpreter(f, rgb_shape):
+                continue
+        except Exception:
+            pass
+        out.append(f)
+    return out
+
+
 def _photo_rgb(path, max_side=PHOTO_MAX):
     """사진 파일 → 분석용 RGB 배열 (긴 쪽 max_side 로 축소)
 
@@ -581,6 +649,7 @@ def photo_embedding(path, detector=None, embedder=None, base=None):
     emb = embedder or make_embedder(base)
     img = _photo_rgb(path)
     faces = det(img) or []
+    faces = _usable_faces(faces, img.shape)          # 수어 통역사 얼굴 제외 (v2.0.3)
     if not faces:
         return None, 0
     faces = sorted(faces, key=lambda f: float(f[2]) * float(f[3]), reverse=True)
@@ -733,17 +802,22 @@ def reference_embeddings(base=None):
 
 # ---------------------------------------------------------------- 프레임 훑기
 def scan_frames(frames, refs=None, detector=None, embedder=None, threshold=SIM_MIN,
-                base=None, progress=None, should_stop=None):
+                base=None, progress=None, should_stop=None, companion=None):
     """[(시각, rgb)] → [(시각, 아나운서인가, 가장 높은 유사도)]
 
     · frames 는 studio_detect.grab_frames 가 돌려주는 모양과 같습니다.
     · detector/embedder/refs 를 직접 주면 cv2·등록 없이도 돌 수 있습니다(검사용).
+    · v2.0.3 — `companion`(보조 기준)을 주면 그 값 이상도 '있음'으로 표시해,
+      복합 판단이 다른 신호와 함께 볼 수 있게 합니다(진행 기록에는 최고 유사도를 남김).
     """
     refs = list(refs if refs is not None else reference_embeddings(base))
     if not refs:
         return []
     det = detector or make_detector(base)
     emb = embedder or make_embedder(base)
+    low = float(threshold)
+    if companion is not None:
+        low = min(low, float(companion))
     out = []
     for t, rgb in frames:
         if should_stop and should_stop():
@@ -753,6 +827,7 @@ def scan_frames(frames, refs=None, detector=None, embedder=None, threshold=SIM_M
             faces = det(rgb) or []
         except Exception:
             faces = []
+        faces = _usable_faces(faces, rgb.shape)     # 수어 통역사 얼굴 제외 (v2.0.3)
         for face in faces:
             try:
                 v = emb(rgb, face)
@@ -764,20 +839,20 @@ def scan_frames(frames, refs=None, detector=None, embedder=None, threshold=SIM_M
                 s = similarity(v, r)
                 if s > best:
                     best = s
-        out.append((round(float(t), 3), bool(best >= float(threshold)), round(best, 3)))
+        out.append((round(float(t), 3), bool(best >= low), round(best, 3)))
         if progress and len(out) % 20 == 0:
             progress(f"아나운서 얼굴 확인 중… {len(out)}장")
     return out
 
 
 def scan(ffmpeg, video, t0, t1, fps=SCAN_FPS, base=None, detector=None, embedder=None,
-         refs=None, threshold=SIM_MIN, progress=None, should_stop=None):
+         refs=None, threshold=SIM_MIN, progress=None, should_stop=None, companion=None):
     """영상의 [t0, t1] 을 훑어 등록한 얼굴이 나오는지 → scan_frames 결과"""
     import studio_detect as sd
     frames = sd.grab_frames(ffmpeg, video, max(0.0, float(t0)), float(t1), fps=fps)
     return scan_frames(frames, refs=refs, detector=detector, embedder=embedder,
                        threshold=threshold, base=base, progress=progress,
-                       should_stop=should_stop)
+                       should_stop=should_stop, companion=companion)
 
 
 def face_runs(rows, min_run=MIN_RUN):
@@ -914,6 +989,9 @@ def build_reports(runs, total=None, min_len=FACE_MIN_LEN, max_len=FACE_MAX_LEN,
     돌려주는 값: (리포트 목록, 뺀 구간 목록)
         리포트 : {'no','start','end','길이','얼굴시작','다음얼굴','상한'}
         뺀 구간: {'start','end','길이','이유'} — 최소 길이에 못 미친 인사·단신
+
+    v2.0.3 — `단신`으로 표시된 구간(파란 배경 단신 화면)은 **자르지 않고**,
+    바로 앞 리포트의 끝으로 삼습니다(직전 리포트 끝 = 단신 시작 직전).
     """
     faces = list(runs or [])
     if total:
@@ -930,6 +1008,12 @@ def build_reports(runs, total=None, min_len=FACE_MIN_LEN, max_len=FACE_MAX_LEN,
         if b <= a:
             continue
         length = b - a
+        if r.get("단신"):
+            skipped.append({"start": round(a, 2), "end": round(b, 2),
+                            "길이": round(length, 2),
+                            "이유": "파란 배경 단신 화면 — 자르지 않음(직전 리포트 끝 경계)",
+                            "단신": True})
+            continue
         if length < max(1.0, float(min_len)):
             skipped.append({"start": round(a, 2), "end": round(b, 2),
                             "길이": round(length, 2),
@@ -1012,8 +1096,12 @@ def refine_reports(ffmpeg, video, reports, total=None, fps=REFINE_FPS, span=REFI
 def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                    max_len=FACE_MAX_LEN, fps=SCAN_FPS, base=None, detector=None,
                    embedder=None, refs=None, threshold=SIM_MIN, limit=FACE_MAX_REPORTS,
-                   refine=True, progress=None, should_stop=None):
+                   refine=True, progress=None, should_stop=None, companion=None,
+                   classify=True, blue_min=None, min_share=None):
     """기사 없이 **얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0)
+
+    v2.0.3 — `classify`(파란 배경 단신 제외/직전 자르기)를 켜면, 얼굴이 나온 구간마다
+    파란 배경인지 보고 **단신 화면은 자르지 않고 직전 리포트의 끝**으로 씁니다.
 
     돌려주는 값: (리포트 목록, 뺀 구간 목록, 안내 문구) — 안내가 있으면 찾지 못한 것입니다.
     """
@@ -1027,15 +1115,26 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
     start_at = max(0.0, float(t0 or 0.0))
     if start_at >= float(total):
         start_at = 0.0
+    low = float(threshold)
+    comp = float(companion) if companion is not None else low
     if progress:
         progress(f"아나운서 얼굴만으로 리포트를 찾습니다 — {fmt(start_at)}부터 "
-                 f"{fmt(total)}까지 (초당 {float(fps):g}장)")
+                 f"{fmt(total)}까지 (초당 {float(fps):g}장 · 기준 {pct(low)}"
+                 + (f" · 보조 {pct(comp)}" if comp < low else "") + ")")
     rows = scan(ffmpeg, video, start_at, float(total), fps=fps, base=base,
                 detector=detector, embedder=embedder, refs=refs, threshold=threshold,
-                progress=progress, should_stop=should_stop)
+                progress=progress, should_stop=should_stop, companion=companion)
     if not rows:
         return [], [], "영상을 훑지 못했습니다 — 영상 파일과 ffmpeg 를 확인해 주세요."
+    if progress:
+        progress(diag_line(rows, low, companion))     # v2.0.3 — 최고 유사도/기준을 그대로
     runs = face_clusters(rows)
+    if classify and runs:
+        runs, _lines = classify_runs(ffmpeg, video, runs, blue_min=blue_min,
+                                     min_share=min_share, total=total,
+                                     progress=progress, should_stop=should_stop)
+        if progress:
+            progress(blue_diag(runs))
     if progress:
         progress(f"등록한 얼굴이 {len(runs)}번 나왔습니다 — 리포트 구간을 만드는 중")
     reports, skipped = build_reports(runs, total=total, min_len=min_len, max_len=max_len,
@@ -1055,6 +1154,11 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
             progress(f"  · 리포트 {r['no']}: {fmt(r['start'])} ~ {fmt(r['end'])}"
                      f" ({r['길이']:.0f}초)" + (" · 최대 길이로 자름" if r.get("상한") else ""))
     if not reports:
+        n_dan = len([r for r in runs if r.get("단신")])
+        if n_dan:
+            return [], skipped, (f"기준을 넘은 얼굴 화면 {n_dan}곳이 모두 파란 배경 단신이라 "
+                                 "잘라 낼 리포트가 없습니다 — [파란 배경 단신 제외]를 끄거나 "
+                                 "최소 길이를 낮춰 보세요.")
         return [], skipped, (f"{float(min_len):g}초보다 긴 리포트를 찾지 못했습니다 — "
                                     "최소 길이를 낮추거나 얼굴 사진을 더 넣어 보세요.")
     return reports, skipped, ""
@@ -1084,3 +1188,150 @@ def report_lines(engine=None):
     """화면 안내용 한 줄 (엔진 상태)"""
     st = engine or engine_state()
     return st.get("안내") or ""
+
+
+# ------------------------------------------------- v2.0.3 진단·복합 판단용 신호
+def best_row(rows, lo=None, hi=None):
+    """훑은 결과에서 가장 높은 유사도 → (시각, 유사도) (없으면 (None, 0.0))
+
+    lo·hi 를 주면 그 시각 범위 안만 봅니다(구간 시작·끝 무렵 진단용).
+    """
+    best = (None, 0.0)
+    for t, _present, score in rows or []:
+        try:
+            t = float(t)
+            score = float(score or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if lo is not None and t < float(lo):
+            continue
+        if hi is not None and t > float(hi):
+            continue
+        if score > best[1]:
+            best = (round(t, 2), round(score, 3))
+    return best
+
+
+def pct(v):
+    """0~1 → '29.4%'"""
+    try:
+        return f"{float(v) * 100:.1f}%"
+    except (TypeError, ValueError):
+        return "0.0%"
+
+
+def diag_line(rows, threshold=SIM_MIN, companion=None):
+    """진행 기록 한 줄 — "얼굴 최고 유사도 29.4% / 기준 30.0% (보조 28.0% 충족)"
+
+    사용자가 **왜 얼굴이 안 잡혔는지** 바로 알 수 있게, 훑은 전체에서 가장 높았던
+    유사도를 기준과 나란히 보여 줍니다.
+    """
+    t, best = best_row(rows)
+    if not rows:
+        return "얼굴 진단: 훑은 장면이 없습니다 (ffmpeg·영상 확인)"
+    where = f" ({fmt(t)} 부근)" if t is not None else ""
+    line = f"얼굴 최고 유사도 {pct(best)} / 기준 {pct(threshold)}"
+    if companion is not None and float(companion) < float(threshold):
+        if best >= float(companion):
+            line += f" — 복합 판단 보조 기준 {pct(companion)} 충족"
+        else:
+            line += f" — 복합 판단 보조 기준 {pct(companion)}에도 못 미침"
+    return line + where
+
+
+def face_signal(rows, a, b, threshold=SIM_MIN, companion=None, span=25.0):
+    """구간 [a, b] → 얼굴 신호 (복합 판단용)
+
+    돌려주는 값: {'값','글자','맞음','있음','최고','최고시각','시작최고','끝최고'}
+      · 시작 무렵(앞 span 초)·끝 무렵(뒤 span 초)에 등록한 얼굴이 나오면 그 구간은
+        앵커가 소개하고 마무리하는 자리일 가능성이 큽니다.
+    """
+    low = float(threshold)
+    # 보조 기준을 주지 않으면 기준 그대로(단독 사용), 주면 그 값까지 받아 줍니다(복합 판단)
+    comp = float(companion) if companion is not None else low
+    start_t, start_s = best_row(rows, lo=float(a) - 2.0, hi=float(a) + float(span))
+    end_t, end_s = best_row(rows, lo=float(b) - float(span), hi=float(b) + 2.0)
+    _t, best = best_row(rows, lo=float(a), hi=float(b))
+    value = min(1.0, best / max(1e-6, low))
+    ok = best >= comp
+    text = f"최고 {pct(best)}/기준 {pct(low)}"
+    if comp < low:
+        text += f"(보조 {pct(comp)}{'✓' if ok else '✗'})"
+    return {"값": round(value, 3), "글자": text, "맞음": bool(ok),
+            "있음": bool(rows), "최고": best, "최고시각": _t,
+            "시작최고": start_s, "시작시각": start_t,
+            "끝최고": end_s, "끝시각": end_t, "기준": low, "보조": comp}
+
+
+def report_diag(rows, threshold=SIM_MIN, companion=None, min_len=FACE_MIN_LEN):
+    """얼굴만으로 찾았을 때의 진단 묶음 — 화면·기록에 그대로 남깁니다 (v2.0.3)"""
+    t, best = best_row(rows)
+    runs = face_clusters(rows)
+    return {"줄": diag_line(rows, threshold, companion), "최고": best, "최고시각": t,
+            "나온횟수": len(runs), "기준": float(threshold),
+            "보조": float(companion) if companion is not None else None,
+            "충족": bool(rows) and best >= float(companion if companion is not None
+                                                 else threshold),
+            "최소길이": float(min_len)}
+
+
+# ------------------------------------------- 파란 배경 단신 화면 판별 (v2.0.3)
+def classify_runs(ffmpeg, video, runs, blue_min=None, min_share=None, total=None,
+                  samples_sec=6.0, progress=None, should_stop=None):
+    """얼굴이 나온 구간마다 **리포트 화면인지 파란 배경 단신인지** 표시 (v2.0.3)
+
+    실제 뉴스 화면에서 확인한 규칙
+        · 아나운서 얼굴 + 회색·사진 리포트 그래픽 배경 → **리포트 시작** (자름)
+        · 아나운서 얼굴 + 선명한 파란 세계지도 배경     → **단신** (자르지 않고, 직전 리포트의 끝)
+    구간마다 앞부분 몇 장을 보고 파란 배경 비율의 평균으로 판단합니다.
+    """
+    import studio_detect as sd
+    blue_min = float(sd.BLUE_BG_MIN if blue_min is None else blue_min)
+    share = float(sd.MIN_SHARE if min_share is None else min_share)
+    lines = []
+    for r in runs or []:
+        if should_stop and should_stop():
+            break
+        try:
+            a, b = float(r.get("시작")), float(r.get("끝"))
+        except (TypeError, ValueError):
+            continue
+        lo = a + 0.4
+        hi = min(b - 0.1, a + float(samples_sec))
+        if total:
+            hi = min(float(total), hi)
+        ratios, scores = [], []
+        try:
+            frames = sd.grab_frames(ffmpeg, video, lo, max(lo + 0.8, hi), fps=0.5)
+        except Exception:
+            frames = []
+        for _t, rgb in frames:
+            try:
+                ratios.append(float(sd.blue_anchor_bg_score(rgb)["비율"]))
+                scores.append(float(sd.analyze_frame(rgb, None, min_share=share)["score"]))
+            except Exception:
+                continue
+        ratio = (sum(ratios) / len(ratios)) if ratios else 0.0
+        score = (sum(scores) / len(scores)) if scores else 0.0
+        r["파랑"] = round(ratio, 3)
+        r["단신"] = bool(ratio >= blue_min)
+        r["스튜디오점수"] = round(score, 3)
+        r["화면"] = "단신(파란 배경)" if r["단신"] else "리포트(그래픽 배경)"
+        line = (f"  · {fmt(a)} 얼굴 화면: 파란 배경 {ratio * 100:.0f}% → {r['화면']}"
+                + (" — 자르지 않고 직전 리포트 끝으로 씁니다" if r["단신"] else ""))
+        lines.append(line)
+        if progress:
+            progress(line)
+    return runs, lines
+
+
+def blue_diag(runs):
+    """파란 배경 단신 판정 요약 한 줄"""
+    rows = list(runs or [])
+    n_dan = len([r for r in rows if r.get("단신")])
+    n_rep = len(rows) - n_dan
+    if not rows:
+        return "파란 배경 단신: 확인한 얼굴 화면이 없습니다"
+    vals = [float(r.get("파랑") or 0.0) for r in rows]
+    return (f"파란 배경 단신: 얼굴 화면 {len(rows)}곳 중 리포트 {n_rep} · 단신 {n_dan} "
+            f"(파란 배경 {min(vals) * 100:.0f}~{max(vals) * 100:.0f}%)")

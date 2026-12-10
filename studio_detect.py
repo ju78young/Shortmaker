@@ -387,3 +387,321 @@ def summary_line(found):
     if not n:
         return "스튜디오 화면 경계 보정: 옮긴 구간 없음"
     return f"스튜디오 화면 경계 보정: {n}개 구간의 시작·끝을 화면 전환에 맞춤"
+
+
+# ================================================================ v2.0.3 복합 판단용
+SCAN_CHUNK = 240.0          # 한 번에 훑는 길이(초) — 1시간 영상도 메모리를 적게 씁니다
+
+
+def scan_video(ffmpeg, video, total, fps=2.0, chunk=SCAN_CHUNK, min_share=MIN_SHARE,
+               progress=None, should_stop=None):
+    """영상 전체를 초당 fps 장으로 훑어 [(시각, 분석결과)] (v2.0.3)
+
+    240초씩 나눠 봅니다 — 긴 녹화본에서도 프레임을 한꺼번에 메모리에 올리지 않습니다.
+    각 결과에는 `단신`(파란 배경)과 `리포트앵커`(사람 + 파란 배경 아님)가 함께 들어,
+    스튜디오 신호만으로도 리포트 구간을 찾을 수 있게 됩니다.
+    """
+    out = []
+    try:
+        total = float(total or 0.0)
+    except (TypeError, ValueError):
+        total = 0.0
+    if total <= 0:
+        return out
+    t = 0.0
+    while t < total - 0.05:
+        if should_stop and should_stop():
+            break
+        end = min(total, t + float(chunk))
+        try:
+            frames = grab_frames(ffmpeg, video, t, end, fps=fps)
+        except Exception:
+            frames = []
+        prev = None
+        for tt, rgb in frames:
+            if out and float(tt) <= float(out[-1][0]) + 1e-6:
+                continue
+            try:
+                r = classify_frame(rgb, prev, min_share=min_share)
+            except Exception:
+                r = {"studio": False, "score": 0.0, "단신": False, "비율": 0.0}
+            r["리포트앵커"] = bool(r.get("studio")) and not bool(r.get("단신"))
+            out.append((float(tt), r))
+            prev = rgb
+        if progress and end < total:
+            progress(f"스튜디오 화면 확인 중… {int(end)}초 / {int(total)}초")
+        t = end
+    return out
+
+
+def scene_runs(rows, min_len_r=60.0, min_len_s=3.0):
+    """훑은 결과 → (리포트 구간, 스튜디오 구간)
+
+    · 리포트 구간 = 스튜디오가 **아닌** 화면이 min_len_r 초 이상 이어진 자리
+    · 스튜디오 구간 = 앵커 화면이 min_len_s 초 이상 이어진 자리
+    """
+    flags = studio_flags(rows)
+    out_r, out_s = [], []
+    for r in runs(flags):
+        length = float(r["end"]) - float(r["start"])
+        if r["studio"]:
+            if length >= float(min_len_s):
+                out_s.append({"시작": round(float(r["start"]), 2),
+                              "끝": round(float(r["end"]), 2),
+                              "길이": round(length, 2)})
+        elif length >= float(min_len_r):
+            out_r.append({"시작": round(float(r["start"]), 2),
+                          "끝": round(float(r["end"]), 2),
+                          "길이": round(length, 2), "최고": 0.0})
+    return out_r, out_s
+
+
+def pct_score(v):
+    try:
+        return f"{float(v):.2f}"
+    except (TypeError, ValueError):
+        return "0.00"
+
+
+def best_score(rows, lo=None, hi=None):
+    """그 시각 범위에서 가장 높았던 스튜디오 점수 → (시각, 점수)"""
+    best = (None, 0.0)
+    for t, r in rows or []:
+        try:
+            t = float(t)
+            sc = float((r or {}).get("score") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if lo is not None and t < float(lo):
+            continue
+        if hi is not None and t > float(hi):
+            continue
+        if sc > best[1]:
+            best = (round(t, 2), round(sc, 3))
+    return best
+
+
+def studio_signal(rows, a, b, span=25.0, ok_score=0.55):
+    """구간 [a, b] → 스튜디오 신호 (복합 판단용)
+
+    · 시작 무렵: 앵커가 소개하는 스튜디오 화면이 있었는가 (점수)
+    · 끝 무렵  : 리포트가 끝나고 스튜디오로 돌아오는가 (점수)
+    """
+    try:
+        a, b = float(a), float(b)
+    except (TypeError, ValueError):
+        return {"값": 0.0, "글자": "확인 못 함", "맞음": False, "있음": False}
+    _ts, start_sc = best_score(rows, lo=a - float(span), hi=a + 8.0)
+    _te, end_sc = best_score(rows, lo=b - 6.0, hi=b + float(span))
+    _tm, mid_sc = best_score(rows, lo=a, hi=b)
+    top = max(start_sc, end_sc)
+    value = min(1.0, top / max(0.01, float(ok_score)))
+    # 구간 안이 거의 내내 스튜디오면 리포트가 아닐 가능성이 큽니다 — 감점
+    if mid_sc >= 0.75:
+        value *= 0.5
+    text = f"시작 {pct_score(start_sc)} · 끝 {pct_score(end_sc)}"
+    return {"값": round(value, 3), "글자": text, "맞음": bool(top >= float(ok_score)
+                                                             and mid_sc < 0.75),
+            "있음": bool(rows), "시작점수": start_sc, "끝점수": end_sc, "안점수": mid_sc}
+
+
+def studio_diag(rows, ok_score=0.55):
+    """진행 기록 한 줄 — "스튜디오 점수 최고 0.71 (기준 0.55)"""
+    t, best = best_score(rows)
+    if not rows:
+        return "스튜디오 진단: 훑은 장면이 없습니다"
+    where = f" ({int(float(t) // 60)}:{int(float(t) % 60):02d} 부근)" if t is not None else ""
+    return f"스튜디오 점수 최고 {pct_score(best)} (기준 {pct_score(ok_score)})" + where
+
+
+# ============================================== 파란 배경 단신 화면 (v2.0.3 · 실제 뉴스 화면 기준)
+# 사용자가 보내온 실제 화면 5장에서 확인한 규칙
+#   · 리포트 시작(자르는 자리) : 아나운서 1명(좌측) 또는 2명(좌우 투샷) + **회색·사진 리포트 그래픽 배경**
+#   · 단신(자르지 않고 제외)   : 아나운서 1명이 정중앙 + **화면 전체가 선명한 파란색 세계지도 그래픽**
+#     (R 은 낮고 B 는 매우 높아, 배경 띠에서 파란 픽셀이 절반을 훌쩍 넘습니다)
+#   · 우측 하단(x>0.80, y>0.68)에는 **수어 통역사**가 늘 있어 사람·얼굴 판단에서 빼야 합니다.
+BLUE_BG_MIN = 0.55          # 배경 띠에서 파란 픽셀 비율이 이 이상이면 '파란 단신 화면'
+BLUE_INTERP = (0.80, 0.68)  # 수어 통역사 창 시작점 (가로, 세로 비율)
+BLUE_TITLE_TOP = 0.86       # 이 아래는 자막바·플레이어라 배경 판정에서 뺍니다
+
+
+def blue_mask(rgb):
+    """파란 배경 마스크 — 세계지도 그래픽처럼 B가 R·G보다 크게 높은 픽셀"""
+    np = _np()
+    a = rgb.astype(np.int16)
+    r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+    return (b >= 90) & ((b - r) >= 45) & ((b - g) >= 20) & (r <= 145)
+
+
+def blue_anchor_bg_score(rgb):
+    """한 장면의 파란 배경 정도 → {'비율','단신','줄'}
+
+    · **배경 띠만** 봅니다 — 위 18%, 왼쪽 22%, 오른쪽(수어 창 위쪽) 22%.
+      가운데 아나운서(정장·원피스)는 배경이 아니므로 뺍니다.
+    · 하단 자막바·플레이어(y>0.86)와 수어 통역사 창(x>0.80, y>0.68)은 뺍니다.
+    """
+    np = _np()
+    h, w = int(rgb.shape[0]), int(rgb.shape[1])
+    if h < 8 or w < 8:
+        return {"비율": 0.0, "단신": False, "줄": "화면이 너무 작습니다"}
+    m = blue_mask(rgb)
+    keep = np.ones((h, w), dtype=bool)
+    keep[int(h * BLUE_TITLE_TOP):, :] = False
+    keep[int(h * BLUE_INTERP[1]):, int(w * BLUE_INTERP[0]):] = False
+    ring = np.zeros((h, w), dtype=bool)
+    ring[:max(2, int(h * 0.18)), :] = True
+    ring[:, :max(2, int(w * 0.22))] = True
+    ring[:int(h * BLUE_INTERP[1]), int(w * 0.78):] = True
+    sel = ring & keep
+    ratio = float(m[sel].mean()) if sel.any() else 0.0
+    dan = bool(ratio >= BLUE_BG_MIN)
+    return {"비율": round(ratio, 3), "단신": dan,
+            "줄": f"파란 배경 {ratio * 100:.0f}% " + ("→ 단신 화면" if dan else "→ 리포트 화면")}
+
+
+def interpreter_box(rgb_shape):
+    """수어 통역사 창 (x0, y0, x1, y1) 픽셀 좌표 — 얼굴·사람 판단에서 뺄 자리"""
+    h, w = int(rgb_shape[0]), int(rgb_shape[1])
+    return (int(w * BLUE_INTERP[0]), int(h * BLUE_INTERP[1]), w, h)
+
+
+def in_interpreter(face, rgb_shape, box=None):
+    """얼굴 상자(x,y,w,h[, …])가 수어 통역사 자리에 있는지 (v2.0.3)
+
+    실제 화면에서 통역사 얼굴은 늘 우측 하단에 있어, 그대로 두면 '아나운서 얼굴'로
+    잘못 잡혀 리포트 시작·끝이 어긋납니다.
+    """
+    try:
+        x, y, ww, hh = [float(v) for v in face[:4]]
+    except (TypeError, ValueError, IndexError):
+        return False
+    h, w = int(rgb_shape[0]), int(rgb_shape[1])
+    cx, cy = (x + ww / 2.0) / max(1, w), (y + hh / 2.0) / max(1, h)
+    x0, y0, _x1, _y1 = box or interpreter_box(rgb_shape)
+    return cx >= (x0 / max(1, w)) and cy >= (y0 / max(1, h))
+
+
+def classify_frame(rgb, prev=None, min_share=MIN_SHARE):
+    """한 장면 → 스튜디오 분석 + 파란 배경 판정을 한 번에 (v2.0.3)
+
+    리포트 시작 화면은 '사람(앵커) + 파란 배경 아님', 단신 화면은 '사람 + 파란 배경'입니다.
+    통역사 얼굴은 사람 덩어리 판단에서 빼려고, 그 자리를 배경색으로 채워 넣습니다.
+    """
+    np = _np()
+    img = rgb
+    h, w = int(rgb.shape[0]), int(rgb.shape[1])
+    x0, y0, _x1, _y1 = interpreter_box(rgb.shape)
+    try:
+        patched = np.array(rgb, copy=True)
+        patched[y0:, x0:] = _background(rgb).astype(np.uint8).reshape(1, 1, 3)
+        img = patched
+    except Exception:
+        img = rgb
+    out = analyze_frame(img, prev, min_share=min_share)
+    out.update(blue_anchor_bg_score(rgb))
+    return out
+
+
+def anchor_runs(rows, min_len=1.0):
+    """화면에 **아나운서 얼굴/사람이 있는 구간** 목록 → [{'시작','끝','단신','파랑'}]
+
+    · `리포트앵커`(사람 + 파란 배경 아님) → 리포트가 시작되는 자리
+    · `단신`(사람 + 선명한 파란 배경)      → 단신이 시작되는 자리 = **직전 리포트 끝**
+    """
+    out = []
+    cur = None
+    for t, r in rows or []:
+        r = r or {}
+        if r.get("리포트앵커"):
+            kind = "리포"
+        elif r.get("단신"):
+            kind = "단신"
+        else:
+            kind = ""
+        if not kind:
+            cur = None
+            continue
+        blue = float(r.get("비율") or 0.0)
+        if cur is not None and cur["종류"] == kind:
+            cur["끝"] = float(t)
+            cur["파랑"].append(blue)
+            cur["수"] += 1
+            continue
+        cur = {"종류": kind, "시작": float(t), "끝": float(t),
+               "파랑": [blue], "수": 1}
+        out.append(cur)
+    keep = []
+    for r in out:
+        if (r["끝"] - r["시작"]) + 0.5 < float(min_len):
+            continue
+        keep.append({"시작": round(r["시작"], 2), "끝": round(r["끝"], 2),
+                     "종류": r["종류"], "단신": r["종류"] == "단신",
+                     "파랑": round(sum(r["파랑"]) / max(1, len(r["파랑"])), 3)})
+    return keep
+
+
+def anchor_reports(rows, total=None, min_len=60.0, max_len=300.0, eps=0.06):
+    """화면만으로 리포트 구간 잡기 (v2.0.3)
+
+    아나운서가 화면에 나오는 자리(리포트 시작) → 다음에 앵커가 다시 나오거나
+    **파란 배경 단신**이 시작되는 순간 직전까지가 한 리포트입니다.
+    단신 구간은 자르지 않고, 바로 앞 리포트의 끝으로만 씁니다.
+    """
+    runs = anchor_runs(rows)
+    try:
+        end_all = float(total or 0.0)
+    except (TypeError, ValueError):
+        end_all = 0.0
+    if end_all <= 0:
+        end_all = max([r["끝"] for r in runs] or [0.0])
+    reports, skipped = [], []
+    for i, r in enumerate(runs):
+        if r.get("단신"):
+            a = float(r["시작"])
+            b = (float(runs[i + 1]["시작"]) - float(eps)
+                 if i + 1 < len(runs) else end_all)
+            skipped.append({"start": round(a, 2), "end": round(b, 2),
+                            "길이": round(max(0.0, b - a), 2),
+                            "이유": "파란 배경 단신 화면 — 자르지 않음(직전 리포트 끝 경계)",
+                            "단신": True})
+            continue
+        a = float(r["시작"])
+        b = float(runs[i + 1]["시작"]) - float(eps) if i + 1 < len(runs) else end_all
+        if b <= a:
+            continue
+        if b - a < max(1.0, float(min_len)):
+            skipped.append({"start": round(a, 2), "end": round(b, 2),
+                            "길이": round(b - a, 2),
+                            "이유": f"{float(min_len):g}초보다 짧음({r['종류']})"})
+            continue
+        capped = False
+        if max_len and (b - a) > float(max_len):
+            b = a + float(max_len)
+            capped = True
+        reports.append({"no": len(reports) + 1, "start": round(a, 2), "end": round(b, 2),
+                        "길이": round(b - a, 2), "화면": "리포트", "상한": capped,
+                        "파랑": r.get("파랑")})
+        if len(reports) >= 40:
+            break
+    return reports, skipped
+
+
+def dan_starts(rows):
+    """파란 배경 단신이 시작되는 시각 목록 — 직전 리포트를 여기서 끊습니다"""
+    return [float(r["시작"]) for r in anchor_runs(rows) if r.get("단신")]
+
+
+def is_dan_at(rows, t, span=4.0):
+    """그 시각이 파란 배경 단신 화면인지 (후보 고를 때)"""
+    best = 0.0
+    seen = False
+    for tt, r in rows or []:
+        try:
+            tt = float(tt)
+        except (TypeError, ValueError):
+            continue
+        if abs(tt - float(t)) > float(span):
+            continue
+        seen = True
+        best = max(best, float((r or {}).get("비율") or 0.0))
+    return bool(seen) and best >= BLUE_BG_MIN
