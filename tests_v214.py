@@ -110,7 +110,7 @@ def test_requirements_and_spec():
     check("런타임 훅 파일 있음", hook.is_file())
     check("맥 spec 에 런타임 훅 연결", "runtime_cv2.py" in spec and "runtime_hooks=[" in spec)
     hs = hook.read_text(encoding="utf-8") if hook.is_file() else ""
-    for need, why in (('os.path.join(_base, "cv2")', "확장 폴더"), ("sys.path.insert(0", "맨 앞에 넣기"),
+    for need, why in (('os.path.join(_base, "cv2_ext")', "확장 폴더"), ("sys.path.insert(0", "맨 앞에 넣기"),
                       ("_MEIPASS", "꾸러미 경로")):
         check(f"런타임 훅 — {why}", need in hs, need)
     win_spec = text_of("ShortsMaker.spec")

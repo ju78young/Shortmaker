@@ -29,9 +29,9 @@ OpenCV 내려받기 단계에서 실패하고 얼굴 인식을 시작할 수 없
   `import cv2`·`import onnxruntime` 이 되는지. 하나라도 빠지면 빌드가 그 자리에서
   실패하므로, cv2 가 빠진 `.dmg` 가 다시 올라가지 않습니다.
 - `runtime_cv2.py` — macOS `.app` 에서 OpenCV 로더가 확장(`cv2.abi3.so`)을 같은 폴더에서
-  찾지 못해 `recursion is detected ...` 로 죽는 문제를 막는 런타임 훅입니다. 앱이 뜨기 전에
-  `Contents/Frameworks/cv2`(확장이 있는 폴더)를 `sys.path` 맨 앞에 넣어 `import cv2` 가
-  패키지 로더 대신 확장을 바로 불러옵니다. (PyInstaller 는 `.py` 를
+  찾지 못해 `recursion is detected ...` 로 죽는 문제를 막는 런타임 훅입니다. 빌드할 때 확장을
+  `Contents/Frameworks/cv2_ext` 에 한 번 더 넣고, 앱이 뜨기 전에 그 폴더를 `sys.path` 맨 앞에
+  넣어 `import cv2` 가 패키지 로더 대신 확장을 바로 불러오게 합니다. (PyInstaller 는 `.py` 를
   `Contents/Resources/cv2` 로 옮기면서 확장은 `Contents/Frameworks/cv2` 에 두기 때문에
   생기는 문제로, 첫 v2.1.4 빌드의 자체 검사에서 확인했습니다.)
 - `ShortsMaker.pyw` 의 자체 검사 결과(JSON)에 `cv2` · `onnx` · `cv2_ok` 항목을 더했습니다.

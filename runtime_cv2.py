@@ -11,16 +11,18 @@
     로 실패합니다(실제 v2.1.4 첫 빌드에서 확인).
 
 무엇을 하나
-    앱이 뜨기 전에 `Contents/Frameworks/cv2`(확장이 있는 폴더)를 sys.path 맨 앞에 넣습니다.
-    그러면 `import cv2` 가 패키지 로더 대신 `cv2.abi3.so` 확장을 바로 불러옵니다.
-    (윈도우 .exe 처럼 이 폴더가 없는 경우에는 아무것도 하지 않습니다)
+    빌드할 때 확장(`cv2.abi3.so`)을 `Contents/Frameworks/cv2_ext` 에 한 번 더 넣어 두고,
+    앱이 뜨기 전에 그 폴더를 sys.path 맨 앞에 넣습니다. 그러면 `import cv2` 가 패키지
+    로더 대신 확장을 바로 불러옵니다. (cv2 패키지 폴더를 넣으면 cv2/typing 이 표준
+    typing 모듈을 가려 numpy 등이 깨지므로, 확장만 있는 cv2_ext 를 씁니다.
+    윈도우 .exe 처럼 이 폴더가 없는 경우에는 아무것도 하지 않습니다)
 """
 import os
 import sys
 
 try:
     _base = getattr(sys, "_MEIPASS", "") or ""
-    _pkg = os.path.join(_base, "cv2") if _base else ""
+    _pkg = os.path.join(_base, "cv2_ext") if _base else ""
     if _pkg and os.path.isdir(_pkg):
         _has_ext = any(n.startswith("cv2") and n.endswith((".so", ".pyd", ".dylib"))
                        for n in os.listdir(_pkg))

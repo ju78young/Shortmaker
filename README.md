@@ -89,8 +89,8 @@
   (`cv2*.so`)와 데이터가 `.app` 안에 함께 묶입니다. 빌드 로그에 `[spec] cv2: <버전>`
   이 찍히고, 없으면 경고가 남습니다.
 - **`runtime_cv2.py`** — macOS `.app` 에서 OpenCV 로더가 확장을 같은 폴더에서 찾지 못해
-  `recursion is detected ...` 로 죽는 문제를 막는 런타임 훅입니다. 앱이 뜨기 전에
-  `Contents/Frameworks/cv2` 를 `sys.path` 맨 앞에 넣어 `import cv2` 가 확장을 바로 불러옵니다.
+  `recursion is detected ...` 로 죽는 문제를 막는 런타임 훅입니다. 빌드할 때 확장을 `Contents/Frameworks/cv2_ext` 에 한 번 더 넣고, 앱이 뜨기 전에 그
+  폴더를 `sys.path` 맨 앞에 넣어 `import cv2` 가 확장을 바로 불러옵니다.
 - 맥 빌드는 **빌드 전에** `tests_mac_frozen.py` 가 `requirements.txt`·맥 spec 의 cv2 와
   러너의 `import cv2`·`import onnxruntime` 을 확인합니다. 하나라도 빠지면 빌드가
   그 자리에서 실패해, cv2 가 빠진 `.dmg` 가 다시 올라가지 않습니다.

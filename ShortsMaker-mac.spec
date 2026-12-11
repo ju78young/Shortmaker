@@ -55,6 +55,19 @@ for pkg in ("cv2", "mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", 
 try:
     import cv2
     print(f"[spec] cv2: {cv2.__version__} ({Path(cv2.__file__).parent})")
+    # v2.1.4 — 확장(cv2.abi3.so)을 꾸러미 안 별도 폴더(cv2_ext)에 한 번 더 넣습니다.
+    #   PyInstaller 는 cv2 의 .py 를 Contents/Resources/cv2 로 옮기고 확장은
+    #   Contents/Frameworks/cv2 에 두어, cv2 로더(__init__.py)가 같은 폴더에서 확장을
+    #   찾지 못하고 'recursion is detected ...' 로 죽습니다.
+    #   runtime_cv2.py 가 이 폴더(cv2_ext)를 sys.path 맨 앞에 넣으면 `import cv2` 가
+    #   로더 없이 확장을 바로 불러옵니다. (cv2 폴더를 넣으면 cv2/typing 이 표준 typing
+    #   을 가려 버리므로, 확장만 들어 있는 별도 폴더를 씁니다)
+    _ext = next(iter(sorted(Path(cv2.__file__).parent.glob("cv2*.so"))), None)
+    if _ext:
+        binaries.append((str(_ext), "cv2_ext"))
+        print(f"[spec] cv2 extension: {_ext.name} → cv2_ext/")
+    else:
+        print("[spec] cv2 확장(.so)을 찾지 못했습니다 — 얼굴 인식이 준비되지 않습니다!")
 except Exception as e:
     print(f"[spec] cv2: 없습니다 ({e}) — 맥 .app 에서 얼굴 인식이 준비되지 않습니다!")
     print("[spec]   requirements.txt 의 opencv-python-headless 를 먼저 설치해 주십시오")
