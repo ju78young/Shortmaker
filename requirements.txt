@@ -6,6 +6,11 @@
 # 정밀 얼굴 인식(InsightFace SCRFD+ArcFace) 실행 — v2.1.0
 onnxruntime
 
+# 얼굴 인식 OpenCV(YuNet+SFace)·InsightFace 앞단 — v2.1.4
+#   맥 .dmg(PyInstaller) 안에서는 실행 중 pip 설치가 불가능합니다.
+#   빌드할 때 이 목록으로 함께 묶어야 [⚙ 얼굴 인식 준비]가 'OpenCV 내려받기'에서 멈추지 않습니다.
+opencv-python-headless
+
 # 말자막(음성 인식)
 faster-whisper>=1.0.0
 numpy

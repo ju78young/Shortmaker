@@ -52,45 +52,45 @@ def text_of(path):
 
 # ================================================================ 1) 버전·문서
 def test_version_docs():
-    # v2.1.3 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
-    #   (tests_v204가 v2.1.0 때, tests_v210이 v2.1.1·v2.1.2 때 같은 방식으로 기대값을 올렸습니다).
-    section("1) 버전 v2.1.3 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.1.3", sm.APP_VERSION == "2.1.3", sm.APP_VERSION)
+    # v2.1.4 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
+    #   (tests_v204가 v2.1.0 때, tests_v210이 v2.1.1·v2.1.2·v2.1.3 때 같은 방식으로 기대값을 올렸습니다).
+    section("1) 버전 v2.1.4 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
+    check("APP_VERSION = 2.1.4", sm.APP_VERSION == "2.1.4", sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.1.3", bi.VERSION == "2.1.3", bi.VERSION)
+    check("빌드 버전 2.1.4", bi.VERSION == "2.1.4", bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
-    notes = HERE / "docs/release-notes-v2.1.3.md"
+    notes = HERE / "docs/release-notes-v2.1.4.md"
     check("릴리즈 노트 있음", notes.is_file())
     if notes.is_file():
         t = notes.read_text(encoding="utf-8")
-        for need, why in (("끝화면여유", "끝 화면 여유"), ("1.0초", "기본 여유"),
-                          ("FlowRow", "줄바꿈"), ("▶", "구간 단추"),
-                          ("1:04.3", "0.1초 단위 표시")):
+        for need, why in (("opencv-python-headless", "OpenCV 패키지"), ("cv2", "cv2"),
+                          ("PyInstaller", "묶인 앱"), ("cv2_ok", "자체 검사"),
+                          ("얼굴 인식 준비", "증상")):
             check(f"노트 — {why}", need in t, need)
 
     vh = text_of("docs/version-history.md")
-    check("버전 이력에 v2.1.3", "| v2.1.3 |" in vh)
-    for need, why in (("끝 화면 여유", "끝 화면 여유"), ("구간 자르기", "구간 행"),
-                      ("1.0초", "기본 여유")):
+    check("버전 이력에 v2.1.4", "| v2.1.4 |" in vh)
+    for need, why in (("OpenCV", "OpenCV 내장"), ("cv2", "cv2"),
+                      ("opencv-python-headless", "패키지")):
         check(f"버전 이력 — {why}", need in vh, need)
 
     readme = text_of("README.md")
-    check("README 제목 v2.1.3", readme.splitlines()[0].rstrip().endswith("v2.1.3"),
+    check("README 제목 v2.1.4", readme.splitlines()[0].rstrip().endswith("v2.1.4"),
           readme.splitlines()[0])
-    check("README v2.1.3 절", "## v2.1.3" in readme)
-    for need, why in (("끝 화면 여유", "끝 화면 여유"), ("구간 자르기", "구간 행"),
-                      ("1:04.3", "0.1초 단위 표시"), ("FlowRow", "줄바꿈")):
+    check("README v2.1.4 절", "## v2.1.4" in readme)
+    for need, why in (("OpenCV", "OpenCV 내장"), ("cv2", "cv2"),
+                      ("opencv-python-headless", "패키지")):
         check(f"README — {why}", need in readme, need)
 
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.3", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.3 사용법",
+    check("사용법 제목 v2.1.4", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.4 사용법",
           usage.splitlines()[0])
-    for need, why in (("끝 화면 여유", "끝 화면 여유"), ("구간", "구간 행")):
+    for need, why in (("OpenCV", "OpenCV 내장"), ("얼굴 모델", "남은 내려받기")):
         check(f"사용법 — {why}", need in usage, need)
-    check("맥_사용법 제목 v2.1.3",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.3"))
+    check("맥_사용법 제목 v2.1.4",
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.4"))
 
     ini = sm.DEFAULT_INI
     for key, why in (("끝화면 = 예", "끝화면"), ("끝화면유사도 = 80", "끝 화면 기준"),

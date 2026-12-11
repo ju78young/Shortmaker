@@ -128,7 +128,34 @@ def run_driver(home, res, exe, platform):
     return json.loads(line)
 
 
+def check_face_bundle_inputs():
+    """v2.1.4 — 맥 .app 에 OpenCV 가 들어갈 조건을 빌드 전에 확인합니다.
+
+    requirements.txt 에 opencv-python-headless 가 없거나 이 환경(`pip install -r
+    requirements.txt` 를 마친 러너)에 cv2 가 없으면 PyInstaller 번들에 cv2 가 빠져
+    묶인 .app 에서 [⚙ 얼굴 인식 준비] 가 'OpenCV 내려받기'에서 실패합니다.
+    """
+    req = (HERE / "requirements.txt").read_text(encoding="utf-8").lower()
+    check("requirements 에 opencv-python-headless", "opencv-python-headless" in req)
+    spec = (HERE / "ShortsMaker-mac.spec").read_text(encoding="utf-8")
+    check("맥 spec 이 cv2 를 collect_all 목록에 넣음", '"cv2", "mlx_whisper"' in spec)
+    check("맥 spec 이 cv2 를 hiddenimports 에 넣음", '"certifi", "cv2"' in spec)
+    try:
+        import cv2
+        v = str(cv2.__version__)
+    except Exception as e:
+        v = f"없음: {e}"
+    check("이 환경에 cv2 (맥 .app 에 묶일 수 있는가)", v[:1].isdigit(), v)
+    try:
+        import onnxruntime
+        o = str(onnxruntime.__version__)
+    except Exception as e:
+        o = f"없음: {e}"
+    check("이 환경에 onnxruntime", o[:1].isdigit(), o)
+
+
 def main():
+    check_face_bundle_inputs()
     with tempfile.TemporaryDirectory(prefix="mac_test_") as tmp:
         tmp = Path(tmp)
         home = tmp / "home"

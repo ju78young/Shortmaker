@@ -7081,6 +7081,19 @@ def _selftest(target):
         out["tk"] = str(tkinter.TkVersion)
     except Exception as e:
         out["tk"] = f"없음: {e}"
+    # v2.1.4 — 꾸러미 안에 OpenCV(cv2)·onnxruntime 이 실제로 들어갔는지.
+    #   cv2 가 없으면 [⚙ 얼굴 인식 준비] 가 pip 를 부르게 되어 묶인 .app 에서 실패합니다.
+    for key, mod in (("cv2", "cv2"), ("onnx", "onnxruntime")):
+        try:
+            m = __import__(mod)
+            out[key] = str(getattr(m, "__version__", "") or True)
+        except Exception as e:
+            out[key] = f"없음: {type(e).__name__}: {e}"
+    try:
+        import face_anchor as _fa
+        out["cv2_ok"] = bool(_fa.has_cv2())
+    except Exception as e:
+        out["cv2_ok"] = f"확인 실패: {type(e).__name__}: {e}"
     try:
         sm.ensure_dirs()
         sm.load_settings()

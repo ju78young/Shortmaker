@@ -44,9 +44,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.7 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3"), bi.VERSION)
+    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.7", "v1.5.7" in text_of("README.md"))
     check("사용법에 v1.5.7", "v1.5.7" in text_of("사용법.txt"))
@@ -113,7 +113,9 @@ def test_packaging():
     check("FORBIDDEN 에 아나운서_얼굴", "아나운서_얼굴" in build_check.FORBIDDEN,
           build_check.FORBIDDEN)
     req = text_of("requirements.txt")
-    check("requirements 에 opencv 없음(선택 설치)", "opencv" not in req.lower())
+    # v2.1.4 — 맥 PyInstaller .app 안에서는 pip 설치가 막혀, OpenCV 를 빌드 때 묶어야 합니다
+    check("requirements 에 opencv-python-headless", "opencv-python-headless" in req.lower())
+    check("requirements 에 onnxruntime", "onnxruntime" in req.lower())
     bsrc = text_of("bootstrap.py")
     for need, why in (("def install_face", "얼굴 준비"), ("opencv-python-headless", "OpenCV 설치"),
                       ('"face"', "단계 연결"), ("download_models", "모델 내려받기")):

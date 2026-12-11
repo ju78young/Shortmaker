@@ -35,7 +35,11 @@ binaries, datas, hiddenimports = [], [], []
 #   M4 에서도 CPU(faster-whisper)로 돌아 13분 영상 분석이 몇 분씩 걸렸습니다.
 #   mlx_whisper 는 timing(scipy·numba)·tokenizer(tiktoken)를 import 하므로 함께 넣습니다.
 #   (mlx 는 Metal 커널(.metallib)·dylib 까지 collect_all 이 함께 넣습니다)
-for pkg in ("mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokenizers",
+# v2.1.4 — cv2(OpenCV)를 반드시 넣습니다. requirements.txt 에는 v2.1.0 부터
+#   onnxruntime 만 있었고 cv2 가 없어, 묶인 .app 안에서 bootstrap.install_face() 가
+#   pip 로 opencv-python-headless 를 받으려다 실패했습니다(묶인 앱은 pip 실행 불가).
+#   collect_all 이 cv2 의 .so·데이터까지 함께 넣습니다.
+for pkg in ("cv2", "mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokenizers",
             "huggingface_hub", "onnxruntime", "numpy", "yt_dlp", "googleapiclient",
             "google_auth_oauthlib", "google_auth_httplib2", "httplib2",
             "certifi", "requests"):
@@ -46,6 +50,14 @@ for pkg in ("mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokeni
         hiddenimports += h
     except Exception as e:                      # 설치가 안 된 패키지는 건너뜀
         print(f"[spec] {pkg}: 묶지 못했습니다 ({e})")
+
+# v2.1.4 — cv2 가 빠지면 맥 .app 에서 [얼굴 인식 준비] 가 다시 실패합니다.
+try:
+    import cv2
+    print(f"[spec] cv2: {cv2.__version__} ({Path(cv2.__file__).parent})")
+except Exception as e:
+    print(f"[spec] cv2: 없습니다 ({e}) — 맥 .app 에서 얼굴 인식이 준비되지 않습니다!")
+    print("[spec]   requirements.txt 의 opencv-python-headless 를 먼저 설치해 주십시오")
 
 # v1.5.1 — 맥 .app 에서 https 를 쓰려면 CA 인증서묶음(cacert.pem)이 반드시 함께 들어가야 합니다.
 #   이것이 빠지면 [업데이트 확인]·모델 받기가 `certificate verify failed` 로 실패했습니다.
@@ -68,7 +80,7 @@ hiddenimports += [
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
     "net_ssl", "scroll_util", "live_stt", "studio_detect", "face_anchor",
     "face_insight", "newsdesk_sync", "preview_play", "gdrive_copy", "help_ui",
-    "certifi",
+    "certifi", "cv2",
     "mlx_whisper", "mlx.core", "scipy", "scipy.signal", "numba", "llvmlite",
     "tiktoken",
     "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",

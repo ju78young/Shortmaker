@@ -1,4 +1,4 @@
-# 쇼츠 메이커 (Shorts Maker) v2.1.3
+# 쇼츠 메이커 (Shorts Maker) v2.1.4
 
 **9:16 쇼츠 · 16:9 가로 영상 · 썸네일까지 — 로고·자막·업로드 한 번에.**
 
@@ -73,6 +73,28 @@
 | **구글 드라이브 자동 복사** (v2.0.0) | 16:9 탭 [출력] 카드의 `[☐ 제작 완료 후 구글 드라이브로 자동 복사]` 를 켜고 폴더(이름 또는 폴더 주소/ID)를 정하면, [제작 시작]과 AUTO 모두 MP4 가 만들어지는 대로 그 폴더에 복사합니다. 유튜브와 **같은 OAuth 인증키**를 쓰지만 로그인 기록은 `gdrive_token.json` 으로 따로 두고 `drive.file` 한 가지 범위만 요청합니다(유튜브 범위와 섞어 요청하면 구글에서 400 으로 거절합니다). 같은 이름 파일은 덮어써 중복을 만들지 않습니다 |
 
 <img src="docs/workflow.png" width="520" alt="3단계 처리 흐름">
+
+## v2.1.4 — 맥 .dmg 에 OpenCV 내장 (얼굴 인식 준비 실패 수정) (2026-12-11)
+
+맥(Apple Silicon) `.dmg` 판에서 **[⚙ 얼굴 인식 준비]** 가 `OpenCV(약 50MB)를 받는 중...`
+에서 실패하던 문제를 고쳤습니다. 윈도우 판은 동작이 그대로이고 버전 번호만 맞췄습니다.
+
+- **원인** — `requirements.txt` 에 정밀 얼굴 엔진용 `onnxruntime` 만 있고
+  `opencv-python-headless` 가 없어, 맥 빌드의 `pip install` 과 PyInstaller 번들에
+  `cv2` 가 들어가지 않았습니다. PyInstaller 로 묶인 `.app` 안에는 pip 를 돌릴 수 없어
+  앱이 그때 OpenCV 를 받으려다 실패했습니다(윈도우는 앱 안 pip 로 설치되어 정상).
+- `requirements.txt` 에 **`opencv-python-headless`** — 맥 빌드가 라이브러리 설치 단계에서
+  cv2 를 함께 받습니다.
+- `ShortsMaker-mac.spec` 의 `collect_all`·`hiddenimports` 에 **`cv2`** — OpenCV 본체
+  (`cv2*.so`)와 데이터가 `.app` 안에 함께 묶입니다. 빌드 로그에 `[spec] cv2: <버전>`
+  이 찍히고, 없으면 경고가 남습니다.
+- 맥 빌드는 **빌드 전에** `tests_mac_frozen.py` 가 `requirements.txt`·맥 spec 의 cv2 와
+  러너의 `import cv2`·`import onnxruntime` 을 확인합니다. 하나라도 빠지면 빌드가
+  그 자리에서 실패해, cv2 가 빠진 `.dmg` 가 다시 올라가지 않습니다.
+- 자체 검사 결과(JSON)에 `cv2` · `onnx` · `cv2_ok` 를 더했습니다(앱이 뜰 때 실제로
+  불러오는지 남깁니다).
+- 얼굴 **모델**(YuNet+SFace 37MB, 정밀 SCRFD+ArcFace 182MB)은 예전처럼 첫 준비 때
+  한 번 내려받습니다 — 모델은 용량이 커서 설치 파일에 넣지 않습니다.
 
 ## v2.1.3 — 구간 자르기 행 ▶ 단추 잘림 수정 · 끝 화면 여유 1.0초 (2026-12-11)
 
