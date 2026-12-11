@@ -49,12 +49,23 @@ OpenCV 내려받기 단계에서 실패하고 얼굴 인식을 시작할 수 없
 
 ## 검사
 
-`tests_v214.py` (48항목 통과) — `requirements.txt` 에 `opencv-python-headless` 가 있는지,
+`tests_v214.py` (52항목 통과) — `requirements.txt` 에 `opencv-python-headless` 가 있는지,
 맥 spec 이 `cv2` 를 `collect_all`·`hiddenimports` 에 넣었는지, 빌드 전 검사
 (`tests_mac_frozen.py`)가 cv2·onnxruntime 을 확인하는지, 자체 검사 코드가
 `cv2`·`onnx`·`cv2_ok` 를 적는지, 묶인 앱(FROZEN)에서 cv2 가 있으면 pip 를 부르지
 않고 끝나는지, 그리고 이 환경에서 `face_anchor.has_cv2()` 가 참인지.
 `tests_mac_frozen.py` — 맥 경로 19항목에 빌드 전 OpenCV 검사 5항목을 더했습니다.
+
+## 빌드 확인 (2026-12-11, macOS 15 arm64 Actions)
+
+- GitHub Actions `macOS DMG 빌드` 실행 48763565781 — **성공** (5분 7초)
+- 빌드 전 검사 `tests_mac_frozen.py` — **25항목 통과 · 실패 0**
+  (`requirements`·맥 spec 의 cv2 구성, `import cv2` 5.1.0 · `import onnxruntime` 1.32.0)
+- 묶인 앱 자체 검사(`SHORTSMAKER_SELFTEST`) —
+  `"cv2": "5.1.0"`, `"onnx": "1.32.0"`, `"cv2_ok": true`, `ok: true`
+  (앱 안에서 OpenCV·onnxruntime 이 실제로 불러와짐)
+- `.dmg` 안 `Contents/Frameworks/cv2_ext/cv2.abi3.so` (41MB) 포함 확인,
+  `Contents/Info.plist` 버전 `2.1.4`
 
 ## 한계
 
