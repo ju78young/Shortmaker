@@ -138,8 +138,11 @@ def check_face_bundle_inputs():
     req = (HERE / "requirements.txt").read_text(encoding="utf-8").lower()
     check("requirements 에 opencv-python-headless", "opencv-python-headless" in req)
     spec = (HERE / "ShortsMaker-mac.spec").read_text(encoding="utf-8")
-    check("맥 spec 이 cv2 를 collect_all 목록에 넣음", '"cv2", "mlx_whisper"' in spec)
-    check("맥 spec 이 cv2 를 hiddenimports 에 넣음", '"certifi", "cv2"' in spec)
+    # v2.1.4 — cv2 는 패키지로 넣지 않고 확장(.so)만 cv2_ext 로 넣습니다
+    #   (패키지째 넣으면 .app 에서 cv2 로더가 확장을 못 찾아 recursion 으로 죽습니다)
+    check("맥 spec 이 cv2 패키지를 제외", '"diffusers", "cv2"]' in spec)
+    check("맥 spec 이 cv2 확장을 cv2_ext 로", 'binaries.append((str(_ext), "cv2_ext"))' in spec)
+    check("맥 spec 에 cv2 런타임 훅", "runtime_cv2.py" in spec)
     try:
         import cv2
         v = str(cv2.__version__)

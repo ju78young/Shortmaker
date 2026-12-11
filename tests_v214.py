@@ -143,7 +143,9 @@ def test_mac_workflow_selftest():
     # 빌드 전 검사(tests_mac_frozen)가 cv2 를 확인해야, cv2 가 빠진 .app 이 나오지 않습니다
     tf = text_of("tests_mac_frozen.py")
     for need, why in (("opencv-python-headless", "requirements 확인"),
-                      ("맥 spec 이 cv2 를 collect_all 목록에 넣음", "spec 확인"),
+                      ("맥 spec 이 cv2 패키지를 제외", "spec 제외 확인"),
+                      ("맥 spec 이 cv2 확장을 cv2_ext 로", "spec 확장 확인"),
+                      ("맥 spec 에 cv2 런타임 훅", "spec 훅 확인"),
                       ("이 환경에 cv2", "cv2 import 확인"),
                       ("이 환경에 onnxruntime", "onnxruntime import 확인")):
         check(f"빌드 전 검사 — {why}", need in tf, need)
