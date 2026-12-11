@@ -35,11 +35,11 @@ binaries, datas, hiddenimports = [], [], []
 #   M4 에서도 CPU(faster-whisper)로 돌아 13분 영상 분석이 몇 분씩 걸렸습니다.
 #   mlx_whisper 는 timing(scipy·numba)·tokenizer(tiktoken)를 import 하므로 함께 넣습니다.
 #   (mlx 는 Metal 커널(.metallib)·dylib 까지 collect_all 이 함께 넣습니다)
-# v2.1.4 — cv2(OpenCV)를 반드시 넣습니다. requirements.txt 에는 v2.1.0 부터
-#   onnxruntime 만 있었고 cv2 가 없어, 묶인 .app 안에서 bootstrap.install_face() 가
-#   pip 로 opencv-python-headless 를 받으려다 실패했습니다(묶인 앱은 pip 실행 불가).
-#   collect_all 이 cv2 의 .so·데이터까지 함께 넣습니다.
-for pkg in ("cv2", "mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokenizers",
+# v2.1.4 — OpenCV(cv2)는 아래에서 확장(.so)만 따로 넣습니다(패키지는 넣지 않음).
+#   requirements.txt 에는 v2.1.0 부터 onnxruntime 만 있었고 cv2 가 없어, 묶인 .app
+#   안에서 bootstrap.install_face() 가 pip 로 opencv-python-headless 를 받으려다
+#   실패했습니다(묶인 앱은 pip 실행 불가).
+for pkg in ("mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokenizers",
             "huggingface_hub", "onnxruntime", "numpy", "yt_dlp", "googleapiclient",
             "google_auth_oauthlib", "google_auth_httplib2", "httplib2",
             "certifi", "requests"):
@@ -59,9 +59,10 @@ try:
     #   PyInstaller 는 cv2 의 .py 를 Contents/Resources/cv2 로 옮기고 확장은
     #   Contents/Frameworks/cv2 에 두어, cv2 로더(__init__.py)가 같은 폴더에서 확장을
     #   찾지 못하고 'recursion is detected ...' 로 죽습니다.
-    #   runtime_cv2.py 가 이 폴더(cv2_ext)를 sys.path 맨 앞에 넣으면 `import cv2` 가
-    #   로더 없이 확장을 바로 불러옵니다. (cv2 폴더를 넣으면 cv2/typing 이 표준 typing
-    #   을 가려 버리므로, 확장만 들어 있는 별도 폴더를 씁니다)
+    #   그래서 cv2 패키지는 excludes 로 빼고(아래 Analysis), 확장만 cv2_ext 에 넣습니다.
+    #   runtime_cv2.py 가 이 폴더를 sys.path 맨 앞에 넣으면 `import cv2` 가 로더 없이
+    #   확장을 바로 불러옵니다. (cv2 폴더를 넣으면 cv2/typing 이 표준 typing 을 가려
+    #   버리므로, 확장만 들어 있는 별도 폴더를 씁니다)
     _ext = next(iter(sorted(Path(cv2.__file__).parent.glob("cv2*.so"))), None)
     if _ext:
         binaries.append((str(_ext), "cv2_ext"))
@@ -93,7 +94,7 @@ hiddenimports += [
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
     "net_ssl", "scroll_util", "live_stt", "studio_detect", "face_anchor",
     "face_insight", "newsdesk_sync", "preview_play", "gdrive_copy", "help_ui",
-    "certifi", "cv2",
+    "certifi",
     "mlx_whisper", "mlx.core", "scipy", "scipy.signal", "numba", "llvmlite",
     "tiktoken",
     "tkinter", "tkinter.ttk", "tkinter.scrolledtext", "tkinter.filedialog",
@@ -134,10 +135,12 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     # v2.1.4 — .app 에서 cv2 로더가 확장을 못 찾아 'recursion' 으로 죽는 것을 막습니다.
-    #   runtime_cv2.py 가 Contents/Frameworks/cv2 를 sys.path 맨 앞에 넣어
+    #   runtime_cv2.py 가 Contents/Frameworks/cv2_ext 를 sys.path 맨 앞에 넣어
     #   `import cv2` 가 cv2.abi3.so 확장을 바로 불러오게 합니다.
     runtime_hooks=[str(PROJECT / "runtime_cv2.py")],
-    excludes=["pytest", "IPython", "matplotlib", "pandas", "torch", "diffusers"],
+    # v2.1.4 — cv2 는 패키지로 넣지 않습니다(확장만 cv2_ext 로). 패키지째 넣으면
+    #   macOS .app 에서 cv2 로더가 확장을 찾지 못해 'recursion' 으로 죽습니다.
+    excludes=["pytest", "IPython", "matplotlib", "pandas", "torch", "diffusers", "cv2"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

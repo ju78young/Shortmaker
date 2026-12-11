@@ -100,8 +100,10 @@ def test_requirements_and_spec():
     check("requirements 주석에 맥 pip 불가 설명", "pip" in req and "PyInstaller" in req)
 
     spec = text_of("ShortsMaker-mac.spec")
-    check("맥 spec collect_all 에 cv2", '"cv2", "mlx_whisper"' in spec)
-    check("맥 spec hiddenimports 에 cv2", '"certifi", "cv2"' in spec)
+    check("맥 spec — cv2 패키지는 제외", '"cv2"]' in spec and "diffusers" in spec)
+    check("맥 spec — cv2 확장을 cv2_ext 로", 'binaries.append((str(_ext), "cv2_ext"))' in spec)
+    check("맥 spec collect_all 에 cv2 없음", '"cv2", "mlx_whisper"' not in spec)
+    check("맥 spec hiddenimports 에 cv2 없음", '"certifi", "cv2"' not in spec)
     check("맥 spec — cv2 버전 로그", "cv2.__version__" in spec)
     check("맥 spec — cv2 없으면 경고", "얼굴 인식이 준비되지 않습니다" in spec)
     check("맥 spec 에 onnxruntime 유지", '"onnxruntime"' in spec)
