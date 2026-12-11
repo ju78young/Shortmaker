@@ -28,6 +28,12 @@ OpenCV 내려받기 단계에서 실패하고 얼굴 인식을 시작할 수 없
   `opencv-python-headless` 가 있는지, 맥 spec 이 cv2 를 묶는지, 러너에서
   `import cv2`·`import onnxruntime` 이 되는지. 하나라도 빠지면 빌드가 그 자리에서
   실패하므로, cv2 가 빠진 `.dmg` 가 다시 올라가지 않습니다.
+- `runtime_cv2.py` — macOS `.app` 에서 OpenCV 로더가 확장(`cv2.abi3.so`)을 같은 폴더에서
+  찾지 못해 `recursion is detected ...` 로 죽는 문제를 막는 런타임 훅입니다. 앱이 뜨기 전에
+  `Contents/Frameworks/cv2`(확장이 있는 폴더)를 `sys.path` 맨 앞에 넣어 `import cv2` 가
+  패키지 로더 대신 확장을 바로 불러옵니다. (PyInstaller 는 `.py` 를
+  `Contents/Resources/cv2` 로 옮기면서 확장은 `Contents/Frameworks/cv2` 에 두기 때문에
+  생기는 문제로, 첫 v2.1.4 빌드의 자체 검사에서 확인했습니다.)
 - `ShortsMaker.pyw` 의 자체 검사 결과(JSON)에 `cv2` · `onnx` · `cv2_ok` 항목을 더했습니다.
   앱이 뜰 때 OpenCV·onnxruntime 을 실제로 불러오는지 로그로 남겨, 나중에 같은 문제가
   생기면 바로 확인할 수 있습니다.
@@ -43,7 +49,7 @@ OpenCV 내려받기 단계에서 실패하고 얼굴 인식을 시작할 수 없
 
 ## 검사
 
-`tests_v214.py` (43항목 통과) — `requirements.txt` 에 `opencv-python-headless` 가 있는지,
+`tests_v214.py` (48항목 통과) — `requirements.txt` 에 `opencv-python-headless` 가 있는지,
 맥 spec 이 `cv2` 를 `collect_all`·`hiddenimports` 에 넣었는지, 빌드 전 검사
 (`tests_mac_frozen.py`)가 cv2·onnxruntime 을 확인하는지, 자체 검사 코드가
 `cv2`·`onnx`·`cv2_ok` 를 적는지, 묶인 앱(FROZEN)에서 cv2 가 있으면 pip 를 부르지

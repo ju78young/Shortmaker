@@ -105,6 +105,14 @@ def test_requirements_and_spec():
     check("맥 spec — cv2 버전 로그", "cv2.__version__" in spec)
     check("맥 spec — cv2 없으면 경고", "얼굴 인식이 준비되지 않습니다" in spec)
     check("맥 spec 에 onnxruntime 유지", '"onnxruntime"' in spec)
+    # v2.1.4 — .app 에서 cv2 로더가 확장을 못 찾는 문제: 런타임 훅으로 해결
+    hook = HERE / "runtime_cv2.py"
+    check("런타임 훅 파일 있음", hook.is_file())
+    check("맥 spec 에 런타임 훅 연결", "runtime_cv2.py" in spec and "runtime_hooks=[" in spec)
+    hs = hook.read_text(encoding="utf-8") if hook.is_file() else ""
+    for need, why in (('os.path.join(_base, "cv2")', "확장 폴더"), ("sys.path.insert(0", "맨 앞에 넣기"),
+                      ("_MEIPASS", "꾸러미 경로")):
+        check(f"런타임 훅 — {why}", need in hs, need)
     win_spec = text_of("ShortsMaker.spec")
     check("윈도우 spec 에 onnxruntime 유지", "onnxruntime" in win_spec)
 

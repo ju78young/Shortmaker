@@ -120,7 +120,10 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    # v2.1.4 — .app 에서 cv2 로더가 확장을 못 찾아 'recursion' 으로 죽는 것을 막습니다.
+    #   runtime_cv2.py 가 Contents/Frameworks/cv2 를 sys.path 맨 앞에 넣어
+    #   `import cv2` 가 cv2.abi3.so 확장을 바로 불러오게 합니다.
+    runtime_hooks=[str(PROJECT / "runtime_cv2.py")],
     excludes=["pytest", "IPython", "matplotlib", "pandas", "torch", "diffusers"],
     noarchive=False,
 )
