@@ -141,13 +141,16 @@
 - 공개 저장소 민감정보 검사(`build_check.find_secrets`) — 0건.
 - macOS `.dmg` — GitHub Actions 빌드 성공, 릴리즈 자산 HTTP 200
   (`Shortmaker-2.1.5-macOS-arm64.dmg` · `.sha256`).
-- Windows 설치형 — 워크플로의 **버전 확인 단계**가 윈도우 러너의 bash 에서 따옴표 때문에
-  바로 실패했습니다(v2.1.4 에서 새로 넣은 단계 · `syntax error near unexpected token`).
-  `python -c "…r'^VERSION = \"…\"'"` 대신 아래 두 줄로 바꾸면 됩니다.
-
-      VERSION="$(grep -m1 '^VERSION = ' build_installer.py | tr -d ' "' | cut -d= -f2 | cut -d'#' -f1)"
-      APP_VERSION="$(grep -m1 '^APP_VERSION = ' shorts_maker.py | tr -d ' "' | cut -d= -f2 | cut -d'#' -f1)"
-
-  고친 뒤 `gh workflow run "Windows 설치형 빌드" -R ju78young/Shortmaker --ref main -f tag=v2.1.5`
-  로 다시 빌드하면 같은 릴리즈에 `Shortmaker-Setup-v2.1.5.exe` 가 붙습니다.
-  (Pickle 의 GitHub 앱에는 workflow 파일 쓰기 권한이 없어 이 수정만 저장소에 직접 못 올렸습니다.)
+- Windows 설치형 — GitHub Actions 의 `Windows 설치형 빌드` 워크플로는 **버전 확인 단계**가
+  윈도우 러너 bash 의 따옴표 문제로 실패했습니다(v2.1.4 에서 새로 넣은 단계 ·
+  `syntax error near unexpected token`). 그래서 **이 작업 PC(Linux)에서 NSIS(makensis)로 직접
+  빌드**해 같은 릴리즈에 올렸습니다 — `Shortmaker-Setup-v2.1.5.exe` (39.1MB · FFmpeg 미포함
+  경량판 · 첫 실행 때 릴리즈의 `ffmpeg-only.zip` 에서 내려받음) + `.manifest.json`.
+  · 기본 검증 통과: 설치 파일 안 항목 3,654개 · 지역 모듈 35개(transnet·preview_player·
+    face_extract 포함) 모두 들어 있음 · 프로그램 .py 36개 문법 오류 없음 · 시크릿 의심 문자열 없음.
+  · `ffmpeg-only.zip`(40.3MB)·`ffprobe-only.zip`(40.2MB)도 v2.1.5 릴리즈에 함께 올려
+    새로 설치한 PC가 첫 실행에서 ffmpeg 를 받을 수 있게 했습니다.
+  · 릴리즈 자산 6개 모두 HTTP 200 확인.
+  · 워크플로 자체도 다음 빌드부터 정상이 되도록 두 줄만 고치면 됩니다(위 `python -c` 대신
+    `grep … | tr -d ' "' | cut -d= -f2 | cut -d'#' -f1`). Pickle 의 GitHub 앱에는 workflow
+    파일 쓰기 권한이 없어 그 수정만 저장소에 직접 못 올렸습니다.
