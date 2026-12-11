@@ -165,7 +165,14 @@ class _ToggleBase(tk.Frame):
         except Exception:
             pass
         try:
-            self._label.configure(fg=(self._fg if self._state == "normal" else DISABLED))
+            # v2.1.5 — 켜짐/꺼짐이 한눈에: 꺼진 항목의 글자는 조금 흐리게(그래도 읽히게)
+            if self._state != "normal":
+                fg = DISABLED
+            elif on:
+                fg = self._fg
+            else:
+                fg = mix(self._fg, self._bg, 0.32)
+            self._label.configure(fg=fg)
         except Exception:
             pass
 

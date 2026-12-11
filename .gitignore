@@ -7,6 +7,12 @@ __pycache__/
 .venv/
 venv/
 
+# ---- 모델 (프로그램이 내려받아 두는 곳) ----
+transnet_models/
+face_models/
+끝화면/
+아나운서_얼굴/
+
 # ---- 빌드 결과물 ----
 build/
 dist/

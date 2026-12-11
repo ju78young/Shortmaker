@@ -107,6 +107,10 @@ FACE_MAX_REPORTS = 20           # 한 영상에서 채울 수 있는 리포트 �
 REFINE_FPS = 5.0                # 경계 정밀 확인 — 초당 5장(0.2초 간격)
 REFINE_SPAN = 1.5               # 경계 앞뒤로 다시 보는 거리(초)
 MIN_GAP = 0.1                   # 앞 구간 끝과 뒤 구간 시작의 최소 간격(초) — v2.1.0 은 1.0, v2.1.1 에서 0.1
+# v2.1.5 — 얼굴이 '나온 순간'으로 잡은 시작은 화면이 나온 뒤 얼굴이 또렷해질 때까지
+#   기다린 값이라 실제 첫 화면보다 0.8초쯤 늦습니다. 그만큼 자동으로 앞당깁니다.
+#   (장면 전환 프레임으로 정확히 잡은 시작은 건드리지 않습니다)
+START_LEAD = 0.8
 
 
 # ---------------------------------------------------------------- 폴더
@@ -1152,11 +1156,43 @@ def face_bounds(found, rows, min_len=80.0, start_window=START_WINDOW,
     return found, lines
 
 
+def apply_start_lead(items, lead=None, only=None):
+    """얼굴이 **나온 순간**으로 잡은 시작을 lead 초 앞당깁니다 (v2.1.5)
+
+    얼굴 인식은 화면이 나온 뒤 얼굴이 또렷해져야 잡혀서 첫 화면보다 1초쯤 늦습니다.
+    · `시작정밀`(장면 전환 프레임으로 잡음)이 표시된 항목은 건드리지 않습니다.
+    · 앞 항목 끝 + MIN_GAP 보다 앞으로는 가지 않습니다(겹침 0).
+    · only(item) 이 False 를 돌려주면 건너뜁니다.
+    돌려주는 값: 설명 줄 목록 (items 는 제자리에서 바뀜)
+    """
+    lead = START_LEAD if lead is None else float(lead)
+    lines = []
+    if lead <= 0 or not items:
+        return lines
+    ordered = sorted([r for r in items if r.get("찾음", True)],
+                     key=lambda r: float(r.get("start") or 0.0))
+    prev_end = None
+    for r in ordered:
+        start = float(r.get("start") or 0.0)
+        floor = 0.0 if prev_end is None else prev_end + MIN_GAP
+        if not r.get("시작정밀") and (only is None or only(r)):
+            new = round(max(floor, start - lead), 2)
+            if new < start - 0.01:
+                r["start"] = new
+                r["시작앞당김"] = round(start - new, 2)
+                if "길이" in r:
+                    r["길이"] = round(float(r.get("end") or 0.0) - new, 2)
+                lines.append(f"  · 구간 {r.get('no')}: 시작 {start:.2f} → {new:.2f}초"
+                             f"(얼굴 인식 지연 {start - new:.1f}초 앞당김)")
+        prev_end = float(r.get("end") or 0.0)
+    return lines
+
+
 def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
                       start_window=START_WINDOW, end_window=END_WINDOW,
                       threshold=SIM_MIN, fps=SCAN_FPS, base=None, detector=None,
                       embedder=None, refs=None, progress=None, should_stop=None,
-                      engine=None):
+                      engine=None, lead=None):
     """영상을 훑어 등록한 아나운서 얼굴로 모든 구간의 시작·끝을 맞춥니다 (v1.5.7 · v2.1.0 엔진 선택)
 
     돌려주는 값: (found, [설명 줄]) — 등록 얼굴·엔진이 없으면 그대로 돌려줍니다.
@@ -1197,6 +1233,10 @@ def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
     rows.sort(key=lambda r: r[0])
     found, more = face_bounds(found, rows, min_len=min_len, start_window=start_window,
                               end_window=end_window, base=base)
+    # v2.1.5 — 얼굴이 나온 순간으로 옮긴 시작만 앞당김 (기사·장면으로 잡은 시작은 그대로)
+    more = more + apply_start_lead(
+        found, lead,
+        only=lambda f: any("시작" in m for m in (f.get("얼굴보정") or [])))
     return found, lines + more
 
 
@@ -1315,7 +1355,17 @@ def _face_cut(ffmpeg, video, t, span, base=None, detector=None, embedder=None,
         hi = min(float(total), hi)
     if hi <= lo:
         return None
-    cuts = sd.scene_cuts(ffmpeg, video, lo, hi)
+    cuts = []
+    try:
+        # v2.1.5 — TransNetV2(ONNX) 먼저 → 없으면 OpenCV 히스토그램(scene_cuts)
+        import transnet as tn
+        cuts = tn.scene_cuts(ffmpeg, video, lo, hi,
+                             fallback=lambda a, b: sd.scene_cuts(ffmpeg, video, a, b))
+    except Exception:
+        try:
+            cuts = sd.scene_cuts(ffmpeg, video, lo, hi)
+        except Exception:
+            return None
     if not cuts:
         return None
     cuts.sort(key=lambda c: abs(float(c) - float(t)))
@@ -1386,6 +1436,8 @@ def refine_reports(ffmpeg, video, reports, total=None, fps=REFINE_FPS, span=REFI
                 lines.append(f"  · 리포트 {r.get('no')}: {('시작' if key == 'start' else '끝')} "
                              f"{t:.2f} → {new:.2f}초({how})")
                 r[key] = new
+            if key == "start" and cut is not None:
+                r["시작정밀"] = True        # v2.1.5 — 장면 전환으로 잡았으니 앞당기지 않음
         r["길이"] = round(float(r["end"]) - float(r["start"]), 2)
     # 겹치지 않게 — 앞 리포트 끝은 다음 리포트 시작보다 앞서야 합니다
     for i, r in enumerate(out[:-1]):
@@ -1397,13 +1449,168 @@ def refine_reports(ffmpeg, video, reports, total=None, fps=REFINE_FPS, span=REFI
     return out, lines
 
 
+# v2.1.5 — 큐시트(뉴스데스크) 예상 시간대 안에서만 얼굴·화면을 보는 탐색
+#   전체 영상을 훑지 않고 해당 항목의 예상 시간(누적~누적+소요) 좌우만 보므로
+#   훨씬 빠르고, 엉뚱한 곳의 얼굴을 잡지 않습니다.
+CUE_MARGIN_IN = 8.0             # 예상 시작보다 이만큼 앞부터 봄 (앵커가 먼저 나올 수 있음)
+CUE_MARGIN_OUT = 12.0           # 예상 끝보다 이만큼 뒤까지 봄
+
+
+def cue_window_bounds(window, total=None, margin_in=CUE_MARGIN_IN,
+                      margin_out=CUE_MARGIN_OUT):
+    """큐시트 항목 → (예상시작, 예상끝) — 없거나 뒤집혔으면 None
+
+    '예상시작'/'start' 를 받아들이고 '길이' 가 있으면 그것으로 끝을 만듭니다.
+    """
+    def _f(*names):
+        for name in names:
+            v = window.get(name)
+            if v not in (None, ""):
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    continue
+        return None
+    s = _f("예상시작", "start", "누적")
+    e = _f("예상끝", "end")
+    dur = _f("길이", "소요")
+    if s is None:
+        return None
+    s = max(0.0, s)
+    if e is None:
+        e = s + (dur if dur and dur > 0 else 60.0)
+    if e <= s:
+        e = s + (dur if dur and dur > 0 else 60.0)
+    if total:
+        s = min(s, max(0.0, float(total) - 1.0))
+        e = min(e, float(total))
+    if e <= s:
+        return None
+    return s, e
+
+
+def reports_from_windows(ffmpeg, video, windows, total=None, fps=SCAN_FPS, base=None,
+                         detector=None, embedder=None, refs=None, threshold=SIM_MIN,
+                         companion=None, engine=None, progress=None, should_stop=None,
+                         margin_in=CUE_MARGIN_IN, margin_out=CUE_MARGIN_OUT,
+                         lead=None, refine=True, end_check=False, end_threshold=None,
+                         end_margin=None):
+    """큐시트의 예상 시간대마다 그 안에서만 리포트 구간을 만듭니다 (v2.1.5)
+
+    · 항목마다 [예상시작-앞여유, 예상끝+뒤여유] 만 훑어 얼굴이 나오는 순간을 시작으로
+      잡고, 그 안에서 얼굴이 다시 나오면 그 직전을 끝으로 합니다(없으면 예상 끝).
+    · 얼굴이 하나도 안 나오면 **지운 게 아니라** 예상 시간(누적~누적+소요)을 그대로 넣고
+      '큐시트 예상 시간' 이라고 근거를 남깁니다 — 사람이 눈으로 보고 고칠 수 있게.
+    · 찾은 뒤에는 장면 전환으로 경계를 다듬고(refine_reports), 얼굴 인식 지연만큼
+      시작을 앞당깁니다(apply_start_lead).
+
+    돌려주는 값: (리포트 목록, 뺀 구간 목록, 안내 문구)
+    """
+    wins = []
+    for k, w in enumerate(windows or []):
+        if not isinstance(w, dict):
+            continue
+        got = cue_window_bounds(w, total=total, margin_in=margin_in, margin_out=margin_out)
+        if not got:
+            continue
+        wins.append((got[0], got[1], w, k))
+    wins.sort(key=lambda x: x[0])
+    if not wins:
+        return [], [], "큐시트에서 쓸 수 있는 예상 시간이 없습니다 — 번호를 골랐는지 확인해 주세요."
+    reports, skipped = [], []
+    for i, (s, e, w, _k) in enumerate(wins):
+        if should_stop and should_stop():
+            break
+        nxt = wins[i + 1][0] if i + 1 < len(wins) else None
+        lo = max(0.0, s - float(margin_in))
+        hi = e + float(margin_out)
+        if total:
+            hi = min(float(total), hi)
+        if nxt is not None:
+            hi = min(hi, nxt - float(MIN_GAP))
+        if hi <= lo:
+            hi = lo + 0.5
+        if progress:
+            progress(f"구간 {w.get('no') or i + 1}: 예상 {fmt(s)}~{fmt(e)} 안에서 얼굴을 봅니다 "
+                     f"({fmt(lo)}~{fmt(hi)})")
+        try:
+            rows = scan(ffmpeg, video, lo, hi, fps=fps, base=base, detector=detector,
+                        embedder=embedder, refs=refs, threshold=threshold,
+                        progress=None, should_stop=should_stop, companion=companion,
+                        engine=engine)
+        except Exception as ex:
+            rows = []
+            if progress:
+                progress(f"  · 구간 {w.get('no') or i + 1}: 얼굴 확인을 건너뜁니다 ({ex})")
+        runs = face_clusters(rows) if rows else []
+        if runs:
+            start = max(lo, float(runs[0].get("시작") or lo))
+            later = [r for r in runs[1:] if float(r.get("시작") or 0.0) > start + 1.0]
+            end = (float(later[0].get("시작")) - MIN_GAP) if later else e
+            how = "얼굴"
+        else:
+            start, end, how = s, e, "큐시트 예상 시간"
+        if total:
+            start = min(start, max(0.0, float(total) - 0.5))
+            end = min(end, float(total))
+        if end <= start:
+            end = min(float(total), start + 1.0) if total else start + 1.0
+        reports.append({"no": int(w.get("no") or i + 1), "start": round(float(start), 2),
+                        "end": round(float(end), 2), "길이": round(float(end) - float(start), 2),
+                        "원래번호": w.get("순번") or w.get("no"),
+                        "제목": str(w.get("제목") or ""), "찾음": True, "큐시트": True,
+                        "근거": how, "소요": w.get("길이") or w.get("소요")})
+        if progress:
+            progress(f"  · 구간 {reports[-1]['no']}: {fmt(start)} ~ {fmt(end)} "
+                     f"({end - start:.0f}초 · {how})")
+    if refine and reports and not (should_stop and should_stop()):
+        reports, lines = refine_reports(ffmpeg, video, reports, total=total, base=base,
+                                        detector=detector, embedder=embedder, refs=refs,
+                                        threshold=threshold, progress=progress,
+                                        should_stop=should_stop, engine=engine)
+        if progress:
+            for line in lines:
+                progress(line)
+    if reports:
+        lead_lines = apply_start_lead(reports, lead)
+        if progress:
+            for line in lead_lines:
+                progress(line)
+    if end_check and reports and not (should_stop and should_stop()):
+        try:
+            import end_screen as es
+            kw = {}
+            if end_threshold is not None:
+                kw["threshold"] = end_threshold
+            if end_margin is not None:
+                kw["end_margin"] = end_margin
+            reports, es_lines = es.apply_end_screen_face_only(
+                reports, ffmpeg, video, total=total, base=base,
+                progress=progress, should_stop=should_stop, **kw)
+            if progress:
+                for line in es_lines:
+                    progress(line)
+        except Exception as ex:
+            if progress:
+                progress(f"끝 화면 경계를 건너뜁니다: {ex}")
+    # 겹치지 않게 — 앞 리포트 끝은 다음 리포트 시작보다 앞서야 합니다
+    reports.sort(key=lambda r: float(r.get("start") or 0.0))
+    for i, r in enumerate(reports[:-1]):
+        nxt = float(reports[i + 1].get("start") or 0.0)
+        if float(r["end"]) > nxt - MIN_GAP:
+            r["end"] = round(max(float(r["start"]) + 0.5, nxt - MIN_GAP), 2)
+            r["길이"] = round(float(r["end"]) - float(r["start"]), 2)
+    reports = [r for r in reports if float(r["end"]) - float(r["start"]) >= 0.5]
+    return reports, skipped, ""
+
+
 def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                    max_len=FACE_MAX_LEN, fps=SCAN_FPS, base=None, detector=None,
                    embedder=None, refs=None, threshold=None, limit=FACE_MAX_REPORTS,
                    refine=True, progress=None, should_stop=None, companion=None,
                    classify=True, blue_min=None, min_share=None, engine=None,
-                   end_check=True, end_threshold=None, end_margin=None,
-                   dan_separate=False, dan_min_len=30.0):
+                   end_check=True, end_threshold=None, end_margin=None, lead=None,
+                   dan_separate=False, dan_min_len=30.0, windows=None):
     """기사 없이 **얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0 · v2.1.0 InsightFace)
 
     v2.0.3 — `classify`(파란 배경 단신 제외/직전 자르기)를 켜면, 얼굴이 나온 구간마다
@@ -1434,6 +1641,14 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
         return [], [], "ffmpeg 가 없어 영상을 훑을 수 없습니다."
     if not total or float(total) <= 0:
         return [], [], "영상 길이를 확인하지 못했습니다 — 다른 파일로 해보거나 [▶]로 재생해 보세요."
+    if windows:
+        # v2.1.5 — 큐시트 예상 시간대만 봄 (전체 훑기 대신 · 훨씬 빠름)
+        return reports_from_windows(
+            ffmpeg, video, windows, total=total, fps=fps, base=base,
+            detector=detector, embedder=embedder, refs=refs, threshold=threshold,
+            companion=companion, engine=use, progress=progress,
+            should_stop=should_stop, lead=lead, refine=refine,
+            end_check=end_check, end_threshold=end_threshold, end_margin=end_margin)
     start_at = max(0.0, float(t0 or 0.0))
     if start_at >= float(total):
         start_at = 0.0
@@ -1469,6 +1684,11 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                                         should_stop=should_stop, engine=use)
         if progress:
             for line in lines:
+                progress(line)
+    if reports:                                   # v2.1.5 — 얼굴 인식 지연만큼 시작 앞당김
+        lead_lines = apply_start_lead(reports, lead)
+        if progress:
+            for line in lead_lines:
                 progress(line)
     # v2.1.2 — 끝 화면: 리포트 끝과 다음 앵커 사이에 낀 로고 화면이 있으면 그 직전을 끝으로
     #   (등록한 끝 화면이 없으면 아무것도 하지 않음)

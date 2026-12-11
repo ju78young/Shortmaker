@@ -45,9 +45,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.4 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.1.4", sm.APP_VERSION == "2.1.4", sm.APP_VERSION)
+    check("APP_VERSION = 2.1.5", sm.APP_VERSION == "2.1.5", sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.1.4", bi.VERSION == "2.1.4", bi.VERSION)
+    check("빌드 버전 2.1.5", bi.VERSION == "2.1.5", bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
@@ -71,7 +71,7 @@ def test_version_docs():
         check(f"버전 이력 — {why}", need in vh, need)
 
     readme = text_of("README.md")
-    check("README 제목 v2.0.4 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.4", "v2.1.0", "v2.1.1", "v2.1.2", "v2.1.3", "v2.1.4")),
+    check("README 제목 v2.0.4 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.4", "v2.1.0", "v2.1.1", "v2.1.2", "v2.1.3", "v2.1.4", "v2.1.5")),
           readme.splitlines()[0])
     check("README v2.0.4 절", "## v2.0.4" in readme)
     for need, why in (("찾기 방식", "찾기 방식"), ("🔍 구간 찾기", "단추 이름"),
@@ -80,13 +80,13 @@ def test_version_docs():
 
     usage = text_of("사용법.txt")
     check("사용법 제목 v2.0.4 이상", any(f"v{v} 사용법" in usage.splitlines()[0]
-                                      for v in ("2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4")), usage.splitlines()[0])
+                                      for v in ("2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5")), usage.splitlines()[0])
     for need, why in (("찾기 방식", "찾기 방식"), ("🔍 구간 찾기", "단추 이름"),
                       ("구간9사용", "KeyError"), ("venvwlauncher", "venv 런처")):
         check(f"사용법 — {why}", need in usage, need)
 
     mac = text_of("맥_사용법.txt")
-    check("맥_사용법 제목 v2.0.4 이상", mac.splitlines()[0].strip().startswith(("쇼츠 메이커 v2.0.4", "쇼츠 메이커 v2.1.0", "쇼츠 메이커 v2.1.1", "쇼츠 메이커 v2.1.2", "쇼츠 메이커 v2.1.3", "쇼츠 메이커 v2.1.4")),
+    check("맥_사용법 제목 v2.0.4 이상", mac.splitlines()[0].strip().startswith(("쇼츠 메이커 v2.0.4", "쇼츠 메이커 v2.1.0", "쇼츠 메이커 v2.1.1", "쇼츠 메이커 v2.1.2", "쇼츠 메이커 v2.1.3", "쇼츠 메이커 v2.1.4", "쇼츠 메이커 v2.1.5")),
           mac.splitlines()[0])
 
     check("설정.ini 기본 복합판단 = 예", "복합판단 = 예" in sm.DEFAULT_INI)
@@ -337,10 +337,13 @@ def test_screen():
               getattr(p, "_build_errors", None))
         if p is None:
             return
-        check("찾기 방식 콤보 있음", getattr(p, "cb_mode", None) is not None)
-        check("찾기 방식 세 가지", tuple(p.cb_mode.cget("values")) == p.FIND_MODES,
-              p.cb_mode.cget("values"))
-        check("찾기 방식 기본 ①", p.cb_mode.get() == p.FIND_MODE_COMPLEX, p.cb_mode.get())
+        # v2.1.5 — 콤보 대신 체크박스 두 개 (같은 세 가지를 만듭니다)
+        check("찾기 체크박스 두 개", getattr(p, "cb_find_art", None) is not None
+              and getattr(p, "cb_find_face", None) is not None)
+        check("찾기 방식 세 가지 정의", tuple(p.FIND_MODES) == (
+            "복합 판단 (기사+얼굴+화면)", "얼굴·화면만 (기사 없이)", "기사 원고만"),
+            p.FIND_MODES)
+        check("찾기 방식 기본 ①", p.search_mode() == p.FIND_MODE_COMPLEX, p.search_mode())
         check("기본 복합판단 켜짐", p.v["복합판단"].get() is True)
         check("기본 얼굴단독 꺼짐", p.v["얼굴단독"].get() is False)
         # 단추 이름
@@ -355,8 +358,9 @@ def test_screen():
               <= head.winfo_rootx() + head.winfo_width() + 1,
               f"{p.b_find_head.winfo_rootx() + p.b_find_head.winfo_width()} / "
               f"{head.winfo_rootx() + head.winfo_width()}")
-        check("콤보 — 잘리지 않음",
-              p.cb_mode.winfo_width() >= 120, p.cb_mode.winfo_width())
+        check("모델 설정 단추 — 잘리지 않음",
+              p.b_model_settings.winfo_width() + 2 >= p.b_model_settings.winfo_reqwidth(),
+              (p.b_model_settings.winfo_width(), p.b_model_settings.winfo_reqwidth()))
         check("안내 줄 있음", "복합" in p.mode_hint.get() and "신호" in p.mode_hint.get(),
               p.mode_hint.get())
 

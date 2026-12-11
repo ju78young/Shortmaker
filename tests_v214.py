@@ -62,28 +62,28 @@ def test_version_docs_min():
 
     (Tk 가 있으면 tests_v210.test_version_docs 가 같은 것을 더 자세히 봅니다)
     """
-    section("1) 버전 v2.1.4 · 릴리즈 노트 · README · 사용법")
+    section("1) 버전 v2.1.5 · 릴리즈 노트 · README · 사용법")
     import build_installer as bi
-    check("APP_VERSION = 2.1.4", sm.APP_VERSION == "2.1.4", sm.APP_VERSION)
-    check("빌드 버전 2.1.4", bi.VERSION == "2.1.4", bi.VERSION)
-    notes = HERE / "docs/release-notes-v2.1.4.md"
+    check("APP_VERSION = 2.1.5", sm.APP_VERSION == "2.1.5", sm.APP_VERSION)
+    check("빌드 버전 2.1.5", bi.VERSION == "2.1.5", bi.VERSION)
+    notes = HERE / "docs/release-notes-v2.1.5.md"
     check("릴리즈 노트 있음", notes.is_file())
     if notes.is_file():
         t = notes.read_text(encoding="utf-8")
-        for need, why in (("opencv-python-headless", "OpenCV 패키지"), ("cv2", "cv2"),
-                          ("PyInstaller", "묶인 앱"), ("cv2_ok", "자체 검사")):
+        for need, why in (("TransNetV2", "장면 전환"), ("얼굴시작앞당김", "시작 앞당김"),
+                          ("720p", "미리보기"), ("SASH_GAP", "경계선")):
             check(f"노트 — {why}", need in t, need)
     vh = text_of("docs/version-history.md")
-    check("버전 이력에 v2.1.4", "| v2.1.4 |" in vh)
+    check("버전 이력에 v2.1.5", "| v2.1.5 |" in vh)
     readme = text_of("README.md")
-    check("README 제목 v2.1.4", readme.splitlines()[0].rstrip().endswith("v2.1.4"),
+    check("README 제목 v2.1.5", readme.splitlines()[0].rstrip().endswith("v2.1.5"),
           readme.splitlines()[0])
-    check("README v2.1.4 절", "## v2.1.4" in readme)
+    check("README v2.1.5 절", "## v2.1.5" in readme)
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.4", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.4 사용법",
+    check("사용법 제목 v2.1.5", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.5 사용법",
           usage.splitlines()[0])
-    check("맥_사용법 제목 v2.1.4",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.4"))
+    check("맥_사용법 제목 v2.1.5",
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.5"))
 
 
 def text_of(path):

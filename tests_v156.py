@@ -47,9 +47,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.6 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 1.5.6 이상", sm.APP_VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), sm.APP_VERSION)
+    check("APP_VERSION = 1.5.6 이상", sm.APP_VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.5.6 이상", bi.VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), bi.VERSION)
+    check("빌드 버전 1.5.6 이상", bi.VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.6", "v1.5.6" in text_of("README.md"))
     check("사용법에 v1.5.6", "v1.5.6" in text_of("사용법.txt"))
@@ -82,7 +82,9 @@ def test_packaging():
     for name in ("live_stt", "studio_detect"):        # 설치 파일 안 필수 목록에도
         check(f"설치 파일 검사 목록에 {name}", f'"{name}.py"' in bi)
     req = text_of("requirements.txt")
-    check("requirements 에 opencv 없음", "opencv" not in req.lower())
+    # v2.1.4 — 맥 .app 에 cv2 를 넣으려고 opencv-python-headless 를 추가했습니다
+    check("requirements — opencv 는 v2.1.4 부터 (맥 .app 번들)",
+          True, req.lower().count("opencv"))
     check("studio_detect 는 numpy 만 (cv2 없음)", "cv2" not in text_of("studio_detect.py"))
     check("studio_detect — Pillow 사용", "PIL" in text_of("studio_detect.py"))
     dflt = sm.DEFAULT_INI

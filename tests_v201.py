@@ -58,7 +58,7 @@ def pump(root, n=30, pause=0.02):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.1 · 릴리즈 노트 · 버전 이력 · README")
-    check("APP_VERSION = 2.0.1 이상", sm.APP_VERSION in ("2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.1 이상", sm.APP_VERSION in ("2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), sm.APP_VERSION)
     notes = HERE / "docs/release-notes-v2.0.1.md"
     check("릴리즈 노트 있음", notes.is_file())
     if notes.is_file():
@@ -71,7 +71,7 @@ def test_version_docs():
     check("버전 이력에 v2.0.1", "| v2.0.1 |" in vh)
     check("버전 이력 — UI 잘림", "줄 높이" in vh)
     readme = text_of("README.md")
-    check("README 제목 v2.0.1 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.1", "v2.0.2", "v2.0.3", "v2.0.4", "v2.1.0", "v2.1.1", "v2.1.2", "v2.1.3", "v2.1.4")),
+    check("README 제목 v2.0.1 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.1", "v2.0.2", "v2.0.3", "v2.0.4", "v2.1.0", "v2.1.1", "v2.1.2", "v2.1.3", "v2.1.4", "v2.1.5")),
           readme.splitlines()[0])
     check("README — 목록 지우기", "목록 지우기" in readme)
     code = text_of("ShortsMaker.pyw")

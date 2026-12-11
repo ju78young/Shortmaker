@@ -14,8 +14,14 @@
        `GET /api/programs` · `/api/cuesheets?date=` · `/api/cuesheets/{날짜}/{뉴스}/script`
   2) **자료 폴더** — 뉴스데스크의 data 폴더(`cuesheets/cue_*.json`, `articles/art_*.json`).
        로그인 없이 파일만 읽습니다. (뉴스데스크를 켜지 않아도 됨)
-  3) **내보낸 JSON 파일** — [송출 리스트 내보내기]로 받은 `cuesheet_*.json`.
-       이 파일에는 제목·길이만 있고 **본문이 없습니다**(서버·폴더로 불러오면 본문까지 채워집니다).
+  3) **내보낸 파일** — [송출 리스트 내보내기]로 받은 `cuesheet_*.json`, 또는
+       소니/맥스나인 송출 XML(v2.1.5 — `<cuesheet>`·`<news>` 두 모양 모두 읽음).
+       JSON 내보내기 파일에는 제목·길이만 있고 **본문이 없습니다**(서버·폴더로 불러오면 본문까지).
+
+항목 번호로 고르기 (v2.1.5)
+  큐시트에는 NO·소요(예상 길이)·누적(예상 시작 시각)이 있습니다. 사용자가 `3, 5, 6, 7`
+  처럼 **자를 번호**만 적으면 그 항목만 골라, 분석기에는 그 항목의 예상 시간대를 넘깁니다
+  (`windows_from_items`) — 영상 전체를 훑지 않아 훨씬 빠르고 정확합니다.
 
 표준 라이브러리만 씁니다(urllib·json).
 """
@@ -159,6 +165,7 @@ def server_items(url, token, date, news_id, types=REPORT_TYPES, skip_skip=True,
                  "구분": it.get("type") or "", "배지": it.get("badge") or "",
                  "길이": it.get("duration_sec") or 0, "상태": it.get("status") or "",
                  "본문": it.get("body") or "", "앵커": it.get("anchor") or "",
+                 "누적": it.get("start_offset"),
                  "클립": it.get("clip_id") or ""} for it in items if isinstance(it, dict)]
     else:
         cue = fetch_cuesheet(url, token, date, news_id, timeout=timeout)
@@ -177,6 +184,7 @@ def server_items(url, token, date, news_id, types=REPORT_TYPES, skip_skip=True,
                          "상태": it.get("status") or "",
                          "본문": art.get("body") or it.get("body") or "",
                          "앵커": art.get("anchor") or it.get("anchor") or "",
+                         "누적": it.get("start_offset"),
                          "클립": art.get("clip_id") or it.get("clip_id") or ""})
     info = {"뉴스": script.get("news_name") or news_id, "날짜": script.get("date") or date,
             "제목": script.get("title") or "", "상태": script.get("status") or ""}
@@ -208,6 +216,9 @@ def folder_items(data_dir, date=None, news=None, path=None, types=REPORT_TYPES,
     """자료 폴더(또는 큐시트 파일 하나)에서 구간 목록을 만듭니다 → (items, info)"""
     root = Path(str(data_dir or "")).expanduser()
     if path:
+        if str(path).lower().endswith(".xml"):
+            # v2.1.5 — 소니/맥스나인 송출 XML
+            return xml_items(path, types=types, skip_skip=skip_skip)
         cue = _read_json(path)
     else:
         files = find_cuesheet_files(root, date)
@@ -242,10 +253,178 @@ def folder_items(data_dir, date=None, news=None, path=None, types=REPORT_TYPES,
                      "상태": it.get("status") or "",
                      "본문": art.get("body") or it.get("body") or "",
                      "앵커": art.get("anchor") or it.get("anchor") or "",
+                     "누적": it.get("start_offset"),
                      "클립": art.get("clip_id") or it.get("clip_id") or ""})
     info = {"뉴스": cue.get("news_name") or cue.get("news_id") or "",
             "날짜": cue.get("date") or "", "제목": cue.get("title") or "",
             "상태": cue.get("status") or ""}
+    return build_items(rows, types=types, skip_skip=skip_skip), info
+
+
+# ---------------------------------------------------------------- 번호 고르기 (v2.1.5)
+def _int_or_none(v):
+    if v in (None, "", "-"):
+        return None
+    try:
+        return int(float(str(v).replace(",", "").strip()))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_numbers(text, allowed=None):
+    """'3, 5, 6, 7' · '3-5' · '3 5 6' → [3, 5, 6, 7] (중복·범위 정리, allowed 밖은 뺌)
+
+    큐시트의 **자를 번호**를 사람이 짧게 적을 때 쓰는 표기를 그대로 받습니다.
+    """
+    raw = str(text or "")
+    got = set()
+    for part in re.split(r"[,;\s/]+|、", raw):
+        part = part.strip()
+        if not part:
+            continue
+        m = re.match(r"^(\d{1,3})\s*[-~∼]\s*(\d{1,3})$", part)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            lo, hi = min(a, b), max(a, b)
+            got.update(range(lo, hi + 1))
+            continue
+        if re.match(r"^\d{1,3}$", part):
+            got.add(int(part))
+    if allowed is not None:
+        keep = {int(v) for v in allowed}
+        got = {n for n in got if n in keep}
+    return sorted(got)
+
+
+def filter_items(items, numbers=None, types=None, report_only=False):
+    """항목 목록 → 고른 번호만 (번호가 비었으면 전부) · 원래 번호는 '큐시트번호' 로 보존"""
+    rows = list(items or [])
+    nums = list(numbers or [])
+    out = []
+    for it in rows:
+        no = _int_or_none(it.get("순번")) or 0
+        if nums and no not in nums:
+            continue
+        if report_only and str(it.get("구분") or "") != "리포트":
+            continue
+        row = dict(it)
+        row["큐시트번호"] = no
+        out.append(row)
+    for k, row in enumerate(out, 1):
+        row["no"] = k
+    return out
+
+
+def windows_from_items(items, offset=0.0, margin=None):
+    """항목 목록 → 분석기에 넘길 예상 시간대
+
+    [{'no','순번','제목','예상시작','예상끝','길이','소요'}]
+    · 누적(예상 시작)이 없으면 앞 항목들의 소요를 더해 만듭니다.
+    · `offset` 은 '프로그램 시작 = 영상 몇 초' 보정입니다 (녹화가 조금 앞/뒤에서 시작).
+    """
+    out = []
+    running = 0
+    try:
+        base = float(offset or 0.0)
+    except (TypeError, ValueError):
+        base = 0.0
+    for it in items or []:
+        dur = _int_or_none(it.get("길이")) or 0
+        cum = _int_or_none(it.get("누적"))
+        start = (cum if cum is not None else running)
+        end = start + max(0, dur)
+        running = end
+        s = max(0.0, base + float(start))
+        e = max(s, base + float(end))
+        out.append({"no": it.get("no") or it.get("순번"),
+                    "순번": it.get("큐시트번호") or it.get("순번"),
+                    "제목": str(it.get("제목") or ""),
+                    "예상시작": round(s, 2), "예상끝": round(e, 2),
+                    "길이": round(e - s, 2), "소요": dur,
+                    "누적": start})
+    return out
+
+
+def cumulative_text(sec):
+    """초 → '12:34' (큐시트 누적 칸 표시용)"""
+    try:
+        sec = max(0, int(round(float(sec or 0))))
+    except (TypeError, ValueError):
+        sec = 0
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+# ---------------------------------------------------------------- 송출 XML (v2.1.5)
+def _mmss_to_sec(text):
+    """'01:58' · '01:02:03' · '118' → 초"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    parts = raw.split(":")
+    try:
+        vals = [float(p) for p in parts]
+    except ValueError:
+        return None
+    sec = 0.0
+    for v in vals:
+        sec = sec * 60 + v
+    return int(round(sec))
+
+
+def xml_items(path, types=REPORT_TYPES, skip_skip=True):
+    """송출 큐시트 XML → (items, info) — 뉴스데스크/소니 두 모양 모두
+
+    · 뉴스데스크: `<cuesheet><item order type duration startOffset status><title>…`
+    · 소니:       `<news><item><row><title><news_id><reporter><start_time>(소요)
+                  `<end_time>(누적)…`
+    """
+    import xml.etree.ElementTree as ET
+    p = Path(str(path))
+    if not p.is_file():
+        raise NewsDeskError(f"큐시트 XML 파일을 찾지 못했습니다: {p}")
+    try:
+        raw = p.read_text(encoding="utf-8-sig", errors="replace")
+        root = ET.fromstring(raw.encode("utf-8"))
+    except Exception as e:
+        raise NewsDeskError(f"큐시트 XML 을 읽지 못했습니다 ({p.name}): {e}")
+
+    def _text(node, *names):
+        for name in names:
+            got = node.find(name)
+            if got is not None and (got.text or "").strip():
+                return (got.text or "").strip()
+        return ""
+
+    rows = []
+    news_name = root.get("news") or root.get("newsId") or ""
+    date = root.get("date") or ""
+    for k, node in enumerate(root.iter("item"), 1):
+        order = node.get("order") or _text(node, "row") or k
+        title = _text(node, "title")
+        author = node.get("author") or _text(node, "reporter", "author") or ""
+        body = _text(node, "body")
+        anchor = _text(node, "anchor")
+        kind = node.get("type") or _text(node, "news_gubun") or "리포트"
+        if kind in ("0", "1", "2", "3"):      # 소니 구분 코드: 1=리포트
+            kind = "리포트" if kind == "1" else ("스팟" if kind == "2" else "기타")
+        dur = node.get("duration") or _text(node, "start_time")
+        dur_sec = _int_or_none(dur)
+        if dur_sec is None:
+            dur_sec = _mmss_to_sec(dur)
+        cum = node.get("startOffset")
+        cum_sec = _int_or_none(cum)
+        if cum_sec is None:
+            end_sec = _mmss_to_sec(_text(node, "end_time"))
+            cum_sec = None if end_sec is None else max(0, end_sec - int(dur_sec or 0))
+        rows.append({"순번": _int_or_none(order) or k, "제목": title, "구분": kind,
+                     "배지": node.get("badge") or "", "길이": dur_sec or 0,
+                     "상태": node.get("status") or "", "본문": body, "앵커": anchor,
+                     "누적": cum_sec, "작성자": author,
+                     "클립": _text(node, "video1") or node.get("articleId") or ""})
+    info = {"뉴스": news_name, "날짜": date, "제목": _text(root, "title"),
+            "상태": root.get("status") or "", "형식": "XML"}
+    if not rows:
+        raise NewsDeskError("큐시트 XML 안에 항목(item)이 없습니다 — 다른 파일인지 확인해 주세요")
     return build_items(rows, types=types, skip_skip=skip_skip), info
 
 
@@ -289,6 +468,7 @@ def build_items(rows, types=REPORT_TYPES, skip_skip=True):
                     "제목": title or (sents[0][:80] if sents else ""),
                     "구분": kind, "배지": row.get("배지") or "",
                     "길이": int(row.get("길이") or 0),
+                    "누적": _int_or_none(row.get("누적")),      # v2.1.5 — 예상 시작(초)
                     "본문": text, "앵커": anchor,
                     "첫문장": (sents[0] if sents else ""),
                     "끝문장": (sents[-1] if sents else ""),

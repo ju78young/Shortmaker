@@ -44,9 +44,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.7 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0", sm.APP_VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), bi.VERSION)
+    check("빌드 버전 2.0.0", bi.VERSION in ("1.5.7", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.7", "v1.5.7" in text_of("README.md"))
     check("사용법에 v1.5.7", "v1.5.7" in text_of("사용법.txt"))
@@ -700,6 +700,22 @@ def test_screen():
                 im = ImageGrab.grab(xdisplay=os.environ.get("DISPLAY"))
                 out_dir = SHOTS / "1440"
                 out_dir.mkdir(parents=True, exist_ok=True)
+                # v2.1.5 — 카드가 길어져 세부 옵션이 화면 밖이면 그 자리로 스크롤한 뒤 찍습니다
+                try:
+                    _p = p3.adv_box
+                    while _p is not None:
+                        if _p.winfo_class() == "Canvas":
+                            _inner = next((c for c in _p.winfo_children()
+                                           if c.winfo_class() == "Frame"), None)
+                            if _inner is not None and _inner.winfo_height() > 10:
+                                _off = p3.adv_box.winfo_rooty() - _inner.winfo_rooty()
+                                _p.yview_moveto(max(0.0, min(1.0, (_off - 60)
+                                                          / max(1, _inner.winfo_height()))))
+                                pump(root, 20)
+                            break
+                        _p = _p.master
+                except Exception:
+                    pass
                 x, y = p3.adv_box.winfo_rootx(), p3.adv_box.winfo_rooty()
                 w, h = p3.adv_box.winfo_width(), p3.adv_box.winfo_height()
                 im.crop((max(0, x - 6), max(0, y - 6), min(im.width, x + w + 6),

@@ -80,6 +80,8 @@ DEFAULT = {
     "스튜디오보정": True, "스튜디오비중": 50.0, "스튜디오시작포함": True,
     # v1.5.7 — 아나운서 얼굴 등록·인식 (얼굴 나오면 시작 · 다시 나오면 끝 직전)
     "얼굴인식": True, "얼굴유사도": 36.3, "얼굴스캔간격": 2.0, "얼굴뒤여유": 25.0,
+    # v2.1.5 — 얼굴 인식이 늦게 잡는 시작점을 앞당기는 거리(초, 0~3 · 0 이면 끔)
+    "얼굴시작앞당김": 0.8,
     # v2.1.0 — 얼굴 엔진 (정밀 InsightFace / 가벼움 YuNet+SFace · 빈 값이면 자동)과 정밀 기준
     "얼굴엔진": "정밀", "얼굴유사도정밀": 42.0, "복합보조유사도정밀": 35.0,
     # v2.1.2 — 끝 화면 등록 (로고 등): 리포트가 끝나고 그 화면이 나오면 그 직전을 끝으로
@@ -92,6 +94,8 @@ DEFAULT = {
     # v2.1.0 — 뉴스데스크(Auto-News) 큐시트 불러오기 (서버 주소·자료 폴더·프로그램)
     "뉴스데스크주소": "http://127.0.0.1:8765", "뉴스데스크자료폴더": "",
     "뉴스데스크프로그램": "", "뉴스데스크리포트만": True,
+    # v2.1.5 — '프로그램 시작 = 영상 몇 초' 보정 (녹화가 조금 앞/뒤에서 시작할 때)
+    "뉴스데스크시작보정": 0.0,
     # v2.0.3 — 복합 판단(중복 체크) — 켜 둔 신호를 함께 따져 구간을 확정합니다
     #   v2.0.4 — '찾기 방식' 기본값(① 복합 판단)에 맞춰 기본을 켬으로 바꿈
     "복합판단": True,
@@ -104,6 +108,9 @@ DEFAULT = {
     "단신따로자르기": False, "단신최소길이": 30.0,
     # v1.5.6 — AUTO(폴더 감시)에서 녹화 중 실시간 받아쓰기
     "실시간받아쓰기": True,
+    # v2.1.5 — 장면 전환 모델(TransNetV2) 기준 · 미리보기 재생(720p) 설정
+    "장면전환모델": "TransNetV2", "장면전환기준": 0.5,
+    "미리보기최대높이": 720, "미리보기초당": 25,
 }
 
 SECTION = "가로영상"
@@ -185,8 +192,9 @@ def load_land_settings(path=None, base=None):
     for k in ("구간시작", "구간끝", "로고1크기", "로고1가로", "로고1세로",
               "로고2크기", "로고2가로", "로고2세로", "자막여백",
               "2단계여유초", "검토일치하한", "검토최소길이", "검토최대길이", "후보일치하한",
-              "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유",
-              "얼굴유사도정밀", "복합보조유사도정밀", "끝화면유사도", "끝화면여유"):
+              "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유", "얼굴시작앞당김",
+              "얼굴유사도정밀", "복합보조유사도정밀", "끝화면유사도", "끝화면여유",
+              "장면전환기준", "미리보기최대높이", "미리보기초당", "뉴스데스크시작보정"):
         S[k] = _f(S.get(k), DEFAULT[k])
     # v1.5.0 — 2단계 인식·검토 판정 값은 범위를 넘지 않게
     S["2단계인식"] = str(S.get("2단계인식") or "자동").strip()
@@ -229,6 +237,12 @@ def load_land_settings(path=None, base=None):
                                                     DEFAULT["복합보조유사도정밀"])))
     S["얼굴스캔간격"] = max(1.0, min(5.0, _f(S.get("얼굴스캔간격"), DEFAULT["얼굴스캔간격"])))
     S["얼굴뒤여유"] = max(5.0, min(60.0, _f(S.get("얼굴뒤여유"), DEFAULT["얼굴뒤여유"])))
+    # v2.1.5 — 얼굴 인식이 늦게 잡는 시작점을 이만큼(초) 앞당김 (0 = 끔)
+    S["얼굴시작앞당김"] = max(0.0, min(3.0, _f(S.get("얼굴시작앞당김"), DEFAULT["얼굴시작앞당김"])))
+    S["장면전환기준"] = max(0.2, min(0.9, _f(S.get("장면전환기준"), DEFAULT["장면전환기준"])))
+    S["미리보기최대높이"] = int(max(360, min(1080, _f(S.get("미리보기최대높이"),
+                                                       DEFAULT["미리보기최대높이"]))))
+    S["미리보기초당"] = max(15.0, min(30.0, _f(S.get("미리보기초당"), DEFAULT["미리보기초당"])))
     # v2.1.2 — 끝 화면 등록 (로고 등)
     S["끝화면"] = _b(S.get("끝화면"), DEFAULT["끝화면"])
     S["끝화면유사도"] = max(50.0, min(99.0, _f(S.get("끝화면유사도"), DEFAULT["끝화면유사도"])))
@@ -853,6 +867,15 @@ def detect_scene_cuts(ffmpeg, video, t0=0.0, dur=None, threshold=0.30, fps=4, wi
     out = []
     for m in re.finditer(r"pts_time:\s*([0-9]+(?:\.[0-9]+)?)", text):
         out.append(round(float(t0) + float(m.group(1)), 2))
+    # v2.1.5 — TransNetV2 가 준비돼 있으면 디졸브·페이드 경계를 더합니다
+    #   (모델이 없거나 짧은 구간이 아니면 그냥 OpenCV 결과만 — 안전 폴백)
+    try:
+        import transnet as tn
+        span = float(dur) if dur else 0.0
+        if 0.0 < span <= 300.0 and tn.available():
+            out += [round(float(c), 2) for c in tn.cuts(ffmpeg, video, t0, float(t0) + span)]
+    except Exception:
+        pass
     return sorted(set(out))
 
 
@@ -1219,7 +1242,7 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                     found, ffmpeg, video, total=total, min_len=cfg["리포트최소"],
                     end_window=cfg["얼굴뒤여유"], threshold=face_thr,
                     fps=cfg["얼굴스캔간격"], progress=progress, should_stop=should_stop,
-                    engine=face_engine)
+                    engine=face_engine, lead=cfg["얼굴시작앞당김"])
                 times["얼굴"] = time.time() - t0
                 if progress:
                     for line in face_lines:
@@ -1355,7 +1378,7 @@ def face_setup(cfg, base=None):
 
 def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progress=None,
                       should_stop=None, base=None, total=None, detector=None,
-                      embedder=None, refs=None, refine=True):
+                      embedder=None, refs=None, refine=True, windows=None):
     """기사 없이 **아나운서 얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0)
 
     · 영상을 처음부터(또는 '첫 구간 최소 시각' 옵션이 켜져 있으면 그 뒤부터) 훑어
@@ -1391,6 +1414,11 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
     if not total:
         total = 0.0
     t0 = cfg["첫구간최소시각"] if cfg["첫구간최소사용"] else 0.0
+    if windows:
+        # v2.1.5 — 큐시트 예상 시간대만 보므로 '첫 구간 최소 시각' 같은 전체 규칙은 켜지 않음
+        if progress:
+            progress(f"큐시트 예상 시간대 {len(windows)}곳만 봅니다 — 영상 전체를 훑지 않습니다")
+        t0 = 0.0
     if progress:
         progress(f"아나운서 얼굴만으로 리포트 찾기 — 기사 없이 영상만 봅니다"
                  f" ({'최소 ' + fmt_clock(t0) + '부터' if t0 else '처음부터'} · "
@@ -1407,7 +1435,9 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
         end_threshold=float(cfg.get("끝화면유사도") or 0.80),
         end_margin=float(cfg.get("끝화면여유") or 1.0),
         dan_separate=bool(cfg.get("단신따로자르기", False)),
-        dan_min_len=float(cfg.get("단신최소길이") or 30.0))
+        dan_min_len=float(cfg.get("단신최소길이") or 30.0),
+        lead=cfg.get("얼굴시작앞당김"),
+        windows=windows)
     if not reports and combo and not (should_stop and should_stop()):
         # v2.0.3 — 얼굴로 못 찾았으면 화면(파란 단신 앞 리포트)만으로 다시 찾습니다
         if progress and note:
@@ -1426,11 +1456,13 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
     found = []
     for k, rep in enumerate(reports):
         no = int(nums[k]) if k < len(nums) else (k + 1)
+        title = str(rep.get("제목") or "").strip()      # v2.1.5 — 큐시트 제목이 있으면 그대로
         found.append({"no": no, "start": round(float(rep["start"]), 2),
                       "end": round(float(rep["end"]), 2), "score": 1.0,
-                      "제목": f"리포트 {k + 1}", "찾음": True, "자동진행": True,
+                      "제목": title or f"리포트 {k + 1}", "찾음": True, "자동진행": True,
                       "얼굴단독": True, "길이": round(float(rep.get("길이") or 0.0), 2),
                       "얼굴유사도": rep.get("얼굴유사도"),
+                      "큐시트": bool(rep.get("큐시트")), "근거": rep.get("근거"),
                       "검토이유": []})
     info = {"리포트": reports, "뺀구간": skipped, "전체": float(total), "시작": float(t0 or 0.0),
             "슬롯": nums, "찾은수": len(found), "최대": limit}
@@ -1879,6 +1911,7 @@ def analysis_config(S=None):
             "단신최소길이": num("단신최소길이", 30.0, 5.0, 600.0),
             "얼굴스캔간격": num("얼굴스캔간격", 2.0, 1.0, 5.0),
             "얼굴뒤여유": num("얼굴뒤여유", 25.0, 5.0, 60.0),
+            "얼굴시작앞당김": num("얼굴시작앞당김", 0.8, 0.0, 3.0),
             # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기
             "얼굴단독": _b(S.get("얼굴단독"), False),
             "얼굴최소길이": num("얼굴최소길이", 60.0, 5.0, 600.0),

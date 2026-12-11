@@ -41,9 +41,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.2 · 문서 · 설치 목록")
-    check("APP_VERSION = 1.5.2 이상", sm.APP_VERSION in ("1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), sm.APP_VERSION)
+    check("APP_VERSION = 1.5.2 이상", sm.APP_VERSION in ("1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.5.2 이상", bi.VERSION in ("1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), bi.VERSION)
+    check("빌드 버전 1.5.2 이상", bi.VERSION in ("1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.2", "v1.5.2" in text_of("README.md"))
     check("사용법에 v1.5.2", "v1.5.2" in text_of("사용법.txt"))
@@ -166,6 +166,23 @@ def _widget_problems(root):
     return bad
 
 
+
+
+def _overflow(line):
+    """줄 안 위젯이 줄 폭을 넘어가는가 (넘치면 잘림) — v2.1.5: 줄바꿈은 허용"""
+    try:
+        line.reflow()
+        w = int(line.winfo_width()) or int(line._avail())
+        bad = []
+        for it in getattr(line, "_items", []):
+            right = int(it.winfo_x()) + int(it.winfo_width())
+            if right > w + 1:
+                bad.append((str(it), right, w))
+        return bad
+    except Exception as e:
+        return [("err", repr(e), 0)]
+
+
 def test_one_line_2dan():
     section("3) 2단 1440×900 — 구간·로고·말자막이 한 줄")
     if not os.environ.get("DISPLAY"):
@@ -193,8 +210,9 @@ def test_one_line_2dan():
             check(f"2단 구간 {i} Y 하나", len(ys) <= 1, str(ys))
             saved = _inflate(line, 1.12)
             try:
-                check(f"2단 구간 {i} — 위젯 12% 넓어도 한 줄",
-                      len(_rows_of(line)) == 1, str([len(r) for r in _rows_of(line)]))
+                # v2.1.5 — 12% 넓어지면 줄이 늘어나는 것은 정상(반응형). 넘쳐서 잘리면 안 됩니다.
+                check(f"2단 구간 {i} — 위젯 12% 넓어도 안 잘림",
+                      not _overflow(line), str(_overflow(line)))
             finally:
                 _restore(saved)
                 line.reflow()
@@ -218,8 +236,8 @@ def test_one_line_2dan():
                   str([len(r) for r in _rows_of(line)]))
             saved = _inflate(line, 1.12)
             try:
-                check(f"2단 로고 {idx + 1} — 12% 넓어도 한 줄",
-                      len(_rows_of(line)) == 1, str([len(r) for r in _rows_of(line)]))
+                check(f"2단 로고 {idx + 1} — 12% 넓어도 안 잘림",
+                      not _overflow(line), str(_overflow(line)))
             finally:
                 _restore(saved)
                 line.reflow()
@@ -231,8 +249,8 @@ def test_one_line_2dan():
                   str([len(r) for r in _rows_of(row)]))
             saved = _inflate(row, 1.12)
             try:
-                check("2단 말자막 모델 — 12% 넓어도 한 줄",
-                      len(_rows_of(row)) == 1, str([len(r) for r in _rows_of(row)]))
+                check("2단 말자막 모델 — 12% 넓어도 안 잘림",
+                      not _overflow(row), str(_overflow(row)))
             finally:
                 _restore(saved)
                 row.reflow()

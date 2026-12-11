@@ -144,10 +144,15 @@ PV_W, PV_H = 330, 586
 PV_MIN_H = 220            # 미리보기 최소 높이(px) — 이보다 작아지지 않음
 LEFT_MIN, RIGHT_MIN = 470, 400   # 좌우 칸 최소 폭 — 경계선을 끌어도 이보다 작아지지 않음
 # 3단(32인치 대화면) — 1단 · 2단 · 3단 최소 폭과 처음 3단으로 열 화면 크기
-LEFT_MIN3, MID_MIN3, RIGHT_MIN3 = 350, 360, 330
+#   v2.1.5 — 칸 안 내용과 경계선 사이에 SASH_GAP 만큼 여백을 두어 단추가 경계선에 닿지 않게
+#   (그래서 최소 폭을 조금 넓혔습니다 — 좁아져도 단추 글자가 안 잘리게)
+LEFT_MIN3, MID_MIN3, RIGHT_MIN3 = 400, 395, 340
 LAYOUT3_SCREEN = (1800, 950)     # 화면이 이보다 크면 처음부터 3단
 LOG_MIN_H = 190                  # 3단 오른쪽 '진행 기록' 몫(px) — 미리보기 크기 계산에서 뺀다
 SASH_W = 11               # 좌우 경계선(손잡이) 두께
+# v2.1.5 — 칸 내용과 경계선(사시) 사이 여백. 버튼에 마우스를 올렸는데 좌우 화살표(폭 조절)
+#   커서가 뜨던 문제를 없앱니다 — 단추와 경계선이 바로 붙지 않게 안쪽에 이만큼 띄움.
+SASH_GAP = 9
 # v1.5.1 — 휠을 가로채지 않을 위젯(스스로 스크롤하는 것들)
 _WHEEL_SKIP = (ttk.Treeview, tk.Text, tk.Scrollbar, ttk.Scrollbar, ScrolledText)
 
@@ -997,13 +1002,21 @@ class App:
         self.label(body, r, text)
         f = tk.Frame(body, bg=CARD)
         f.grid(row=r, column=1, columnspan=2, sticky="ew", pady=5)
+        def _flat(text, cmd, **kw):
+            # v2.1.5 — ttk 기본 여백(양옆 14px)이 넓어 좁은 칸에서 글자가 눌렸습니다.
+            #   글자에 맞는 여백만 주는 flat 단추로 (자기 폭은 지킵니다)
+            return tk.Button(f, text=text, command=cmd, relief="flat", bd=0,
+                             highlightthickness=1, highlightbackground=LINE,
+                             bg="#f4f7fb", fg=TEXT, activebackground="#e3eaf4",
+                             cursor="hand2", font=F_BODY, padx=9, pady=4, **kw)
         if clear_cmd is not None:
             # v2.0.1 — 잡고 있던 원본 영상을 놓아 주는 단추 (사용자 요청)
-            ttk.Button(f, text=clear_text, command=clear_cmd).pack(side="right", padx=(5, 0))
+            _flat(clear_text, clear_cmd).pack(side="right", padx=(5, 0))
         elif clear:
             ttk.Button(f, text="✕", width=3, command=lambda: var.set("")).pack(side="right", padx=(5, 0))
-        ttk.Button(f, text="찾기", command=browse).pack(side="right", padx=(8, 0))
-        ttk.Entry(f, textvariable=var, font=F_INPUT, width=6).pack(side="left", fill="x",
+        _flat("찾기", browse).pack(side="right", padx=(8, 0))
+        # v2.1.5 — 입력칸을 먼저 줄여 단추 글자가 잘리지 않게 (width 는 최소만)
+        ttk.Entry(f, textvariable=var, font=F_INPUT, width=1).pack(side="left", fill="x",
                                                                    expand=True)
 
     # ------------------------------------------------------------ 화면 구성
@@ -1409,7 +1422,7 @@ class App:
                           relief="flat", bd=0, highlightthickness=0, elementborderwidth=0)
         canvas.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y", padx=(0, 1))
-        canvas.pack(side="left", fill="both", expand=True)
+        canvas.pack(side="left", fill="both", expand=True, padx=(SASH_GAP, 0))
         inner = tk.Frame(canvas, bg=BG)
         win = canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -1672,7 +1685,7 @@ class App:
                                     sashrelief=tk.RAISED, sashcursor="sb_v_double_arrow",
                                     showhandle=True, handlesize=12, opaqueresize=True, bd=0,
                                     relief="flat", bg=LINE, sashpad=0)
-                vp.pack(fill="both", expand=True)
+                vp.pack(fill="both", expand=True, padx=SASH_GAP)
             host_par = vp if vp is not None else frame
             panes = {}
             # ---- 미리보기
@@ -1681,7 +1694,7 @@ class App:
                 if vp is not None:
                     vp.add(pv, minsize=self.px(190), stretch="never", sticky="nsew")
                 else:
-                    pv.pack(fill="both", expand=True)
+                    pv.pack(fill="both", expand=True, padx=SASH_GAP)
                 panes["preview"] = pv
                 self.pv_pane = pv if vp is not None else frame
                 self.pv_hold = None
@@ -1695,7 +1708,7 @@ class App:
                 if vp is not None:
                     vp.add(holder, minsize=self.px(220), stretch="always", sticky="nsew")
                 else:
-                    holder.pack(fill="both", expand=True)
+                    holder.pack(fill="both", expand=True, padx=SASH_GAP)
                 h, canvas, inner = self._scroll_pane(holder)
                 h.pack(fill="both", expand=True)
                 panes["stack"] = holder
@@ -1718,7 +1731,7 @@ class App:
                 if vp is not None:
                     vp.add(lg, minsize=self.px(LOG_MIN_H), stretch="always", sticky="nsew")
                 else:
-                    lg.pack(fill="both", expand=True)
+                    lg.pack(fill="both", expand=True, padx=SASH_GAP)
                 panes["log"] = lg
                 self.log_pane = lg
                 self._wrap_cur = []
@@ -1863,7 +1876,7 @@ class App:
                             sashrelief=tk.RAISED, sashcursor="sb_v_double_arrow",
                             showhandle=True, handlesize=12, opaqueresize=True, bd=0,
                             relief="flat", bg=LINE, sashpad=0)
-        mp.pack(fill="both", expand=True)
+        mp.pack(fill="both", expand=True, padx=SASH_GAP)
         self.mp = mp
         top = tk.Frame(mp, bg=BG)
         mp.add(top, minsize=self.px(240), stretch="always", sticky="nsew")
@@ -1896,7 +1909,7 @@ class App:
                             sashrelief=tk.RAISED, sashcursor="sb_v_double_arrow",
                             showhandle=True, handlesize=12, opaqueresize=True, bd=0,
                             relief="flat", bg=LINE, sashpad=0)
-        mp.pack(fill="both", expand=True)
+        mp.pack(fill="both", expand=True, padx=SASH_GAP)
         self.mp = mp
         top = tk.Frame(mp, bg=BG)
         mp.add(top, minsize=self.px(240), stretch="always", sticky="nsew")
@@ -1974,7 +1987,7 @@ class App:
         rp = tk.PanedWindow(container, orient=tk.VERTICAL, sashwidth=SASH_W, sashrelief=tk.RAISED,
                             sashcursor="sb_v_double_arrow", showhandle=True, handlesize=12,
                             opaqueresize=True, bd=0, relief="flat", bg=LINE, sashpad=0)
-        rp.pack(fill="both", expand=True)
+        rp.pack(fill="both", expand=True, padx=SASH_GAP)
         self.rp = rp
         top = tk.Frame(rp, bg=BG)
         self.pv_pane = top
@@ -3199,24 +3212,28 @@ class App:
         self.label(body, r, text)
         f = tk.Frame(body, bg=CARD)
         f.grid(row=r, column=1, columnspan=2, sticky="ew", pady=(5, 0))
+        # v2.1.5 — 단추를 먼저 오른쪽에 붙여 좁은 칸에서도 글자가 잘리지 않게
+        ttk.Button(f, text="✕", width=3, command=lambda: var.set("")).pack(side="right",
+                                                                          padx=(5, 0))
+        ttk.Button(f, text="찾기", width=6, command=browse,
+                   cursor="hand2").pack(side="right", padx=(8, 0))
         ttk.Entry(f, textvariable=var, font=F_INPUT,
                   width=(8 if self.layout == "3" else 20)).pack(side="left", fill="x", expand=True)
-        ttk.Button(f, text="찾기", width=6, command=browse).pack(side="left", padx=(8, 0))
-        ttk.Button(f, text="✕", width=3, command=lambda: var.set("")).pack(side="left", padx=(5, 0))
         g = tk.Frame(body, bg=CARD)
-        g.grid(row=r + 1, column=1, columnspan=2, sticky="w", pady=(3, 8))
+        g.grid(row=r + 1, column=1, columnspan=2, sticky="ew", pady=(3, 8))
+        # v2.1.5 — 크기·가로·세로를 **묶음 단위**로 FlowRow 에 — 좁으면 묶음째 아래 줄로
+        row = uw.FlowRow(g, gap=10)
+        row.pack(fill="x")
         groups = [("크기", pct, 10, 300, "%"), ("가로", dx, -1080, 1080, "px"),
                   ("세로", dy, -1080, 1080, "px")]
-        # 좁은 칸(3단)에서는 '크기'와 '가로·세로'를 두 줄로 나눠 잘리지 않게
-        lines = [groups[:1], groups[1:]] if self.layout == "3" else [groups]
-        for items in lines:
-            line = tk.Frame(g, bg=CARD)
-            line.pack(anchor="w")
-            for lb, v, lo, hi, unit in items:
-                tk.Label(line, text=lb, bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
-                ttk.Spinbox(line, from_=lo, to=hi, increment=5, width=4, textvariable=v,
-                            font=F_INPUT).pack(side="left", padx=(4, 1))
-                tk.Label(line, text=unit, bg=CARD, fg=MUTED, font=F_SMALL).pack(side="left", padx=(0, 9))
+        for lb, v, lo, hi, unit in groups:
+            grp = tk.Frame(row, bg=CARD)
+            tk.Label(grp, text=lb, bg=CARD, fg=TEXT, font=F_SMALL).pack(side="left")
+            ttk.Spinbox(grp, from_=lo, to=hi, increment=5, width=4, textvariable=v,
+                        font=F_INPUT).pack(side="left", padx=(4, 1))
+            tk.Label(grp, text=unit, bg=CARD, fg=MUTED,
+                     font=F_SMALL).pack(side="left", padx=(0, 2))
+            row.add(grp)
 
     def _card_logo(self, host=None):
         body = self.card(host if host is not None else self.left, "로고", "상단 1개 · 하단 2개까지")
@@ -3476,8 +3493,8 @@ class App:
         self.btn_bg = self.color_button(c, self.v_bgcolor, "배경색", "000000")
         # v1.4.9 — 좁은 칸·큰 글꼴에서도 잘리지 않게 여백을 줄이고 폭에 맞춰 줄바꿈
         _note = tk.Label(c, text="(검정 배경에서)", bg=CARD, fg=MUTED, font=(FONT_NAME, 10),
-                         justify="left")
-        _note.pack(side="left", padx=(4, 0))
+                         justify="left", wraplength=84)
+        _note.pack(side="left", padx=(2, 0))
 
         row1 = self.orow(body, 1, 3, key="bg1")
         c = self.cell(row1, 0, 0, "원본 확대 (%)")
@@ -4063,21 +4080,23 @@ class App:
         tk.Label(head, text="■ 미리보기", bg=CARD_HEAD, fg=HEAD, font=F_HEAD).pack(
             side="left", padx=(13, 0), pady=(8, 7))
         # v1.4.6 — 좁은 칸에서는 폭이 모자랄 때만 단추가 아래 줄로 (FlowRow)
+        #   v2.1.5 — 2단에서도 머리 줄이 좁아지면 '크게 보기' 가 잘렸습니다.
+        #   제목 줄과 단추 줄을 **위아래로** 나누고 단추는 FlowRow 로 — 카드 폭 전체를
+        #   쓰므로 어떤 폭에서도 글자가 온전하고, 좁으면 스스로 아래 줄로 내려갑니다.
         _narrow = (str(getattr(self, "layout", "2")) == "3")
-        if _narrow:
-            btnhost = uw.FlowRow(head, gap=6, bg=CARD_HEAD)
-            btnhost.pack(side="left", fill="x", expand=True, pady=3)
-            btnhost.add(tk.Label(btnhost, text="", bg=CARD_HEAD, width=1))
+        if self.mode == "land":
+            # 16:9 는 단추가 셋(크기·크게·1초 넘김) — 제목 줄과 나눠 폭을 넓게 씁니다
+            btnhost = uw.FlowRow(outer, gap=4, bg=CARD_HEAD, line_gap=4)
+            btnhost.pack(fill="x", padx=(10, 4), pady=(2, 4))
         else:
-            btnhost = head
-        _side = "left" if _narrow else "right"
+            # 쇼츠·썸네일·유튜브는 단추가 둘 — 머리 줄 안에 두어 미리보기 높이를 지킵니다
+            btnhost = uw.FlowRow(head, gap=4, bg=CARD_HEAD, line_gap=3)
+            btnhost.pack(side="right", fill="x", expand=True, pady=3)
+        _side = "left"
 
         def _pbtn(text, cmd):
-            b = ttk.Button(btnhost, text=text, command=cmd)
-            if _narrow:
-                btnhost.add(b)
-            else:
-                b.pack(side=_side, padx=(4, 6), pady=4)
+            b = ttk.Button(btnhost, text=text, command=cmd, cursor="hand2")
+            btnhost.add(b)          # v2.1.5 — 언제나 FlowRow (좁으면 아래 줄로)
             return b
         _pbtn(("크기" if _narrow else "◀ 크기 ▶"), self.cycle_preview_zoom)
         _pbtn(("크게" if _narrow else "크게 보기"), self.preview_big)
@@ -4089,10 +4108,7 @@ class App:
                                          highlightbackground=CARD_LINE, bg=CARD_HEAD, fg=TEXT,
                                          activebackground="#dbe7f7", cursor="hand2",
                                          font=(FONT_NAME, 11), padx=8, pady=3, tk_module=tk)
-            if _narrow:
-                btnhost.add(self.b_play)
-            else:
-                self.b_play.pack(side=_side, padx=(0, 6), pady=4)
+            btnhost.add(self.b_play)
         self.pv_hint = tk.Label(head,
                                 text=("" if _narrow else
                                       ("↔ 끌기" if self.layout == "3" else "↕ 끌기")),
@@ -4108,8 +4124,9 @@ class App:
         hold.pack(pady=(2, 6))
         hold.pack_propagate(False)
         self.pv_hold = hold
+        # v2.1.5 — 좁은 칸에서도 글자가 잘리지 않게 짧은 안내 (준비되면 그림으로 바뀝니다)
         self.pv_label = tk.Label(hold, bg=PREVIEW_BG, fg="#8b96a3", font=F_BODY,
-                                 text="미리보기를 준비하는 중…", compound="center",
+                                 text="미리보기 준비 중…", compound="center",
                                  justify="center", wraplength=max(120, self.pv_w - 24))
         self.pv_label.pack(fill="both", expand=True)
         hold.bind("<Configure>", lambda e: self.pv_label.configure(
@@ -5277,9 +5294,9 @@ class App:
             if (not big and abs(int(img.width()) - int(self.pv_w)) > 3
                     and not getattr(self, "_pv_retry", False)):
                 self._pv_retry = True
-                self.pv_label.configure(image=img)
-                self.pv_label.image = img
-                self._queue_preview_redraw(260)
+                # v2.1.5 — 칸보다 큰 그림은 **그리지 않습니다**(잘려 보이지 않게).
+                #   곧 칸 크기로 다시 그리고, 그동안에는 지난 그림/안내가 그대로 보입니다.
+                self._queue_preview_redraw(220)
                 self.root.after(1200, lambda: setattr(self, "_pv_retry", False))
                 return
         except Exception as e:

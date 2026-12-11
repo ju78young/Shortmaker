@@ -57,9 +57,9 @@ def no_overlap(rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.0 · 문서 · 릴리즈 노트 · 설정.ini 새 키")
-    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.0 이상", sm.APP_VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4"), bi.VERSION)
+    check("빌드 버전 2.0.0 이상", bi.VERSION in ("2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 제목 v2.1.x", "v2.1." in text_of("README.md").splitlines()[0],
           text_of("README.md").splitlines()[0])
@@ -249,7 +249,8 @@ def test_face_only_find_mock():
     check("안내 없음", note == "", note)
     check("리포트 3개", len(rep) == 3, [r["길이"] for r in rep])
     check("10초 인사 빠짐", skip and abs(skip[0]["길이"] - 29.5) < 0.6, skip)
-    check("첫 리포트 30초부터", abs(rep[0]["start"] - 30.0) < 0.1, rep[0])
+    check("첫 리포트 30초부터(v2.1.5 — 인식 지연 0.8초 앞당김 → 29.2)",
+          abs(rep[0]["start"] - 29.2) < 0.1, rep[0])
     ok, bad = no_overlap(rep)
     check("겹침 없음", ok, bad)
     # 등록 없음 → 안내

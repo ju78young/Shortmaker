@@ -88,6 +88,8 @@ except Exception as e:
     print(f"[spec] certifi: 찾지 못했습니다 ({e})")
 
 hiddenimports += [
+    # v2.1.5 — 장면 전환(TransNetV2) · 앱 안 미리보기 · 얼굴/끝 화면 뽑기 (늦게 import)
+    "transnet", "preview_player", "face_extract",
     "cohere_stt",
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",

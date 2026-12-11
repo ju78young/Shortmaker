@@ -155,13 +155,14 @@ def test_logo_buttons():
         find = by_text.get("찾기", [])
         check("찾기 단추 있음", len(find) >= 1, len(find))
         if find:
-            w = int(find[0].cget("width"))
-            check("찾기 단추 폭 5 이상", w >= 5, w)
+            # v2.1.5 — 고정 폭 대신 글자에 맞는 여백(잘리지 않으면 충분)
+            w = int(find[0].winfo_reqwidth())
+            check("찾기 단추 — 글자가 들어갈 폭", w >= 60, w)
         cross = by_text.get("✕", [])
         check("✕ 단추 있음", len(cross) >= 1, len(cross))
         if cross:
-            w = int(cross[0].cget("width"))
-            check("✕ 단추 폭 2 이상", w >= 2, w)
+            w = int(cross[0].winfo_reqwidth())
+            check("✕ 단추 폭 충분", w >= 20, w)
         toggles = by_text.get("▾", []) + by_text.get("▸", [])
         check("펼침 단추 있음", len(toggles) >= 1, len(toggles))
         if toggles:
