@@ -124,3 +124,30 @@
 큐시트 번호·누적·XML·예상 시간대 탐색, 반응형 배치, 미리보기 재생(프레임·정지·자원 해제),
 얼굴·끝 화면 뽑기(가림·묶기·저장)를 화면 없이도 확인합니다.
 전체 회귀(이전 판 검사 묶음)도 함께 돕니다.
+
+---
+
+## 검사 결과 (2026-12-12)
+
+- 이 저장소의 검사 함수를 처음부터 끝까지 한 번씩 돌려 **3,957항목 0실패**
+  (v140~v151 구간 1,723 · v152~v203 구간 1,484 · v204~v215 구간 750).
+  이번 판에서 새로 넣은 `tests_v215.py` 10묶음이 시작 앞당김 · 체크박스 조합 ·
+  모델 설정 창 · TransNetV2(가짜 세션 추론·폴백·실제 ffmpeg 프레임) · 큐시트 번호·XML ·
+  예상 시간대 탐색 · 앱 안 재생(프레임·정지·자원 해제) · 얼굴/끝 화면 뽑기(가림·묶기·저장)를
+  확인합니다. 화면 검사는 Xvfb 1440×900 에서 돌았습니다.
+- 사진 — `shots_v215/1440x900_96dpi/` · `shots_v215/1050x760_96dpi/`
+  (찾기 체크박스 · 3단 전체 · 모델·세부 설정 · 뉴스데스크 번호 · 얼굴/끝 화면 뽑기 · 앱 안 재생).
+  두 크기 모두 **글자가 잘린 단추 0개**.
+- 공개 저장소 민감정보 검사(`build_check.find_secrets`) — 0건.
+- macOS `.dmg` — GitHub Actions 빌드 성공, 릴리즈 자산 HTTP 200
+  (`Shortmaker-2.1.5-macOS-arm64.dmg` · `.sha256`).
+- Windows 설치형 — 워크플로의 **버전 확인 단계**가 윈도우 러너의 bash 에서 따옴표 때문에
+  바로 실패했습니다(v2.1.4 에서 새로 넣은 단계 · `syntax error near unexpected token`).
+  `python -c "…r'^VERSION = \"…\"'"` 대신 아래 두 줄로 바꾸면 됩니다.
+
+      VERSION="$(grep -m1 '^VERSION = ' build_installer.py | tr -d ' "' | cut -d= -f2 | cut -d'#' -f1)"
+      APP_VERSION="$(grep -m1 '^APP_VERSION = ' shorts_maker.py | tr -d ' "' | cut -d= -f2 | cut -d'#' -f1)"
+
+  고친 뒤 `gh workflow run "Windows 설치형 빌드" -R ju78young/Shortmaker --ref main -f tag=v2.1.5`
+  로 다시 빌드하면 같은 릴리즈에 `Shortmaker-Setup-v2.1.5.exe` 가 붙습니다.
+  (Pickle 의 GitHub 앱에는 workflow 파일 쓰기 권한이 없어 이 수정만 저장소에 직접 못 올렸습니다.)
