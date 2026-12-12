@@ -8286,7 +8286,9 @@ class NewsDeskDialog(tk.Toplevel):
             if it.get("인쇄누적") not in (None, ""):
                 cum = it.get("인쇄누적")      # v2.1.6 — 종이와 같은 값으로 보여 줌
             mark = "✔" if no in self.checked else ""
-            body = "" if str(it.get("본문") or "").strip() else "  (본문 없음)"
+            # 사진에서 읽은 줄은 본문이 없는 게 당연하므로 표시하지 않습니다 (v2.1.6)
+            body = ("" if (str(it.get("본문") or "").strip() or it.get("사진"))
+                    else "  (본문 없음)")
             self.tree.insert("", "end", iid=str(no),
                              values=(mark, no, it.get("배지") or it.get("구분") or "",
                                      f"{dur // 60}:{dur % 60:02d}",
