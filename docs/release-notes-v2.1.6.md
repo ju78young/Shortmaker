@@ -128,7 +128,7 @@
 
 | 자산 | 크기 | HTTP | SHA-256 |
 | --- | --- | --- | --- |
-| `Shortmaker-Setup-v2.1.6.exe` | 53.0MB | 200 | `09ee03533bb70cd6c343be308de9ab1bd45f418c4c53622f19be2e255a0d43be` |
+| `Shortmaker-Setup-v2.1.6.exe` | 53.0MB | 200 | `023e014000784154b1e14337638c234386f2281eea7efc8b0bfa460e2fce5e9f` |
 | `Shortmaker-Setup-v2.1.6.manifest.json` | 202KB | 200 | — |
 | `ffmpeg-only.zip` | 38.4MB | 200 | `6c97996cc6487ec47bee61428b3543ce9c758dbfe88c3cde24c50a342a840b4e` |
 | `ffprobe-only.zip` | 38.3MB | 200 | `b98667b26787e6a8197081c40409097af1d71d484beacccabc2e95e0032103ed` |
@@ -154,5 +154,6 @@
 ## 파일
 
 - 새 모듈 `cue_ocr.py` · 새 검사 `tests_v216.py` · 화면 사진 `shots_v216/`(1440×900, 1050×760)
-- 2026-12-12 14:35 KST 기준 위 6개 자산 모두 HTTP 200·SHA-256 일치 확인
-  (설치형은 마지막 화면 손질까지 반영해 다시 빌드·업로드했습니다)
+- 2026-12-12 14:45 KST 기준 위 6개 자산 모두 HTTP 200·SHA-256 일치 확인
+  (설치형은 마지막 손질(사진 줄의 '(본문 없음)' 표시 제거 · 사진 읽기 실 안전)까지
+  반영해 다시 빌드·업로드했습니다)
