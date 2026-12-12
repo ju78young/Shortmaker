@@ -123,3 +123,35 @@
 시작보정 = -0.8
 끝보정 = -1.0
 ```
+
+## 빌드·검사 결과 (2026-12-12)
+
+| 자산 | 크기 | HTTP | SHA-256 |
+| --- | --- | --- | --- |
+| `Shortmaker-Setup-v2.1.6.exe` | 53.0MB | 200 | `95dba27b8ca7c13d25960b6d19f33f0c6b7a44fc57a430ae8cbe125843acb8fe` |
+| `Shortmaker-Setup-v2.1.6.manifest.json` | 202KB | 200 | — |
+| `ffmpeg-only.zip` | 38.4MB | 200 | `6c97996cc6487ec47bee61428b3543ce9c758dbfe88c3cde24c50a342a840b4e` |
+| `ffprobe-only.zip` | 38.3MB | 200 | `b98667b26787e6a8197081c40409097af1d71d484beacccabc2e95e0032103ed` |
+| `Shortmaker-2.1.6-macOS-arm64.dmg` | 381MB | 200 | `120c504ceaea71e270fb88ba043783e36c36d3d3d07f36122b89044b0831bb51` |
+| `…dmg.sha256` | 99B | 200 | — |
+
+- 윈도우 설치형은 FFmpeg 를 넣지 않은 경량판입니다(첫 실행 때 `ffmpeg-only.zip` 에서 받음).
+  설치 파일 안 파일 3,868개·지역 모듈 36개·시작 모듈 18개·문법 검사·시크릿 검사 모두 통과했습니다.
+- 맥 `.dmg` 는 GitHub Actions(`build-mac-dmg.yml`)가 태그 푸시로 구웠고(4분 12초 · 성공) 릴리즈에 올라왔습니다.
+- 검사: 새로 만든 `tests_v216.py` 를 포함해 판별 회귀 검사 함수 275개를 모두 실행해 **실패 0건**입니다
+  (4구간으로 나눠 실행: 통과 944 · 1,039 · 1,122 · 1,150).
+- 1440×900 · 1050×760 화면 사진에서 단추 잘림 0건(보정 줄·큐시트 세 단추·줄 고치기 창).
+
+## 남은 것
+
+- 윈도우 설치형의 GitHub Actions 워크플로(`build-windows-installer.yml`)는 버전 확인 줄에서
+  셸 괄호 오류(`syntax error near unexpected token '('`)로 실패합니다. 이번에도 설치형은 로컬에서
+  `build_installer.py` 로 빌드해 올렸습니다. 고친 파일은 `build-windows-installer-v2.1.6-fixed.yml`
+  (버전 확인을 `grep/cut` 로)이며, 앱 토큰에는 workflows 권한이 없어 저장소에 직접 올려 주셔야 합니다.
+- 사진 인식은 이 환경(리눅스)에서 실제 사진으로 검증했습니다. 윈도우·맥 실기기에서 첫 `[📷 사진 선택]`
+  때 한국어 모델(23MB)을 받는지, 사내망에서 막히지 않는지는 실기기 확인이 필요합니다.
+
+## 파일
+
+- 새 모듈 `cue_ocr.py` · 새 검사 `tests_v216.py` · 화면 사진 `shots_v216/`(1440×900, 1050×760)
+- 2026-12-12 14:25 KST 기준 위 6개 자산 모두 HTTP 200·SHA-256 일치 확인
