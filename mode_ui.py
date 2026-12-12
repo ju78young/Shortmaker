@@ -8202,12 +8202,15 @@ class NewsDeskDialog(tk.Toplevel):
         except Exception:
             pass
         self.app.log(f"  · 큐시트 사진: {path}")
+        # Tk 값은 창(메인 실)에서 미리 읽어 둡니다 — 다른 실에서 Tk 를 건드리지 않게
+        types = tuple(self._types() or ())
+        skip_skip = bool(self.skip_skip.get())
 
         def work():
             try:
                 import cue_ocr as co
                 items, info = co.cue_items_from_image(
-                    path, types=self._types(), skip_skip=self.skip_skip.get(),
+                    path, types=types, skip_skip=skip_skip,
                     progress=lambda m: self.app.log("  " + str(m)))
                 self.app.q.put(("call", lambda: self.show_photo(items, info)))
             except Exception as e:
