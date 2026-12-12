@@ -51,10 +51,10 @@ NEW_KEYS = ("첫구간규칙", "첫구간최소사용", "첫구간최소시각",
 def test_version_docs():
     section("1) 버전 v1.5.1 · 문서 · 설정.ini 새 키 · 설치 목록")
     check("APP_VERSION = 1.5.1 이상",
-          sm.APP_VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), sm.APP_VERSION)
+          sm.APP_VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5", "2.1.6"), sm.APP_VERSION)
     import build_installer as bi
     check("빌드 버전 1.5.1 이상",
-          bi.VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), bi.VERSION)
+          bi.VERSION in ("1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5", "2.1.6"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.1", "v1.5.1" in text_of("README.md"))
     check("사용법에 v1.5.1", "v1.5.1" in text_of("사용법.txt"))
@@ -492,6 +492,8 @@ def test_opening_flow():
     section("5b) 실제 find_articles 흐름 — 첫 구간만 규칙 적용")
     words = opening_words()
     S = lm.load_land_settings()
+    # v2.1.6 — 이 검사는 '오프닝 규칙'만 봅니다. 시작·끝 보정은 0으로 두어 섞이지 않게 함
+    S = dict(S, 시작보정=0.0, 끝보정=0.0)
     saved = {k: getattr(lm, k) for k in ("_transcribe_for_analysis", "_video_fps",
                                          "detect_boundaries")}
     avail = sm.whisper_available
@@ -513,6 +515,7 @@ def test_opening_flow():
               any("오프닝 규칙" in str(x) for x in logs), logs[-4:])
         # 규칙을 끄면 예전처럼 기사가 맞은 자리에서 시작
         off = lm.load_land_settings()
+        off = dict(off, 시작보정=0.0, 끝보정=0.0)
         off["첫구간규칙"] = False
         found2 = lm.find_articles(None, "가짜.mp4", off, arts, progress=logs.append)
         f2 = next(f for f in found2 if int(f["no"]) == 1)

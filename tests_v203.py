@@ -74,9 +74,9 @@ def _words(rows):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v2.0.3 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.0.3 이상", sm.APP_VERSION in ("2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), sm.APP_VERSION)
+    check("APP_VERSION = 2.0.3 이상", sm.APP_VERSION in ("2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5", "2.1.6"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.0.3 이상", bi.VERSION in ("2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), bi.VERSION)
+    check("빌드 버전 2.0.3 이상", bi.VERSION in ("2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5", "2.1.6"), bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
     check("설치형 파일 목록에 help_ui", "help_ui.py" in bi.APP_FILES, bi.APP_FILES[:6])
@@ -100,12 +100,12 @@ def test_version_docs():
                       ("수어", "수어 통역사"), ("수동 설치", "수동 설치")):
         check(f"버전 이력 — {why}", need in vh, need)
     readme = text_of("README.md")
-    check("README 제목 v2.0.3 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.3", "v2.0.4", "v2.1.0", "v2.1.1", "v2.1.2", "v2.1.3", "v2.1.4", "v2.1.5")),
+    check("README 제목 v2.0.3 이상", readme.splitlines()[0].rstrip().endswith(("v2.0.3", "v2.0.4", "v2.1.0", "v2.1.1", "v2.1.2", "v2.1.3", "v2.1.4", "v2.1.5", "v2.1.6")),
           readme.splitlines()[0])
     check("README v2.0.3 절", "## v2.0.3" in readme)
     usage = text_of("사용법.txt")
     check("사용법 제목 v2.0.3 이상", any(f"v{v} 사용법" in usage.splitlines()[0]
-                                     for v in ("2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5")), usage.splitlines()[0])
+                                     for v in ("2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5", "2.1.6")), usage.splitlines()[0])
     for need, why in (("복합 판단", "복합 판단"), ("파란 배경 단신", "파란 배경"),
                       ("수동 설치", "수동 설치")):
         check(f"사용법 — {why}", need in usage, need)

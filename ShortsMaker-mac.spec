@@ -42,7 +42,9 @@ binaries, datas, hiddenimports = [], [], []
 for pkg in ("mlx_whisper", "mlx", "faster_whisper", "ctranslate2", "av", "tokenizers",
             "huggingface_hub", "onnxruntime", "numpy", "yt_dlp", "googleapiclient",
             "google_auth_oauthlib", "google_auth_httplib2", "httplib2",
-            "certifi", "requests"):
+            "certifi", "requests",
+            # v2.1.6 — 큐시트 사진 읽기(OCR) 라이브러리와 기본 모델
+            "rapidocr_onnxruntime", "pyclipper", "shapely", "yaml"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
@@ -90,6 +92,7 @@ except Exception as e:
 hiddenimports += [
     # v2.1.5 — 장면 전환(TransNetV2) · 앱 안 미리보기 · 얼굴/끝 화면 뽑기 (늦게 import)
     "transnet", "preview_player", "face_extract",
+    "cue_ocr",
     "cohere_stt",
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",

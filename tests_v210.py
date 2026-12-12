@@ -55,9 +55,9 @@ def test_version_docs():
     # v2.1.4 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
     #   (tests_v204가 v2.1.0 때, tests_v210이 v2.1.1·v2.1.2·v2.1.3 때 같은 방식으로 기대값을 올렸습니다).
     section("1) 버전 v2.1.5 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.1.5", sm.APP_VERSION == "2.1.5", sm.APP_VERSION)
+    check("APP_VERSION = 2.1.5 이상", sm.APP_VERSION in ("2.1.5", "2.1.6"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.1.5", bi.VERSION == "2.1.5", bi.VERSION)
+    check("빌드 버전 2.1.5 이상", bi.VERSION in ("2.1.5", "2.1.6"), bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
@@ -77,7 +77,7 @@ def test_version_docs():
         check(f"버전 이력 — {why}", need in vh, need)
 
     readme = text_of("README.md")
-    check("README 제목 v2.1.5", readme.splitlines()[0].rstrip().endswith("v2.1.5"),
+    check("README 제목 v2.1.5", readme.splitlines()[0].rstrip().endswith(("v2.1.5", "v2.1.6")),
           readme.splitlines()[0])
     check("README v2.1.5 절", "## v2.1.5" in readme)
     for need, why in (("TransNetV2", "장면 전환 모델"), ("720p", "미리보기 재생"),
@@ -85,12 +85,12 @@ def test_version_docs():
         check(f"README — {why}", need in readme, need)
 
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.5", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.5 사용법",
+    check("사용법 제목 v2.1.5", usage.splitlines()[0].strip() in ("쇼츠 메이커 v2.1.5 사용법", "쇼츠 메이커 v2.1.6 사용법"),
           usage.splitlines()[0])
     for need, why in (("얼굴", "얼굴"), ("ffmpeg", "ffmpeg")):
         check(f"사용법 — {why}", need in usage, need)
     check("맥_사용법 제목 v2.1.5",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.5"))
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith(("쇼츠 메이커 v2.1.5", "쇼츠 메이커 v2.1.6")))
 
     ini = sm.DEFAULT_INI
     for key, why in (("끝화면 = 예", "끝화면"), ("끝화면유사도 = 80", "끝 화면 기준"),

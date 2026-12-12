@@ -80,8 +80,13 @@ DEFAULT = {
     "스튜디오보정": True, "스튜디오비중": 50.0, "스튜디오시작포함": True,
     # v1.5.7 — 아나운서 얼굴 등록·인식 (얼굴 나오면 시작 · 다시 나오면 끝 직전)
     "얼굴인식": True, "얼굴유사도": 36.3, "얼굴스캔간격": 2.0, "얼굴뒤여유": 25.0,
-    # v2.1.5 — 얼굴 인식이 늦게 잡는 시작점을 앞당기는 거리(초, 0~3 · 0 이면 끔)
+    # v2.1.5 — (예전) 얼굴 인식이 늦게 잡는 시작점을 앞당기는 거리 — v2.1.6 부터는
+    #   아래 시작보정으로 바꿔 읽습니다(양수 앞당김 → 음수 시작보정). 설정.ini 호환용으로 남김
     "얼굴시작앞당김": 0.8,
+    # v2.1.6 — 시작 보정 · 끝 보정(초, -5.0~+5.0)
+    #   음수 = 더 이른 쪽(구간이 줄어듦) · 양수 = 더 늦은 쪽(구간이 늘어남) — 미리보기 ◀/▶ 와 같은 방향
+    #   모든 찾기 방식(얼굴/화면·기사/음성·복합 판단·큐시트)에서 찾은 구간 전체에 한 번 반영됩니다.
+    "시작보정": -0.8, "끝보정": -1.0,
     # v2.1.0 — 얼굴 엔진 (정밀 InsightFace / 가벼움 YuNet+SFace · 빈 값이면 자동)과 정밀 기준
     "얼굴엔진": "정밀", "얼굴유사도정밀": 42.0, "복합보조유사도정밀": 35.0,
     # v2.1.2 — 끝 화면 등록 (로고 등): 리포트가 끝나고 그 화면이 나오면 그 직전을 끝으로
@@ -192,7 +197,7 @@ def load_land_settings(path=None, base=None):
     for k in ("구간시작", "구간끝", "로고1크기", "로고1가로", "로고1세로",
               "로고2크기", "로고2가로", "로고2세로", "자막여백",
               "2단계여유초", "검토일치하한", "검토최소길이", "검토최대길이", "후보일치하한",
-              "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유", "얼굴시작앞당김",
+              "얼굴유사도", "얼굴스캔간격", "얼굴뒤여유", "얼굴시작앞당김", "시작보정", "끝보정",
               "얼굴유사도정밀", "복합보조유사도정밀", "끝화면유사도", "끝화면여유",
               "장면전환기준", "미리보기최대높이", "미리보기초당", "뉴스데스크시작보정"):
         S[k] = _f(S.get(k), DEFAULT[k])
@@ -237,8 +242,19 @@ def load_land_settings(path=None, base=None):
                                                     DEFAULT["복합보조유사도정밀"])))
     S["얼굴스캔간격"] = max(1.0, min(5.0, _f(S.get("얼굴스캔간격"), DEFAULT["얼굴스캔간격"])))
     S["얼굴뒤여유"] = max(5.0, min(60.0, _f(S.get("얼굴뒤여유"), DEFAULT["얼굴뒤여유"])))
-    # v2.1.5 — 얼굴 인식이 늦게 잡는 시작점을 이만큼(초) 앞당김 (0 = 끔)
+    # v2.1.5 — 얼굴 인식이 늦게 잡는 시작점을 이만큼(초) 앞당김 (0 = 끔 · v2.1.6 부터는 시작보정)
     S["얼굴시작앞당김"] = max(0.0, min(3.0, _f(S.get("얼굴시작앞당김"), DEFAULT["얼굴시작앞당김"])))
+    # v2.1.6 — 시작·끝 보정 (-5.0 ~ +5.0초)
+    #   예전 설정.ini(시작보정 없음)에 얼굴시작앞당김이 양수로 있으면 -값으로 바꿔 읽습니다.
+    #   (예전 '+' = 앞당김 → 새 '-' = 더 이른 쪽)
+    has_start_off = bool(has and cp.has_option(SECTION, "시작보정"))
+    if has_start_off:
+        S["시작보정"] = _f(S.get("시작보정"), DEFAULT["시작보정"])
+    else:
+        old_lead = _f(S.get("얼굴시작앞당김"), 0.0)
+        S["시작보정"] = (-float(old_lead)) if old_lead > 0 else DEFAULT["시작보정"]
+    S["시작보정"] = max(-5.0, min(5.0, S["시작보정"]))
+    S["끝보정"] = max(-5.0, min(5.0, _f(S.get("끝보정"), DEFAULT["끝보정"])))
     S["장면전환기준"] = max(0.2, min(0.9, _f(S.get("장면전환기준"), DEFAULT["장면전환기준"])))
     S["미리보기최대높이"] = int(max(360, min(1080, _f(S.get("미리보기최대높이"),
                                                        DEFAULT["미리보기최대높이"]))))
@@ -1054,6 +1070,42 @@ def _transcribe_with_prewords(ffmpeg, video, S, prewords, prompt="", progress=No
     return words, engine, times, total, False
 
 
+def apply_boundary_offsets(found, cfg=None, total=None, progress=None):
+    """v2.1.6 — 시작·끝 보정을 **찾은 구간 전체에 한 번** 반영합니다
+
+    설정 창(⚙ 모델 · 세부 설정)의 `시작 보정(초)`·`끝 보정(초)` 을 모든 찾기 방식
+    (얼굴/화면 · 기사/음성 · 복합 판단 · 큐시트 예상 시간대 · 자막 패턴)에서 똑같이 적용합니다.
+    `-` 는 더 이른 쪽, `+` 는 더 늦은 쪽 — 미리보기 창의 `◀ -1초` / `+1초 ▶` 와 같은 방향입니다.
+    """
+    if not found:
+        return found
+    cfg = cfg or {}
+    try:
+        start_off = float(cfg.get("시작보정", -0.8) if cfg.get("시작보정") not in (None, "")
+                          else -0.8)
+    except (TypeError, ValueError):
+        start_off = -0.8
+    try:
+        end_off = float(cfg.get("끝보정", -1.0) if cfg.get("끝보정") not in (None, "")
+                        else -1.0)
+    except (TypeError, ValueError):
+        end_off = -1.0
+    try:
+        import face_anchor as _fa
+        lines = _fa.apply_boundary_offsets(found, start_offset=start_off,
+                                          end_offset=end_off, total=total)
+    except Exception as e:
+        if progress:
+            progress(f"시작·끝 보정을 건너뜁니다: {e}")
+        return found
+    if progress:
+        progress(f"시작 보정 {start_off:+g}초 · 끝 보정 {end_off:+g}초를 찾은 구간 "
+                 f"{len([f for f in found if f.get('찾음')])}개에 반영했습니다")
+        for line in lines:
+            progress(line)
+    return found
+
+
 def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                   ranges=None, hit_ratio=None, on_words=None, prewords=None,
                   on_stage=None):
@@ -1355,6 +1407,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
         if times.get("복합 판단"):
             progress(f"복합 판단(중복 체크)에 {float(times['복합 판단']):.1f}초 걸렸습니다 "
                      f"— 켠 신호: {', '.join(art.combo_signals(cfg))}")
+    # v2.1.6 — 기사/음성·복합 판단으로 찾은 구간에도 시작·끝 보정을 한 번 (모든 방식 공통)
+    found = apply_boundary_offsets(found, cfg, total=total, progress=progress)
     return found
 
 
@@ -1449,6 +1503,7 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
         if reports:
             for k, r in enumerate(reports):
                 r["화면단독"] = True
+            reports = apply_boundary_offsets(reports, cfg, total=total, progress=progress)
             return reports, dict(initro, 뺀구간=skipped, 얼굴없음=True)
     if not reports:
         raise RuntimeError(note or "얼굴이 나오는 구간을 찾지 못했습니다.")
@@ -1473,6 +1528,8 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
                  + (" …" if len(found) > 6 else ""))
         if skipped:
             progress(f"짧아서 뺀 구간 {len(skipped)}개 — 최소 길이를 낮추면 함께 잡힙니다")
+    # v2.1.6 — 얼굴/화면·큐시트로 찾은 구간에도 시작·끝 보정을 한 번 (모든 방식 공통)
+    found = apply_boundary_offsets(found, cfg, total=total, progress=progress)
     return found, info
 
 
@@ -1815,6 +1872,9 @@ def find_by_patterns(ffmpeg, video, S, limit=5, progress=None, should_stop=None)
         else:
             progress("자막 패턴과 맞는 시작·끝 문구 짝을 찾지 못했습니다 — 키워드를 바꿔 보세요.")
         progress(f"단계별 소요: {took or '—'} · 합계 {time.time() - t_all:.0f}초")
+    # v2.1.6 — 자막 패턴으로 찾은 구간에도 시작·끝 보정 (모든 방식 공통)
+    found = apply_boundary_offsets(found, S if isinstance(S, dict) else None, total=None,
+                                   progress=progress)
     return found
 
 
@@ -1912,6 +1972,9 @@ def analysis_config(S=None):
             "얼굴스캔간격": num("얼굴스캔간격", 2.0, 1.0, 5.0),
             "얼굴뒤여유": num("얼굴뒤여유", 25.0, 5.0, 60.0),
             "얼굴시작앞당김": num("얼굴시작앞당김", 0.8, 0.0, 3.0),
+            # v2.1.6 — 시작·끝 보정 (음수 = 더 이른 쪽, 양수 = 더 늦은 쪽)
+            "시작보정": num("시작보정", -0.8, -5.0, 5.0),
+            "끝보정": num("끝보정", -1.0, -5.0, 5.0),
             # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기
             "얼굴단독": _b(S.get("얼굴단독"), False),
             "얼굴최소길이": num("얼굴최소길이", 60.0, 5.0, 600.0),

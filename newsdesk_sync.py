@@ -472,7 +472,10 @@ def build_items(rows, types=REPORT_TYPES, skip_skip=True):
                     "본문": text, "앵커": anchor,
                     "첫문장": (sents[0] if sents else ""),
                     "끝문장": (sents[-1] if sents else ""),
-                    "클립": row.get("클립") or "", "상태": status})
+                    "클립": row.get("클립") or "", "상태": status,
+                    # v2.1.6 — 사진에서 읽은 줄: 인쇄된 누적(그 줄이 끝나는 시각)·사진 표시를 지님
+                    **({"인쇄누적": _int_or_none(row.get("인쇄누적")),
+                        "사진": True} if row.get("사진") else {})})
         if len(out) >= MAX_ITEMS:
             break
     return out

@@ -136,6 +136,30 @@ def card(parent, title, hint=None, action=None, compact=False, toggle=None):
     return body
 
 
+def _mmss_text(sec) -> str:
+    """초 → '0:15' (큐시트 소요·누적 칸 글자)"""
+    try:
+        sec = max(0, int(round(float(sec or 0))))
+    except (TypeError, ValueError):
+        sec = 0
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def _offset_text(value) -> str:
+    """보정 값 글자를 '-0.8' 처럼 다듬기 (v2.1.6 시작·끝 보정 칸)
+
+    '−1' · '＋0.5' · '1초' 처럼 사람이 적은 것도 숫자로 바꿔 줍니다.
+    """
+    raw = str(value or "").strip()
+    raw = raw.replace("초", "").replace("−", "-").replace("－", "-")
+    raw = raw.replace("＋", "+").replace("ㅡ", "-").strip()
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        v = 0.0
+    return f"{v:g}"
+
+
 def _wrap_len(base: int) -> int:
     """화면 배율만큼 키운 줄바꿈 폭 (v2.0.1)"""
     try:
@@ -7345,7 +7369,9 @@ class ModelSettingsDialog(tk.Toplevel):
         except Exception:
             pass
         S = lm.load_land_settings()
-        self.v_lead = tk.StringVar(value=f"{float(S.get('얼굴시작앞당김') or 0.8):g}")
+        # v2.1.6 — 시작·끝 보정 (음수 = 더 이른 쪽, 양수 = 더 늦은 쪽 · 미리보기 ◀/▶ 와 같은 방향)
+        self.v_start = tk.StringVar(value=f"{_offset_text(S.get('시작보정', -0.8))}")
+        self.v_end = tk.StringVar(value=f"{_offset_text(S.get('끝보정', -1.0))}")
         self.v_tnthr = tk.StringVar(value=f"{float(S.get('장면전환기준') or 0.5):g}")
         self.v_pvh = tk.StringVar(value=str(int(float(S.get('미리보기최대높이') or 720))))
         self.v_pvf = tk.StringVar(value=f"{float(S.get('미리보기초당') or 25):g}")
@@ -7365,8 +7391,31 @@ class ModelSettingsDialog(tk.Toplevel):
 
     # ------------------------------------------------------------ 화면
     def _build(self):
-        body = tk.Frame(self, bg=CARD, padx=16, pady=12)
-        body.pack(fill="both", expand=True)
+        # v2.1.6 — 내용이 길어져 1050×760 화면에서도 잘리지 않게 스크롤을 넣고,
+        #   [💾 값 저장하고 닫기] 는 창 아래에 고정합니다.
+        foot_hold = tk.Frame(self, bg=CARD)
+        foot_hold.pack(side="bottom", fill="x", padx=16, pady=(0, 10))
+        outer = tk.Frame(self, bg=CARD)
+        outer.pack(side="top", fill="both", expand=True)
+        canvas = tk.Canvas(outer, bg=CARD, highlightthickness=0)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        body = tk.Frame(canvas, bg=CARD, padx=16, pady=12)
+        self._canvas = canvas
+        self._body = body
+        self._foot_hold = foot_hold
+        self._body_win = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda e: canvas.configure(
+            scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(
+            self._body_win, width=e.width))
+        try:
+            import scroll_util as su
+            su.bind_wheel(self, canvas)
+        except Exception:
+            pass
         body.grid_columnconfigure(0, weight=1)
         r = 0
         tk.Label(body, text="모델 · 세부 설정", bg=CARD, fg=HEAD,
@@ -7382,11 +7431,11 @@ class ModelSettingsDialog(tk.Toplevel):
         def section(title):
             nonlocal r
             f = tk.Frame(body, bg=CARD, highlightbackground=CARD_LINE, highlightthickness=1)
-            f.grid(row=r, column=0, sticky="ew", pady=(0, 8))
+            f.grid(row=r, column=0, sticky="ew", pady=(0, 6))
             f.grid_columnconfigure(1, weight=1)
             tk.Label(f, text=title, bg=CARD, fg=HEAD, font=F_BOLD,
                      anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew",
-                                        padx=10, pady=(8, 2))
+                                        padx=10, pady=(6, 2))
             r += 1
             return f
 
@@ -7428,15 +7477,21 @@ class ModelSettingsDialog(tk.Toplevel):
         sr.add(ttk.Button(sr, text="⬇ Cohere 환경 설치", cursor="hand2",
                           command=self.install_cohere))
 
+        # ---- 시작·끝 보정 (v2.1.6) — 미리보기 창처럼 ◀ -1 · -0.5 · 0 · +0.5 · +1 ▶
+        ob = section("시작 · 끝 보정 (모든 찾기 방식에 한 번 반영)")
+        self._offset_row(ob, 1, "시작 보정", self.v_start)
+        self._offset_row(ob, 2, "끝 보정", self.v_end)
+        tk.Label(ob, text="-는 더 일찍(앞으로), +는 더 늦게(뒤로) · "
+                 "끝 보정 -1초면 다음 앵커 전에서 끊어 물림/디졸브 방지",
+                 bg=CARD, fg=MUTED, font=F_SMALL, anchor="w",
+                 justify="left", wraplength=_wrap_len(680)).grid(
+            row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 6))
+
         # ---- 세부 값
         vb = section("세부 설정")
         row = _flow(vb, gap=8)
         row.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(2, 8))
-        row.add(tk.Label(row, text="얼굴 시작 앞당김", bg=CARD, fg=TEXT, font=F_BOLD))
-        row.add(ttk.Entry(row, textvariable=self.v_lead, width=5, font=F_SMALL,
-                          justify="center"))
-        row.add(tk.Label(row, text="초 (0~3 · 0=끔)", bg=CARD, fg=MUTED, font=F_SMALL))
-        row.add(tk.Label(row, text="  미리보기 높이", bg=CARD, fg=TEXT, font=F_BOLD))
+        row.add(tk.Label(row, text="미리보기 높이", bg=CARD, fg=TEXT, font=F_BOLD))
         row.add(ttk.Entry(row, textvariable=self.v_pvh, width=5, font=F_SMALL,
                           justify="center"))
         row.add(tk.Label(row, text="px", bg=CARD, fg=MUTED, font=F_SMALL))
@@ -7459,12 +7514,37 @@ class ModelSettingsDialog(tk.Toplevel):
                  anchor="w", justify="left", wraplength=_wrap_len(600)).grid(
             row=r, column=0, sticky="ew", pady=(2, 6))
         r += 1
-        foot = tk.Frame(body, bg=CARD)
-        foot.grid(row=r, column=0, sticky="ew")
+        foot = foot_hold
         ttk.Button(foot, text="💾 값 저장하고 닫기", cursor="hand2",
                    command=self.save_close).pack(side="right")
         ttk.Button(foot, text="닫기", cursor="hand2", command=self.destroy).pack(
             side="right", padx=(0, 6))
+        self._fit()
+
+    def _fit(self):
+        """창 크기 — 내용에 맞추되 화면보다 커지지 않게 (넘치면 스크롤) v2.1.6"""
+        try:
+            self.update_idletasks()
+            body = getattr(self, "_body", None)
+            bw = body.winfo_reqwidth() + 40 if body is not None else self.winfo_reqwidth()
+            bh = body.winfo_reqheight() + 30 if body is not None else self.winfo_reqheight()
+            foot = getattr(self, "_foot_hold", None)
+            if foot is not None:
+                bh += foot.winfo_reqheight() + 20
+            w = max(520, min(760, bw))
+            need = bh
+            avail = max(420, int(self.winfo_screenheight()) - 80)
+            h = min(need, avail)
+            self.geometry(f"{int(w)}x{int(h)}")
+            try:
+                parent = self.panel.winfo_toplevel()
+                x = parent.winfo_rootx() + max(0, (parent.winfo_width() - int(w)) // 2)
+                y = parent.winfo_rooty() + max(0, (parent.winfo_height() - int(h)) // 3)
+                self.geometry(f"+{x}+{y}")
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 상태
     def refresh(self):
@@ -7565,11 +7645,51 @@ class ModelSettingsDialog(tk.Toplevel):
         import bootstrap as bi
         self._run("Cohere 환경 설치", lambda say: bi.install_cohere(say))
 
+    def _offset_row(self, parent, row, label, var):
+        """보정 한 줄 — [◀ -1초] [◀ -0.5] [0] [+0.5 ▶] [+1초 ▶] + 값 칸 (v2.1.6)
+
+        미리보기 창과 같은 방향입니다 — `-` 는 더 이른 쪽, `+` 는 더 늦은 쪽.
+        누르면 값이 그만큼 더해지고, `0` 은 0으로 되돌립니다.
+        """
+        fr = _flow(parent, gap=4)
+        fr.grid(row=row, column=0, columnspan=2, sticky="ew", padx=10, pady=(2, 4))
+        fr.add(tk.Label(fr, text=label, bg=CARD, fg=TEXT, font=F_BOLD))
+        for text, delta in (("◀-1초", -1.0), ("-0.5", -0.5), ("0", 0.0),
+                            ("+0.5", 0.5), ("+1초▶", 1.0)):
+            if delta == 0:
+                cmd = (lambda v=var: (v.set("0"), self._offset_note()))
+            else:
+                cmd = (lambda d=delta, v=var: (self._nudge(v, d), self._offset_note()))
+            fr.add(ttk.Button(fr, text=text, width=4, cursor="hand2", command=cmd))
+        fr.add(ttk.Entry(fr, textvariable=var, width=6, font=F_SMALL, justify="center"))
+        fr.add(tk.Label(fr, text="초", bg=CARD, fg=MUTED, font=F_SMALL))
+
+    def _nudge(self, var, delta):
+        """보정 값에 delta 를 더합니다 (-5.0 ~ +5.0초)"""
+        try:
+            cur = float(str(var.get()).strip().replace("초", "") or 0.0)
+        except (TypeError, ValueError):
+            cur = 0.0
+        new = max(-5.0, min(5.0, round(cur + delta, 1)))
+        var.set(f"{new:g}")
+        return new
+
+    def _offset_note(self):
+        try:
+            self.status.set(f"시작 보정 {_offset_text(self.v_start.get())}초 · "
+                            f"끝 보정 {_offset_text(self.v_end.get())}초 — 저장해야 적용됩니다")
+        except Exception:
+            pass
+
     def save_close(self):
         try:
-            lead = max(0.0, min(3.0, float(str(self.v_lead.get()).strip() or 0.8)))
+            start_off = max(-5.0, min(5.0, float(_offset_text(self.v_start.get()))) )
         except (TypeError, ValueError):
-            lead = 0.8
+            start_off = -0.8
+        try:
+            end_off = max(-5.0, min(5.0, float(_offset_text(self.v_end.get()))))
+        except (TypeError, ValueError):
+            end_off = -1.0
         try:
             thr = max(0.2, min(0.9, float(str(self.v_tnthr.get()).strip() or 0.5)))
         except (TypeError, ValueError):
@@ -7583,12 +7703,14 @@ class ModelSettingsDialog(tk.Toplevel):
         except (TypeError, ValueError):
             pvf = 25.0
         try:
-            lm.save_land_settings({"얼굴시작앞당김": lead, "장면전환기준": thr,
+            lm.save_land_settings({"시작보정": start_off, "끝보정": end_off,
+                                   "장면전환기준": thr,
                                    "미리보기최대높이": pvh, "미리보기초당": pvf})
             if hasattr(self.panel, "_sync_adv_summary"):
                 self.panel._sync_adv_summary()
-            self.app.log(f"  · 모델·세부 설정 저장 — 시작 앞당김 {lead:g}초 · "
-                         f"장면 기준 {thr:g} · 미리보기 {pvh}px/{pvf:g}fps")
+            self.app.log(f"  · 모델·세부 설정 저장 — 시작 보정 {start_off:+g}초 · "
+                         f"끝 보정 {end_off:+g}초 · 장면 기준 {thr:g} · "
+                         f"미리보기 {pvh}px/{pvf:g}fps")
         except Exception as e:
             self.status.set(f"저장하지 못했습니다: {e}")
             return
@@ -7870,8 +7992,11 @@ class NewsDeskDialog(tk.Toplevel):
         r += 1
         tk.Label(top, text="자료 폴더", bg=CARD, fg=TEXT, font=F_BOLD).grid(
             row=r, column=0, sticky="w")
-        ttk.Entry(top, textvariable=self.folder, font=F_SMALL).grid(
-            row=r, column=1, columnspan=2, sticky="ew", padx=(6, 0))
+        ff = _flow(top, gap=4)
+        ff.grid(row=r, column=1, columnspan=2, sticky="ew", padx=(6, 0))
+        ff.add(ttk.Entry(ff, textvariable=self.folder, font=F_SMALL, width=24))
+        ff.add(ttk.Button(ff, text="📁 자료 폴더에서", width=15, cursor="hand2",
+                          command=self.load_folder))
         r += 1
         tk.Label(top, text="로그인 (데스크 비밀번호 또는 이름+PIN)", bg=CARD, fg=MUTED,
                  font=F_SMALL).grid(row=r, column=0, columnspan=3, sticky="w", pady=(6, 0))
@@ -7895,12 +8020,17 @@ class NewsDeskDialog(tk.Toplevel):
         self.cb_program = ttk.Combobox(df, textvariable=self.program, width=18, font=F_SMALL)
         self.cb_program.pack(side="left", padx=(4, 0))
         r += 1
-        bf = tk.Frame(top, bg=CARD)
+        # v2.1.6 — 불러오는 길을 세 가지로 (사용자가 정한 차례 그대로)
+        #   ① 🌐 서버 접속  ② 📷 사진 선택  ③ 📂 파일 불러오기 (XML·JSON)
+        bf = _flow(top, gap=6)
         bf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-        self.b_load = ttk.Button(bf, text="🔄 서버에서 불러오기", command=self.load_server)
-        self.b_load.pack(side="left")
-        ttk.Button(bf, text="📁 자료 폴더에서", command=self.load_folder).pack(side="left", padx=(6, 0))
-        ttk.Button(bf, text="📄 JSON 파일에서", command=self.load_file).pack(side="left", padx=(6, 0))
+        self.b_load = ttk.Button(bf, text="🌐 서버 접속", width=13, cursor="hand2",
+                                 command=self.load_server)
+        bf.add(self.b_load)
+        bf.add(ttk.Button(bf, text="📷 사진 선택", width=13, cursor="hand2",
+                          command=self.load_photo))
+        bf.add(ttk.Button(bf, text="📂 파일 불러오기 (XML)", width=20, cursor="hand2",
+                          command=self.load_file))
         r += 1
         of = tk.Frame(top, bg=CARD)
         of.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(6, 0))
@@ -7942,6 +8072,7 @@ class NewsDeskDialog(tk.Toplevel):
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.tree.bind("<Button-1>", self._on_click)
+        self.tree.bind("<Double-1>", self._edit_row)     # v2.1.6 — 사진 인식 오타 고치기
         r += 1
         tk.Label(top, textvariable=self.status, bg=CARD, fg=MUTED, font=F_SMALL,
                  anchor="w", justify="left", wraplength=_wrap_len(620)).grid(
@@ -8051,6 +8182,65 @@ class NewsDeskDialog(tk.Toplevel):
         except Exception as e:
             self.fail(str(e))
 
+    def load_photo(self):
+        """[📷 사진 선택] — 큐시트를 찍은 사진에서 표(NO·소요·누적·제목)를 읽습니다 (v2.1.6)
+
+        · 표의 가로·세로 줄을 먼저 찾아 칸마다 읽고, 줄을 못 찾으면 글자 상자로 줄을 묶습니다.
+        · 읽은 값은 아래 목록에 그대로 올라오고, 틀린 칸은 줄을 두 번 눌러 고칠 수 있습니다.
+        · 처음 한 번은 한국어 인식 모델(약 23MB)을 내려받습니다.
+        """
+        path = filedialog.askopenfilename(
+            title="큐시트 사진 (표가 크게 나온 사진)",
+            filetypes=[("사진", "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"),
+                       ("모든 파일", "*.*")], parent=self)
+        if not path:
+            return
+        self.photo_path = path
+        self.status.set("사진에서 큐시트 표를 읽는 중… (처음 한 번은 한국어 모델을 받습니다)")
+        try:
+            self.b_load.configure(state="disabled")
+        except Exception:
+            pass
+        self.app.log(f"  · 큐시트 사진: {path}")
+
+        def work():
+            try:
+                import cue_ocr as co
+                items, info = co.cue_items_from_image(
+                    path, types=self._types(), skip_skip=self.skip_skip.get(),
+                    progress=lambda m: self.app.log("  " + str(m)))
+                self.app.q.put(("call", lambda: self.show_photo(items, info)))
+            except Exception as e:
+                msg = str(e)
+                self.app.q.put(("call", lambda: self.fail(msg)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_photo(self, items, info):
+        """사진에서 읽은 표 → 목록 (줄을 두 번 누르면 고치기)"""
+        try:
+            self.b_load.configure(state="normal")
+        except Exception:
+            pass
+        self.show_items(items, info)
+        self.items = [it for it in self.items]
+        self.status.set(nd.summary_line(items, info)
+                        + "  · 사진에서 읽었습니다 — 틀린 칸은 줄을 두 번 눌러 고치세요")
+
+    def _edit_row(self, event=None):
+        """줄을 두 번 누르면 NO·소요·누적·제목을 고칩니다 (사진 인식 오타 수정)"""
+        try:
+            row = self.tree.identify_row(event.y) if event is not None else ""
+            if not row:
+                return
+            no = int(row)
+        except Exception:
+            return
+        it = next((i for i in self.items if int(i.get("순번") or 0) == no), None)
+        if it is None:
+            return
+        CueRowEditDialog(self, it)
+
     # ------------------------------------------------------------ 목록
     def show_items(self, items, info=None, programs=None, news=None):
         try:
@@ -8093,6 +8283,8 @@ class NewsDeskDialog(tk.Toplevel):
             if cum in (None, ""):
                 cum = running
             running = int(cum) + dur
+            if it.get("인쇄누적") not in (None, ""):
+                cum = it.get("인쇄누적")      # v2.1.6 — 종이와 같은 값으로 보여 줌
             mark = "✔" if no in self.checked else ""
             body = "" if str(it.get("본문") or "").strip() else "  (본문 없음)"
             self.tree.insert("", "end", iid=str(no),
@@ -8192,6 +8384,114 @@ class NewsDeskDialog(tk.Toplevel):
             return float(str(self.offset.get()).strip() or 0.0)
         except (TypeError, ValueError):
             return 0.0
+
+
+class CueRowEditDialog(tk.Toplevel):
+    """큐시트 줄 하나 고치기 (v2.1.6)
+
+    사진에서 읽은 큐시트는 글자 하나쯤 틀릴 수 있습니다. 그래서 목록에서 줄을 두 번 누르면
+    `NO · 소요 · 누적 · 제목 · 구분` 을 그 자리에서 고칩니다.
+    · `누적` 은 **종이에 인쇄된 값**(그 줄이 끝나는 시각)입니다. 저장할 때 프로그램이 쓰는
+      '시작 시각'(누적 - 소요)으로 바꿔 담습니다.
+    """
+
+    def __init__(self, dlg, item):
+        super().__init__(dlg)
+        self.dlg = dlg
+        self.item = item
+        self.app = dlg.app
+        self.printed = item.get("인쇄누적")
+        self.title("큐시트 줄 고치기")
+        self.configure(bg=CARD)
+        try:
+            self.transient(dlg)
+        except Exception:
+            pass
+        dur = int(item.get("길이") or 0)
+        cum = int(self.printed) if self.printed not in (None, "") else int(item.get("누적") or 0)
+        self.v_no = tk.StringVar(value=str(int(item.get("순번") or 0)))
+        self.v_dur = tk.StringVar(value=_mmss_text(dur))
+        self.v_cum = tk.StringVar(value=_mmss_text(cum))
+        self.v_title = tk.StringVar(value=str(item.get("제목") or ""))
+        self.v_kind = tk.StringVar(value=str(item.get("구분") or "리포트"))
+        body = tk.Frame(self, bg=CARD, padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        body.grid_columnconfigure(1, weight=1)
+        tk.Label(body, text="큐시트 줄 고치기", bg=CARD, fg=HEAD,
+                 font=(FONT_NAME, 14, "bold"), anchor="w").grid(
+            row=0, column=0, columnspan=2, sticky="ew")
+        tk.Label(body, text="누적은 종이에 인쇄된 값(그 줄이 끝나는 시각)입니다 — 소요를 빼서 시작 시각으로 씁니다.",
+                 bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left",
+                 wraplength=_wrap_len(430)).grid(row=1, column=0, columnspan=2,
+                                                 sticky="ew", pady=(2, 8))
+        rows = (("NO", self.v_no, 6), ("소요", self.v_dur, 7),
+                ("누적", self.v_cum, 7), ("제목", self.v_title, 30))
+        r = 2
+        for label, var, width in rows:
+            tk.Label(body, text=label, bg=CARD, fg=TEXT, font=F_BOLD, anchor="w").grid(
+                row=r, column=0, sticky="w", padx=(0, 8), pady=3)
+            ttk.Entry(body, textvariable=var, width=width, font=F_BODY).grid(
+                row=r, column=1, sticky="ew", pady=3)
+            r += 1
+        tk.Label(body, text="구분", bg=CARD, fg=TEXT, font=F_BOLD, anchor="w").grid(
+            row=r, column=0, sticky="w", padx=(0, 8), pady=3)
+        cb = ttk.Combobox(body, textvariable=self.v_kind, width=10, font=F_SMALL,
+                          values=("리포트", "기타"), state="readonly")
+        cb.grid(row=r, column=1, sticky="w", pady=3)
+        r += 1
+        foot = tk.Frame(body, bg=CARD)
+        foot.grid(row=r, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(foot, text="저장", cursor="hand2", command=self.save).pack(side="right")
+        ttk.Button(foot, text="취소", cursor="hand2", command=self.destroy).pack(
+            side="right", padx=(0, 6))
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+
+    def save(self):
+        import newsdesk_sync as nd
+        it = self.item
+        try:
+            no = int(str(self.v_no.get()).strip() or 0)
+        except (TypeError, ValueError):
+            no = int(it.get("순번") or 0)
+        dur = nd._mmss_to_sec(self.v_dur.get())
+        cum = nd._mmss_to_sec(self.v_cum.get())
+        if dur is None:
+            dur = int(it.get("길이") or 0)
+        if cum is None:
+            cum = (int(it.get("인쇄누적") or 0) if self.printed not in (None, "")
+                   else int(it.get("누적") or 0))
+        it["순번"] = no
+        it["길이"] = int(dur)
+        it["제목"] = str(self.v_title.get()).strip()
+        it["구분"] = str(self.v_kind.get()).strip() or "리포트"
+        if self.printed not in (None, ""):
+            it["인쇄누적"] = int(cum)
+            it["누적"] = max(0, int(cum) - int(dur))
+        else:
+            it["누적"] = int(cum)
+        if it["구분"] == "리포트" and not str(it.get("배지") or "").strip():
+            it["배지"] = "VCR"
+        dlg = self.dlg
+        try:
+            dlg.items.sort(key=lambda x: int(x.get("순번") or 0))
+            dlg.checked = {int(i.get("순번") or 0) for i in dlg.items
+                           if int(i.get("순번") or 0) in dlg.checked}
+            if no not in dlg.checked:
+                dlg.checked.add(no)
+            dlg.refresh_list_note()
+            dlg.status.set(f"구간 {no} 고침 — {_mmss_text(dur)} · "
+                           f"누적 {_mmss_text(cum)} · {it['제목'][:40]}"
+                           "  · [✅ 구간에 채우기]를 눌러 적용하세요")
+            try:
+                dlg.app.log(f"  · 큐시트 줄 {no} 고침 — {it['제목'][:40]}")
+            except Exception:
+                pass
+        except Exception:
+            pass
+        self.destroy()
 
 
 class ArticleDialog:

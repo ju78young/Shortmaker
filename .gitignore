@@ -10,6 +10,8 @@ venv/
 # ---- 모델 (프로그램이 내려받아 두는 곳) ----
 transnet_models/
 face_models/
+# v2.1.6 — 큐시트 사진 읽기(OCR) 한국어 모델 (처음 사용할 때 내려받음 · 23MB)
+ocr_models/
 끝화면/
 아나운서_얼굴/
 

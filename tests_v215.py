@@ -55,10 +55,11 @@ def _tmp(name):
 
 # ================================================================ 1) 버전·문서
 def test_version_docs():
-    section("1) 버전 v2.1.5 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
+    section("1) 버전 v2.1.5 기록 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
     import build_installer as bi
-    check("APP_VERSION = 2.1.5", sm.APP_VERSION == "2.1.5", sm.APP_VERSION)
-    check("빌드 버전 2.1.5", bi.VERSION == "2.1.5", bi.VERSION)
+    ver = sm.APP_VERSION
+    check("APP_VERSION = 빌드 버전", ver == bi.VERSION, (ver, bi.VERSION))
+    check("APP_VERSION 2.1.5 이상", tuple(int(x) for x in ver.split(".")) >= (2, 1, 5), ver)
     notes = HERE / "docs/release-notes-v2.1.5.md"
     check("릴리즈 노트 있음", notes.is_file())
     if notes.is_file():
@@ -71,25 +72,26 @@ def test_version_docs():
     check("버전 이력에 v2.1.5", "| v2.1.5 |" in vh)
     check("버전 이력 — TransNetV2", "TransNetV2" in vh)
     readme = text_of("README.md")
-    check("README 제목 v2.1.5", readme.splitlines()[0].rstrip().endswith("v2.1.5"),
+    check("README 제목 = 현재 버전", readme.splitlines()[0].rstrip().endswith(f"v{ver}"),
           readme.splitlines()[0])
-    check("README v2.1.5 절", "## v2.1.5" in readme)
+    check("README v2.1.5 절 그대로", "## v2.1.5" in readme)
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.5", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.5 사용법",
+    check("사용법 제목 = 현재 버전", usage.splitlines()[0].strip() == f"쇼츠 메이커 v{ver} 사용법",
           usage.splitlines()[0])
-    check("맥_사용법 제목 v2.1.5",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.5"))
+    check("맥_사용법 제목 = 현재 버전",
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith(f"쇼츠 메이커 v{ver}"))
     ini = text_of("설정.ini")
-    for key, why in (("얼굴시작앞당김 = 0.8", "얼굴 시작 앞당김"),
-                     ("장면전환모델 = TransNetV2", "장면 전환 모델"),
+    for key, why in (("장면전환모델 = TransNetV2", "장면 전환 모델"),
                      ("미리보기최대높이 = 720", "미리보기 높이"),
                      ("미리보기초당 = 25", "미리보기 초당")):
         check(f"설정.ini — {why}", key in ini, key)
+    check("설정.ini — 시작·끝 보정(또는 예전 앞당김)",
+          ("시작보정 = -0.8" in ini) or ("얼굴시작앞당김 = 0.8" in ini), ini[:0])
 
 
 # ================================================================ 2) 시작 앞당김
 def test_start_lead():
-    section("2) 얼굴 시작 0.8초 앞당김 — 장면 전환 시작은 그대로")
+    section("2) 얼굴 시작 0.8초 앞당김 — v2.1.6 부터 모든 구간에 한 번(시작정밀 무관)")
     check("START_LEAD 0.8", abs(fa.START_LEAD - 0.8) < 1e-9, fa.START_LEAD)
     cfg = lm.analysis_config(lm.DEFAULT)
     check("기본 앞당김 0.8초", abs(cfg["얼굴시작앞당김"] - 0.8) < 1e-6, cfg.get("얼굴시작앞당김"))
@@ -99,11 +101,13 @@ def test_start_lead():
     lines = fa.apply_start_lead(reps, 0.8)
     check("1번 시작 24.2", abs(reps[0]["start"] - 24.2) < 1e-6, reps[0])
     check("1번 길이 다시 계산", abs(reps[0]["길이"] - 75.8) < 1e-6, reps[0])
-    check("장면 전환으로 잡은 2번은 그대로", reps[1]["start"] == 120.0, reps[1])
+    # v2.1.6 — 사용자가 정한 보정은 '시작정밀'과 무관하게 모든 구간에 똑같이 적용됩니다
+    check("장면 전환으로 잡은 2번도 함께", abs(reps[1]["start"] - 119.2) < 1e-6, reps[1])
     check("앞 끝(200.0)+0.1초보다 앞으로 안 감",
           reps[2]["start"] >= 200.0 + fa.MIN_GAP - 1e-6, reps[2])
-    check("앞당김 기록", reps[0].get("시작앞당김") == 0.8, reps[0].get("시작앞당김"))
-    check("설명 줄 남김", any("앞당김" in x for x in lines), lines)
+    check("보정 기록", abs(float(reps[0].get("시작보정") or 0) + 0.8) < 1e-6,
+          reps[0].get("시작보정"))
+    check("설명 줄 남김", any("시작 보정" in x for x in lines), lines)
     reps = [{"no": 1, "start": 10.0, "end": 100.0}, {"no": 2, "start": 100.5, "end": 160.0}]
     fa.apply_start_lead(reps, 0.8)
     check("겹침 0 — 앞 끝+0.1초까지만", abs(reps[1]["start"] - 100.1) < 1e-6, reps[1])
@@ -476,7 +480,10 @@ def test_cue_sheet():
     check("리포트 수 = 창 수", len(reps) == 2, reps)
     check("제목 = 큐시트 제목", [r["제목"] for r in reps] == ["첫", "둘째"], reps)
     check("근거 = 얼굴", all(r["근거"] == "얼굴" for r in reps), [r["근거"] for r in reps])
-    check("시작 앞당김 적용", abs(reps[0]["start"] - (max(0.0, 5 - 8) + 1.0 - 0.8)) < 0.01, reps[0])
+    # v2.1.6 — 시작·끝 보정은 landscape_maker 가 찾은 뒤 한 번 하므로, 여기(큐시트 창 안)서는
+    #   얼굴로 잡은 시작 그대로(1.0)입니다. (보정은 apply_boundary_offsets 담당)
+    check("큐시트 창 안에서는 시작을 그대로", abs(reps[0]["start"] - (max(0.0, 5 - 8) + 1.0)) < 0.01,
+          reps[0])
     check("겹침 없음", reps[0]["end"] <= reps[1]["start"] - 0.09, reps)
     # 얼굴이 안 나오면 예상 시간을 그대로 두고 근거를 남김
     def none_scan(ffmpeg, video, start, end, **kw):
@@ -510,7 +517,7 @@ def test_ui_source():
     for need, why in (("⬇ TransNetV2 받기", "TransNetV2 받기"),
                       ("🎞 영상에서 얼굴 뽑기", "얼굴 뽑기"),
                       ("🎞 영상에서 끝 화면 뽑기", "끝 화면 뽑기"),
-                      ("얼굴 시작 앞당김", "시작 앞당김"),
+                      ("시작 보정", "시작 보정"), ("끝 보정", "끝 보정"),
                       ("미리보기 높이", "미리보기 높이")):
         check(f"설정 창 — {why}", need in ui, need)
     check("추출 창 클래스", "class ExtractDialog" in ui)
@@ -636,7 +643,9 @@ def test_panel_tk():
             check("얼굴/장면/음성 절", "얼굴 모델" in joined and "TransNetV2" in joined
                   and "음성 모델" in joined, joined[:120])
             check("받기 단추", "TransNetV2 받기" in joined and "Whisper" in joined)
-            check("세부 값", "얼굴 시작 앞당김" in joined and "미리보기 높이" in joined)
+            # v2.1.6 — '얼굴 시작 앞당김' → 시작 보정·끝 보정 줄로 바뀌었습니다
+            check("세부 값", ("시작 보정" in joined and "끝 보정" in joined
+                              and "미리보기 높이" in joined), joined[:160])
             win.destroy()
         # 추출 창 — 후보를 그려 보는지
         import mode_ui as mu

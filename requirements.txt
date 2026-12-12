@@ -11,6 +11,10 @@ onnxruntime
 #   빌드할 때 이 목록으로 함께 묶어야 [⚙ 얼굴 인식 준비]가 'OpenCV 내려받기'에서 멈추지 않습니다.
 opencv-python-headless
 
+# v2.1.6 — 큐시트 사진 읽기(OCR): 표의 글자를 읽는 라이브러리 + 한국어 인식 모델
+#   모델(약 23MB)은 처음 [📷 사진 선택] 때 프로그램 폴더 ocr_models/ 로 한 번만 받습니다.
+rapidocr-onnxruntime>=1.4
+
 # 말자막(음성 인식)
 faster-whisper>=1.0.0
 numpy

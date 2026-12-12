@@ -109,8 +109,11 @@ REFINE_SPAN = 1.5               # 경계 앞뒤로 다시 보는 거리(초)
 MIN_GAP = 0.1                   # 앞 구간 끝과 뒤 구간 시작의 최소 간격(초) — v2.1.0 은 1.0, v2.1.1 에서 0.1
 # v2.1.5 — 얼굴이 '나온 순간'으로 잡은 시작은 화면이 나온 뒤 얼굴이 또렷해질 때까지
 #   기다린 값이라 실제 첫 화면보다 0.8초쯤 늦습니다. 그만큼 자동으로 앞당깁니다.
-#   (장면 전환 프레임으로 정확히 잡은 시작은 건드리지 않습니다)
 START_LEAD = 0.8
+# v2.1.6 — 시작·끝 보정 (설정.ini `시작보정`·`끝보정`)
+#   음수 = 더 이른 쪽(구간이 줄어듦) · 양수 = 더 늦은 쪽(구간이 늘어남) · 미리보기 ◀/▶ 와 같은 방향
+MAX_OFFSET = 5.0                # 한 번에 움직일 수 있는 최대 거리(초)
+MIN_LEN_OFFSET = 1.0            # 보정 뒤에도 구간은 이만큼은 남깁니다(초)
 
 
 # ---------------------------------------------------------------- 폴더
@@ -1156,36 +1159,102 @@ def face_bounds(found, rows, min_len=80.0, start_window=START_WINDOW,
     return found, lines
 
 
-def apply_start_lead(items, lead=None, only=None):
-    """얼굴이 **나온 순간**으로 잡은 시작을 lead 초 앞당깁니다 (v2.1.5)
+def apply_boundary_offsets(items, start_offset=None, end_offset=None, only=None,
+                           total=None, min_len=MIN_LEN_OFFSET):
+    """시작·끝 보정을 **모든 찾은 구간에 한 번** 반영합니다 (v2.1.6)
 
-    얼굴 인식은 화면이 나온 뒤 얼굴이 또렷해져야 잡혀서 첫 화면보다 1초쯤 늦습니다.
-    · `시작정밀`(장면 전환 프레임으로 잡음)이 표시된 항목은 건드리지 않습니다.
-    · 앞 항목 끝 + MIN_GAP 보다 앞으로는 가지 않습니다(겹침 0).
-    · only(item) 이 False 를 돌려주면 건너뜁니다.
-    돌려주는 값: 설명 줄 목록 (items 는 제자리에서 바뀜)
+    왜 바꿨나 (v2.1.5 → v2.1.6)
+      v2.1.5 의 `apply_start_lead` 는 ①`시작정밀`(장면 전환 프레임으로 잡은 시작)이면
+      건너뛰고 ②앞 구간 끝이 `다음 시작 - 0.1초`로 붙어 있으면 그 앞까지 밖에 못 갔습니다.
+      그래서 설정 창에서 값을 바꿔도 어떤 구간엔 적용되고 어떤 구간엔 안 되는 일이 생겼습니다.
+      이제는 **모든 찾은 구간**에 사용자가 정한 값을 한 번씩 그대로 반영합니다.
+
+    방향은 미리보기 창(`◀ -1초` / `+1초 ▶`)과 같습니다
+      `-` = 더 이른 쪽(구간이 줄어듦) · `+` = 더 늦은 쪽(구간이 늘어남)
+
+    순서가 중요합니다 (물림·디졸브 방지)
+      ① 각 구간 **끝**에 `end_offset` 을 먼저 (0 < 끝 <= 전체 길이, 최소 `min_len`초 보장)
+      ② 그 다음 각 구간 **시작**에 `start_offset` (앞 구간의 새 끝 + MIN_GAP 보다 앞으로는 안 감)
+      이렇게 하면 앞 구간 끝이 먼저 1초 당겨진 뒤, 뒷 구간 시작이 그 생긴 여유만큼
+      자연스럽게 당겨져서 두 구간이 0.1초로 맞물리지 않습니다.
+
+    돌려주는 값: 설명 줄 목록 (items 는 제자리에서 바뀝니다)
+    """
+    lines = []
+    try:
+        start_off = 0.0 if start_offset is None else float(start_offset)
+    except (TypeError, ValueError):
+        start_off = 0.0
+    try:
+        end_off = 0.0 if end_offset is None else float(end_offset)
+    except (TypeError, ValueError):
+        end_off = 0.0
+    start_off = max(-MAX_OFFSET, min(MAX_OFFSET, start_off))
+    end_off = max(-MAX_OFFSET, min(MAX_OFFSET, end_off))
+    rows = [r for r in (items or []) if r.get("찾음", True)
+            and (only is None or only(r))]
+    if not rows or (abs(start_off) < 0.01 and abs(end_off) < 0.01):
+        return lines
+    rows.sort(key=lambda r: float(r.get("start") or 0.0))
+    hard_end = float(total) if total else None
+    # ---- ① 끝 먼저
+    if abs(end_off) >= 0.01:
+        for r in rows:
+            start = float(r.get("start") or 0.0)
+            old = float(r.get("end") or 0.0)
+            new = round(old + end_off, 2)
+            if hard_end is not None:
+                new = min(new, round(hard_end, 2))
+            if new <= start + 0.05:
+                continue                      # 너무 짧아지면 그 구간은 그대로
+            new = max(new, round(start + float(min_len), 2))
+            if abs(new - old) < 0.01:
+                continue
+            r["end"] = new
+            if "길이" in r:
+                r["길이"] = round(new - start, 2)
+            r.setdefault("끝보정", round(new - old, 2))
+            lines.append(f"  · 구간 {r.get('no')}: 끝 {fmt(old)} → {fmt(new)}"
+                         f"({'앞으로' if new < old else '뒤로'} {abs(new - old):.1f}초 · 끝 보정 {end_off:+g}초)")
+    # ---- ② 시작 (앞 구간의 **새** 끝 + MIN_GAP 을 지킴)
+    if abs(start_off) >= 0.01:
+        prev_end = None
+        for r in rows:
+            old = float(r.get("start") or 0.0)
+            new = round(old + start_off, 2)
+            new = max(0.0, new)
+            if prev_end is not None:
+                new = max(new, round(prev_end + MIN_GAP, 2))
+            end = float(r.get("end") or 0.0)
+            new = min(new, round(end - 0.5, 2))
+            if new < 0:
+                new = 0.0
+            if abs(new - old) < 0.01:
+                prev_end = end
+                continue
+            r["start"] = new
+            if "길이" in r:
+                r["길이"] = round(end - new, 2)
+            r.setdefault("시작보정", round(new - old, 2))
+            lines.append(f"  · 구간 {r.get('no')}: 시작 {fmt(old)} → {fmt(new)}"
+                         f"({'앞으로' if new < old else '뒤로'} {abs(new - old):.1f}초 · 시작 보정 {start_off:+g}초)"
+                         + (" (앞 구간 끝과 붙지 않게 조금 못 감)" if prev_end is not None
+                            and abs(new - (prev_end + MIN_GAP)) < 0.011 else ""))
+            prev_end = end
+    return lines
+
+
+def apply_start_lead(items, lead=None, only=None):
+    """예전 이름 (v2.1.5) — '앞당김'을 시작 보정으로 바꿔 넘깁니다
+
+    `lead` 는 **앞당기는 거리(양수)** 였습니다. 방향이 반대라 v2.1.6 부터는
+    `apply_boundary_offsets(items, start_offset=-lead)` 로 이어 줍니다.
     """
     lead = START_LEAD if lead is None else float(lead)
-    lines = []
-    if lead <= 0 or not items:
-        return lines
-    ordered = sorted([r for r in items if r.get("찾음", True)],
-                     key=lambda r: float(r.get("start") or 0.0))
-    prev_end = None
-    for r in ordered:
-        start = float(r.get("start") or 0.0)
-        floor = 0.0 if prev_end is None else prev_end + MIN_GAP
-        if not r.get("시작정밀") and (only is None or only(r)):
-            new = round(max(floor, start - lead), 2)
-            if new < start - 0.01:
-                r["start"] = new
-                r["시작앞당김"] = round(start - new, 2)
-                if "길이" in r:
-                    r["길이"] = round(float(r.get("end") or 0.0) - new, 2)
-                lines.append(f"  · 구간 {r.get('no')}: 시작 {start:.2f} → {new:.2f}초"
-                             f"(얼굴 인식 지연 {start - new:.1f}초 앞당김)")
-        prev_end = float(r.get("end") or 0.0)
-    return lines
+    if lead <= 0:
+        return []
+    return apply_boundary_offsets(items, start_offset=-lead, end_offset=0.0,
+                                  only=only)
 
 
 def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
@@ -1233,10 +1302,8 @@ def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
     rows.sort(key=lambda r: r[0])
     found, more = face_bounds(found, rows, min_len=min_len, start_window=start_window,
                               end_window=end_window, base=base)
-    # v2.1.5 — 얼굴이 나온 순간으로 옮긴 시작만 앞당김 (기사·장면으로 잡은 시작은 그대로)
-    more = more + apply_start_lead(
-        found, lead,
-        only=lambda f: any("시작" in m for m in (f.get("얼굴보정") or [])))
+    # v2.1.6 — 시작·끝 보정은 부르는 쪽(landscape_maker)에서 **모든 구간에 한 번** 합니다.
+    #   (여기서 하면 기사·장면으로 잡은 구간과 얼굴로 잡은 구간이 다르게 움직여 혼란스러웠음)
     return found, lines + more
 
 
@@ -1502,7 +1569,8 @@ def reports_from_windows(ffmpeg, video, windows, total=None, fps=SCAN_FPS, base=
     · 얼굴이 하나도 안 나오면 **지운 게 아니라** 예상 시간(누적~누적+소요)을 그대로 넣고
       '큐시트 예상 시간' 이라고 근거를 남깁니다 — 사람이 눈으로 보고 고칠 수 있게.
     · 찾은 뒤에는 장면 전환으로 경계를 다듬고(refine_reports), 얼굴 인식 지연만큼
-      시작을 앞당깁니다(apply_start_lead).
+      시작을 앞당깁니다 — v2.1.6 부터는 이 함수 안에서 하지 않고, 부르는 쪽에서
+      `apply_boundary_offsets` 로 **모든 구간에 한 번** 반영합니다(설정 창의 시작·끝 보정).
 
     돌려주는 값: (리포트 목록, 뺀 구간 목록, 안내 문구)
     """
@@ -1570,11 +1638,6 @@ def reports_from_windows(ffmpeg, video, windows, total=None, fps=SCAN_FPS, base=
                                         should_stop=should_stop, engine=engine)
         if progress:
             for line in lines:
-                progress(line)
-    if reports:
-        lead_lines = apply_start_lead(reports, lead)
-        if progress:
-            for line in lead_lines:
                 progress(line)
     if end_check and reports and not (should_stop and should_stop()):
         try:
@@ -1684,11 +1747,6 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                                         should_stop=should_stop, engine=use)
         if progress:
             for line in lines:
-                progress(line)
-    if reports:                                   # v2.1.5 — 얼굴 인식 지연만큼 시작 앞당김
-        lead_lines = apply_start_lead(reports, lead)
-        if progress:
-            for line in lead_lines:
                 progress(line)
     # v2.1.2 — 끝 화면: 리포트 끝과 다음 앵커 사이에 낀 로고 화면이 있으면 그 직전을 끝으로
     #   (등록한 끝 화면이 없으면 아무것도 하지 않음)

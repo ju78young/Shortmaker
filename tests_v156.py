@@ -47,9 +47,9 @@ def text_of(path):
 # ================================================================ 1) 버전·문서
 def test_version_docs():
     section("1) 버전 v1.5.6 · 문서 · 릴리즈 노트 · 버전 이력")
-    check("APP_VERSION = 1.5.6 이상", sm.APP_VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), sm.APP_VERSION)
+    check("APP_VERSION = 1.5.6 이상", sm.APP_VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5", "2.1.6"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 1.5.6 이상", bi.VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5"), bi.VERSION)
+    check("빌드 버전 1.5.6 이상", bi.VERSION in ("1.5.6", "1.5.7", "1.6.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.1.3", "2.1.4", "2.1.5", "2.1.6"), bi.VERSION)
     check("업데이트 확인 버전 = 앱 버전", __import__("updater").CURRENT == sm.APP_VERSION)
     check("README 에 v1.5.6", "v1.5.6" in text_of("README.md"))
     check("사용법에 v1.5.6", "v1.5.6" in text_of("사용법.txt"))
@@ -288,6 +288,7 @@ def test_prewords_matching():
         check("낱말 그대로", len(w2) == len(full_words), (len(w2), len(full_words)))
         # (c) find_articles(prewords=...) — 음성 인식 없이 기사 구간을 찾음
         cfgS = dict(lm.DEFAULT)
+        cfgS["시작보정"], cfgS["끝보정"] = 0.0, 0.0     # v2.1.6 — 보정 없이 순수 경계만 봄
         cfgS["스튜디오보정"] = False
         cfgS["리포트검증사용"] = False
         cfgS["모델"] = "small"

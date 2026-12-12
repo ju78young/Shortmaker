@@ -383,6 +383,26 @@ def install_model(name, log):
     log(f"  모델 준비 완료: {path}")
 
 
+OCR_PKGS = ("rapidocr-onnxruntime", "pyclipper", "shapely", "PyYAML")
+
+
+def install_ocr(log):
+    """큐시트 사진 읽기(OCR) 라이브러리 설치 — v2.1.6
+
+    설치형·맥 .dmg 는 이 라이브러리가 이미 들어 있어 필요 없습니다.
+    예전 판에서 올라왔거나 소스로 직접 실행할 때만 씁니다(약 20MB).
+    """
+    import cue_ocr as co
+    if co.has_ocr():
+        return True
+    log("큐시트 사진 읽기 라이브러리(rapidocr)를 받는 중... (약 20MB)")
+    if _pip(list(OCR_PKGS), log) != 0 or not co.has_ocr():
+        raise RuntimeError("rapidocr 를 설치하지 못했습니다 — 인터넷 연결을 확인한 뒤 "
+                           "다시 [📷 사진 선택]을 눌러 주세요.")
+    log("  큐시트 사진 읽기 라이브러리 설치 완료")
+    return True
+
+
 def install_face(log):
     """아나운서 얼굴 인식 준비 — 정밀(InsightFace) 먼저, 안 되면 OpenCV YuNet+SFace (v2.1.0)
 

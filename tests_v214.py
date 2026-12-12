@@ -64,8 +64,8 @@ def test_version_docs_min():
     """
     section("1) 버전 v2.1.5 · 릴리즈 노트 · README · 사용법")
     import build_installer as bi
-    check("APP_VERSION = 2.1.5", sm.APP_VERSION == "2.1.5", sm.APP_VERSION)
-    check("빌드 버전 2.1.5", bi.VERSION == "2.1.5", bi.VERSION)
+    check("APP_VERSION = 2.1.5 이상", sm.APP_VERSION in ("2.1.5", "2.1.6"), sm.APP_VERSION)
+    check("빌드 버전 2.1.5 이상", bi.VERSION in ("2.1.5", "2.1.6"), bi.VERSION)
     notes = HERE / "docs/release-notes-v2.1.5.md"
     check("릴리즈 노트 있음", notes.is_file())
     if notes.is_file():
@@ -76,14 +76,14 @@ def test_version_docs_min():
     vh = text_of("docs/version-history.md")
     check("버전 이력에 v2.1.5", "| v2.1.5 |" in vh)
     readme = text_of("README.md")
-    check("README 제목 v2.1.5", readme.splitlines()[0].rstrip().endswith("v2.1.5"),
+    check("README 제목 v2.1.5", readme.splitlines()[0].rstrip().endswith(("v2.1.5", "v2.1.6")),
           readme.splitlines()[0])
     check("README v2.1.5 절", "## v2.1.5" in readme)
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.5", usage.splitlines()[0].strip() == "쇼츠 메이커 v2.1.5 사용법",
+    check("사용법 제목 v2.1.5", usage.splitlines()[0].strip() in ("쇼츠 메이커 v2.1.5 사용법", "쇼츠 메이커 v2.1.6 사용법"),
           usage.splitlines()[0])
     check("맥_사용법 제목 v2.1.5",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith("쇼츠 메이커 v2.1.5"))
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith(("쇼츠 메이커 v2.1.5", "쇼츠 메이커 v2.1.6")))
 
 
 def text_of(path):
