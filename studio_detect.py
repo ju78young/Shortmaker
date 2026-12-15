@@ -18,7 +18,9 @@
 """
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -34,6 +36,86 @@ NOWIN = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
 def _np():
     import numpy as np
     return np
+
+
+# ------------------------------------------------------------------ 하드웨어 디코딩 (v2.1.7)
+# 프레임을 뽑는 일(얼굴·스튜디오·끝 화면 찾기)은 같은 영상을 몇 번씩 줄여 읽습니다.
+# GPU 가 있으면 -hwaccel 로 빨리 받고, 안 되는 환경이면 **짧게 한 번 해 본 뒤** 바로
+# 소프트웨어 디코딩으로 돌아갑니다 — 한 번 해 보는 데 몇 초, 매번 실패하는 것보다 낫습니다.
+#   · SHORTS_HWACCEL=0  → 가속을 끔 (문제 확인용)
+HWACCEL_ENV = "SHORTS_HWACCEL"
+_HW_CACHE = {}                    # (영상, 크기, 수정시각) → ['-hwaccel', 'videotoolbox'] 또는 []
+
+
+def hwaccel_candidates():
+    """이 운영체제에서 시도해 볼 하드웨어 디코더 (있으면 빠름 · 없으면 바로 포기)"""
+    if sys.platform == "darwin":
+        return ["videotoolbox"]                       # Apple GPU·미디어 엔진
+    if os.name == "nt":
+        return ["d3d11va", "cuda", "dxva2"]          # GPU(NVIDIA·Intel·AMD) 디코딩
+    return ["cuda", "vaapi"]                          # 리눅스(있으면 쓰고 없으면 소프트웨어)
+
+
+def _hw_key(video, size):
+    p = Path(video)
+    try:
+        st = p.stat()
+        return (str(p.resolve()), (int(size[0]), int(size[1])),
+                int(st.st_size), int(st.st_mtime))
+    except OSError:
+        return (str(p), (int(size[0]), int(size[1])), 0, 0)
+
+
+def hwaccel_off():
+    """가속을 끄라고 했는가 (환경 변수)"""
+    return str(os.environ.get(HWACCEL_ENV, "")).strip().lower() in ("0", "off", "no", "false")
+
+
+def hwaccel_args(ffmpeg, video, t0=0.0, size=(W, H), timeout=20):
+    """그 영상에 쓸 수 있는 `-hwaccel …` 인자 목록 → 있으면 ['-hwaccel','videotoolbox']
+
+    영상 하나에 한 번만 해 보고(0.4초 대역을 실제로 디코딩) 결과를 기억합니다.
+    실패하면 빨리 포기하고 소프트웨어 디코딩으로 갑니다 (v2.1.7).
+    """
+    if not ffmpeg or not video or hwaccel_off():
+        return []
+    w, h = int(size[0]), int(size[1])
+    key = _hw_key(video, (w, h))
+    if key in _HW_CACHE:
+        return list(_HW_CACHE[key])
+    t = max(0.0, float(t0))
+    for name in hwaccel_candidates():
+        cmd = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin",
+               "-hwaccel", name, "-ss", f"{t:.3f}", "-t", "0.4", "-i", str(video),
+               "-an", "-sn", "-vf", f"scale={w}:{h}", "-f", "rawvideo",
+               "-pix_fmt", "rgb24", "-"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, creationflags=NOWIN, timeout=timeout)
+        except Exception:
+            continue
+        if r.returncode == 0 and len(r.stdout or b"") >= w * h * 3:
+            _HW_CACHE[key] = ["-hwaccel", name]
+            return ["-hwaccel", name]
+    if len(_HW_CACHE) > 64:
+        _HW_CACHE.clear()
+    _HW_CACHE[key] = []
+    return []
+
+
+def hwaccel_used(ffmpeg, video, size=(W, H)):
+    """화면·기록용 이름 ('videotoolbox' · 'cuda' … / 없으면 '')"""
+    args = hwaccel_args(ffmpeg, video, size=size)
+    return args[1] if len(args) > 1 else ""
+
+
+def hwaccel_clear():
+    """기억해 둔 가속 상태를 지움 (검사·환경 바뀜)"""
+    _HW_CACHE.clear()
+
+
+def _hw_failed(video, size=(W, H)):
+    """가속으로 받다가 실패 — 그 영상은 다시 시도하지 않고 소프트웨어로"""
+    _HW_CACHE[_hw_key(video, size)] = []
 
 
 def load_rgb(path):
@@ -56,14 +138,25 @@ def grab_frames(ffmpeg, video, t0, t1, fps=2.0, size=(W, H), timeout=None):
     if dur <= 0.02:
         dur = 0.02
     w, h = int(size[0]), int(size[1])
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-           "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
-           "-an", "-vf", f"fps={float(fps):g},scale={w}:{h}",
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    hw = hwaccel_args(ffmpeg, video, t0, size=(w, h))
+
+    def _cmd(hw_args):
+        return [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin",
+                *hw_args, "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+                "-an", "-vf", f"fps={float(fps):g},scale={w}:{h}",
+                "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+
     try:
-        r = subprocess.run(cmd, capture_output=True, creationflags=NOWIN, timeout=timeout)
+        r = subprocess.run(_cmd(hw), capture_output=True, creationflags=NOWIN, timeout=timeout)
     except Exception:
         return []
+    if (r.returncode != 0 or not r.stdout) and hw:
+        # 가속이 안 되면 그 영상은 소프트웨어로 기억하고 바로 다시 (v2.1.7)
+        _hw_failed(video, (w, h))
+        try:
+            r = subprocess.run(_cmd([]), capture_output=True, creationflags=NOWIN, timeout=timeout)
+        except Exception:
+            return []
     if r.returncode != 0 or not r.stdout:
         return []
     raw = np.frombuffer(r.stdout, dtype=np.uint8)

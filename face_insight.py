@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -63,6 +64,131 @@ SIM_MIN = 0.42                 # 같은 사람으로 볼 코사인 유사도 (Ar
 SIM_MIN_COMPANION = 0.35       # 복합 판단에서 다른 신호와 함께 볼 때의 보조 기준
 
 _ENGINE_CACHE = {}
+
+
+# ---------------------------------------------------------------- 실행기 (GPU·NPU 우선, v2.1.7)
+# v2.1.6 까지는 `CPUExecutionProvider` 하나로 고정해, GPU 가 있는 PC 에서도 얼굴 인식이
+# CPU 로만 돌았습니다. 지금은 onnxruntime 이 알려 주는 가속 실행기(CUDA · DirectML · CoreML ·
+# QNN…)를 먼저 쓰고, 그것이 열리지 않거나 추론 도중 실패하면 CPU 로 되돌아갑니다.
+#   · SHORTS_ORT_PROVIDER=cpu   → 가속을 끄고 CPU 로만 (문제 확인용)
+#   · SHORTS_ORT_PROVIDER=CUDAExecutionProvider,DmlExecutionProvider → 쓸 실행기를 직접 지정
+PROVIDER_ENV = "SHORTS_ORT_PROVIDER"
+
+PROVIDER_LABEL = {
+    "CoreMLExecutionProvider": "Apple GPU(CoreML)",
+    "CUDAExecutionProvider": "NVIDIA GPU(CUDA)",
+    "TensorrtExecutionProvider": "NVIDIA GPU(TensorRT)",
+    "DmlExecutionProvider": "GPU·NPU(DirectML)",
+    "QNNExecutionProvider": "NPU(QNN)",
+    "ROCMExecutionProvider": "AMD GPU(ROCm)",
+    "OpenVINOExecutionProvider": "OpenVINO",
+    "CPUExecutionProvider": "CPU",
+}
+
+
+def available_providers():
+    """이 onnxruntime 이 실제로 제공하는 실행기 목록 (없으면 빈 목록)"""
+    try:
+        import onnxruntime as ort
+        return [str(p) for p in (ort.get_available_providers() or [])]
+    except Exception:
+        return []
+
+
+def accel_order():
+    """가속 실행기 우선순위 — 지금 운영체제에서 쓸 만한 것부터 (v2.1.7)
+
+    macOS 는 CoreML(Apple GPU·Neural Engine), Windows 는 DirectML(GPU·NPU)·CUDA·QNN,
+    그 밖에는 CUDA·ROCm·OpenVINO 순서로 봅니다.
+    """
+    if sys.platform == "darwin":
+        order = ["CoreMLExecutionProvider"]
+    elif os.name == "nt":
+        order = ["DmlExecutionProvider", "CUDAExecutionProvider",
+                 "QNNExecutionProvider", "TensorrtExecutionProvider"]
+    else:
+        order = ["CUDAExecutionProvider", "ROCMExecutionProvider", "OpenVINOExecutionProvider"]
+    order += ["CUDAExecutionProvider", "DmlExecutionProvider", "ROCMExecutionProvider",
+              "OpenVINOExecutionProvider"]      # 위 목록에 없던 것도 있으면 뒤에서
+    return order
+
+
+def provider_plan(prefer=None, available=None):
+    """시도할 실행기 묶음 목록 (앞이 우선 · 마지막은 늘 CPU) — 검사에서 바꿔 끼울 수 있음
+
+    onnxruntime 은 여러 실행기를 함께 넘기면 앞의 것이 없을 때 뒤로 넘어가지만,
+    판에 따라 그 자리에서 실패하는 경우가 있어 **함께 넘긴 것 → 하나씩 → CPU** 순서로
+    모두 시도합니다. 마지막 None 은 onnxruntime 기본값(설치된 그대로)입니다.
+    """
+    av = list(available if available is not None else available_providers())
+    cpu = ["CPUExecutionProvider"] if "CPUExecutionProvider" in av else []
+    if not av:
+        return [None]
+    env = (os.environ.get(PROVIDER_ENV) or "").strip()
+    off = env.lower() in ("cpu", "off", "none") or str(prefer or "").lower() in ("cpu", "off")
+    if off:
+        return [cpu] if cpu else [None]
+    accel = []
+    if env:
+        want = [p.strip() for p in env.split(",") if p.strip()]
+        accel = [p for p in want if p in av and p != "CPUExecutionProvider"]
+    if not accel:
+        accel = [p for p in accel_order() if p in av and p != "CPUExecutionProvider"]
+        if str(prefer or "") not in ("", "auto") and str(prefer) in av \
+                and str(prefer) != "CPUExecutionProvider":
+            accel = [str(prefer)] + [p for p in accel if p != str(prefer)]
+    plan = []
+    if accel:
+        plan.append(accel + cpu)                 # 여러 개를 함께 (보통 가장 빠름)
+        plan += [[a] + cpu for a in accel]       # 하나씩도 (함께 넘기면 실패하는 판 대비)
+    if cpu:
+        plan.append(cpu)
+    plan.append(None)                            # onnxruntime 기본값
+    out, seen = [], set()
+    for p in plan:
+        key = tuple(p or ())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
+
+
+def provider_label(used=None):
+    """실제로 열린 실행기 목록 → 화면용 짧은 이름 ('NVIDIA GPU(CUDA)' · 'CPU' …)"""
+    used = [str(p) for p in (used or [])]
+    for p in used:
+        if p != "CPUExecutionProvider" and p in PROVIDER_LABEL:
+            return PROVIDER_LABEL[p]
+    if used:
+        return "CPU"
+    return ""
+
+
+def _open_session(path, prefer=None):
+    """모델 파일 하나를 엽니다 → (세션, 실제로 열린 실행기 목록)
+
+    가속 실행기로 열리지 않으면 다음 후보, 마지막에는 CPU 로 내려갑니다 (v2.1.7).
+    """
+    import onnxruntime as ort
+    opts = ort.SessionOptions()
+    opts.log_severity_level = 3
+    errs = []
+    for provs in provider_plan(prefer):
+        try:
+            if provs is None:
+                sess = ort.InferenceSession(str(path), sess_options=opts)
+            else:
+                sess = ort.InferenceSession(str(path), sess_options=opts, providers=list(provs))
+        except Exception as e:
+            errs.append(f"{'+'.join(provs) if provs else '기본'}: {e}")
+            continue
+        try:
+            used = [str(p) for p in (sess.get_providers() or [])]
+        except Exception:
+            used = list(provs or [])
+        return sess, used
+    raise RuntimeError("onnxruntime 모델을 열지 못했습니다 — " + " / ".join(errs[-2:]))
 
 
 # ---------------------------------------------------------------- 상태
@@ -144,7 +270,13 @@ def engine_state(base=None):
         where = str(model_dirs(base)[0])
     except Exception:
         where = "face_models"
+    # v2.1.7 — 어느 실행기(GPU·NPU·CPU)로 돌지
+    plan = provider_plan()
+    first = plan[0] if plan else None
+    run_label = provider_label(first) or ("CPU" if ort else "")
+    accel = [p for p in (first or []) if p != "CPUExecutionProvider"]
     line = ("InsightFace: onnxruntime " + ("✓" if ort else "✗") +
+            ((" · " + run_label) if run_label else "") +
             " · 탐지(SCRFD) " + (("✓ " + rows["scrfd"]["크기글자"])
                                  if rows["scrfd"]["있음"] else "✗") +
             " · 인식(ArcFace) " + (("✓ " + rows["arcface"]["크기글자"])
@@ -161,7 +293,10 @@ def engine_state(base=None):
         note = "정밀 얼굴 인식(SCRFD + ArcFace) 준비 완료"
     return {"ort": ort, "모델": md, "준비": bool(ort and md),
             "줄": line, "안내": note, "scrfd": rows["scrfd"], "arcface": rows["arcface"],
-            "모델폴더": where, "수동": [(rows[k]["파일"], rows[k]["주소"]) for k in rows]}
+            "모델폴더": where, "수동": [(rows[k]["파일"], rows[k]["주소"]) for k in rows],
+            "실행기": run_label or "CPU", "가속": bool(accel),
+            "실행기후보": [str(p) for p in (first or [])],
+            "가능실행기": available_providers()}
 
 
 def model_dir_once(base=None):
@@ -298,7 +433,7 @@ class Engine:
     """
 
     def __init__(self, base=None, light=False, detector=None, embedder=None,
-                 det_size=DET_SIZE, score=DET_SCORE):
+                 det_size=DET_SIZE, score=DET_SCORE, prefer=None):
         self.base = base
         self.light = bool(light)
         self.det_size = int(det_size)
@@ -309,31 +444,100 @@ class Engine:
         self._sess_emb = None
         self._det_name = None
         self._emb_name = None
+        self._det_path = None
+        self._emb_path = None
+        # v2.1.7 — 실행기(GPU/NPU/CPU) 상태
+        self.prefer = prefer
+        self.providers = []                  # 지금 열려 있는 실행기 (['CUDAExecutionProvider', …])
+        self.cpu_fallback = False            # 가속 실행기에서 CPU 로 내려왔는가
+        self.last_error = ""
+        self._cpu_retried = {"det": False, "emb": False}
 
     # ---- 모델 열기
     def _ort_session(self, path):
-        import onnxruntime as ort
-        opts = ort.SessionOptions()
-        opts.log_severity_level = 3
-        try:
-            return ort.InferenceSession(str(path), sess_options=opts,
-                                        providers=["CPUExecutionProvider"])
-        except Exception:
-            return ort.InferenceSession(str(path), sess_options=opts)
+        """가속 실행기 우선으로 엽니다 — 안 되면 CPU 로 (v2.1.7)"""
+        sess, used = _open_session(path, prefer=self.prefer)
+        self.providers = list(used or [])
+        if used and "CPUExecutionProvider" not in used:
+            self.cpu_fallback = False
+        return sess
 
     def _load(self):
         if self._sess_det is None:
             p = model_path("scrfd", self.base, self.light)
             if not _ok(p):
                 raise RuntimeError(f"SCRFD 모델이 없습니다: {p}")
+            self._det_path = p
             self._sess_det = self._ort_session(p)
             self._det_name = self._sess_det.get_inputs()[0].name
         if self._sess_emb is None:
             p = model_path("arcface", self.base, self.light)
             if not _ok(p):
                 raise RuntimeError(f"ArcFace 모델이 없습니다: {p}")
+            self._emb_path = p
             self._sess_emb = self._ort_session(p)
             self._emb_name = self._sess_emb.get_inputs()[0].name
+
+    # ---- 추론 (가속 실패 → CPU 재시도, v2.1.7)
+    def _session_of(self, kind):
+        if kind == "det":
+            return self._sess_det, self._det_name
+        return self._sess_emb, self._emb_name
+
+    def _reopen_cpu(self, kind):
+        """그 모델만 CPU 로 다시 엽니다 → (세션, 입력 이름) · 못 열면 (None, None)"""
+        path = self._det_path if kind == "det" else self._emb_path
+        if not path:
+            return None, None
+        try:
+            sess, used = _open_session(path, prefer="cpu")
+        except Exception as e:
+            self.last_error = f"CPU 재시도 실패: {e}"
+            return None, None
+        if sess is None:
+            return None, None
+        self.cpu_fallback = True
+        self.providers = list(used or ["CPUExecutionProvider"])
+        name = sess.get_inputs()[0].name
+        if kind == "det":
+            self._sess_det, self._det_name = sess, name
+        else:
+            self._sess_emb, self._emb_name = sess, name
+        return sess, name
+
+    def _run(self, kind, feed):
+        """추론 한 번 — 실행기가 죽으면 CPU 로 한 번 더 해 봅니다 (v2.1.7)
+
+        끝내 실패하면 None (부르는 쪽은 예전처럼 '얼굴 없음'으로 넘어갑니다).
+        """
+        sess, name = self._session_of(kind)
+        if sess is None:
+            self._load()
+            sess, name = self._session_of(kind)
+        if sess is None:
+            return None
+        try:
+            return sess.run(None, {name: feed})
+        except Exception as e:
+            self.last_error = f"{type(e).__name__}: {e}"
+        if self._cpu_retried.get(kind):
+            return None
+        self._cpu_retried[kind] = True
+        sess, name = self._reopen_cpu(kind)
+        if sess is None:
+            return None
+        try:
+            return sess.run(None, {name: feed})
+        except Exception as e:
+            self.last_error = f"{type(e).__name__}: {e}"
+            return None
+
+    def provider_text(self):
+        """화면·진행 기록용 한 마디 — 지금 어느 실행기로 돌는지 (v2.1.7)"""
+        label = provider_label(self.providers)
+        if not label:
+            return ""
+        return label + (" (가속이 안 돼 CPU 로 돌아감)" if self.cpu_fallback else "")
 
     # ---- 탐지
     def detect(self, rgb):
@@ -359,9 +563,8 @@ class Engine:
         canvas[:new_h, :new_w, :] = resized[:, :, ::-1]      # RGB → BGR (학습과 같은 순서)
         blob = ((canvas.astype(np.float32) - 127.5) / 128.0)
         blob = blob.transpose(2, 0, 1)[None, :, :, :]        # BGR 그대로 (학습과 같은 순서)
-        try:
-            outs = self._sess_det.run(None, {self._det_name: blob})
-        except Exception:
+        outs = self._run("det", blob)
+        if not outs:
             return []
         # det_10g: 9개 출력 (score/bbox/kps × stride 8·16·32)
         fmc = len(outs) // 3 if len(outs) % 3 == 0 else 3
@@ -432,10 +635,10 @@ class Engine:
         rgb_aligned = aligned[:, :, ::-1] if aligned.ndim == 3 else aligned
         blob = (rgb_aligned.astype(np.float32) - 127.5) / 127.5
         blob = blob.transpose(2, 0, 1)[None, :, :, :]
-        try:
-            out = self._sess_emb.run(None, {self._emb_name: blob})[0]
-        except Exception:
+        outs = self._run("emb", blob)
+        if not outs:
             return None
+        out = outs[0]
         v = np.asarray(out, dtype=np.float32).ravel()
         n = float(np.linalg.norm(v))
         if n <= 1e-9:

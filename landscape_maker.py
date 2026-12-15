@@ -11,10 +11,13 @@
 없는 항목은 기본값을 씁니다).
 """
 import math
+import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import shorts_maker as sm
@@ -825,7 +828,12 @@ def segment_outputs(video, out_dir, segs):
 
 def make_landscape_segments(ffmpeg, ffprobe, video, out_dir, S, logos, segments=None,
                             progress=None, should_stop=None):
-    """구간 1~4 를 차례대로 잘라 각각 다른 MP4 로 저장합니다.
+    """구간 1~20 을 각각 다른 MP4 로 저장합니다.
+
+    v2.1.7 — 구간을 2~3개씩 **동시에** 만들어 여러 구간을 만들 때 걸리는 시간을 줄입니다.
+      · 진행률 콜백은 한 줄씩 차례로 나가게 잠금
+      · 중지(should_stop)를 만나면 아직 시작 안 한 구간은 만들지 않음
+      · 가속 인코더의 동시 세션 제한처럼 환경 문제로 실패한 구간은 **한 번 더 차례로** 만듭니다
     돌려주는 값: [{'no','path','start','end','duration'}, …]"""
     video = Path(video).resolve()
     out_dir = Path(out_dir)
@@ -835,27 +843,115 @@ def make_landscape_segments(ffmpeg, ffprobe, video, out_dir, S, logos, segments=
     if not segs:
         raise ValueError("자를 구간이 없습니다 — 구간을 하나 이상 켜고 시작·끝을 적어 주세요.")
     targets = segment_outputs(video, out_dir, segs)
-    made = []
+    jobs = []
     for i, ((no, start, end), target) in enumerate(zip(segs, targets), 1):
-        if should_stop and should_stop():
-            break
-        out = unique_path(target)
         s, dur = clamp_range(start, end, total)
-        head = f"[{i}/{len(segs)}] 구간 {no}"
-        if progress:
-            progress(f"{head}: {fmt_clock(s)} ~ {fmt_clock(s + dur)} ({dur:.1f}초) → {out.name}")
-        res = make_landscape(ffmpeg, ffprobe, video, out, S, logos, start, end,
-                             progress=progress, should_stop=should_stop)
+        jobs.append({"i": i, "no": no, "start": s, "dur": dur, "target": target})
+    stop = should_stop or (lambda: False)
+    say = progress_guard(progress)
+    workers = land_workers(len(jobs), S)
+
+    def one(job):
+        if stop():
+            return None
+        out = unique_path(job["target"])
+        head = f"[{job['i']}/{len(jobs)}] 구간 {job['no']}"
+        say(f"{head}: {fmt_clock(job['start'])} ~ "
+            f"{fmt_clock(job['start'] + job['dur'])} ({job['dur']:.1f}초) → {out.name}")
+        res = make_landscape(ffmpeg, ffprobe, video, out, S, logos, job["start"],
+                             job["start"] + job["dur"], progress=say,
+                             should_stop=should_stop)
         if res is None:
-            break
-        made.append({"no": no, "path": Path(res), "start": s, "end": s + dur, "duration": dur})
-    return made
+            return None
+        return {"no": job["no"], "path": Path(res), "start": job["start"],
+                "end": job["start"] + job["dur"], "duration": job["dur"]}
+
+    done, failed = {}, {}
+
+    def run_one(job, why=""):
+        try:
+            got = one(job)
+        except Exception as e:
+            failed[job["i"]] = e
+            say(f"✖ 구간 {job['no']} 실패{why}: {e}")
+            return
+        if got is not None:
+            done[job["i"]] = got
+
+    if workers > 1 and len(jobs) > 1:
+        say(f"구간 {len(jobs)}개를 {workers}개씩 동시에 만듭니다.")
+        with ThreadPoolExecutor(max_workers=workers,
+                                thread_name_prefix="land") as ex:
+            list(ex.map(run_one, jobs))
+    else:
+        for job in jobs:
+            run_one(job)
+            if stop():
+                break
+
+    # 가속 인코더 동시 세션·메모리 같은 환경 문제로 실패한 구간은 한 번 더 차례로 (v2.1.7)
+    if failed and workers > 1:
+        retry = [j for j in jobs if j["i"] in failed]
+        failed.clear()
+        say(f"※ {len(retry)}개 구간을 하나씩 다시 만듭니다 (인코더 동시 사용 제한일 수 있습니다).")
+        for job in retry:
+            if stop():
+                break
+            run_one(job, " (다시)")
+    if failed:
+        first = min(failed)
+        raise failed[first]
+    return [done[k] for k in sorted(done)]
+
+
+# ---------------------------------------------------------------- 여러 구간 동시 제작 (v2.1.7)
+LAND_WORKERS = 3               # 한 번에 만드는 구간 수 (기본 2~3 · 구간이 적으면 그만큼만)
+LAND_WORKERS_ENV = "SHORTS_LAND_WORKERS"
+_TRANSCRIBE_LOCK = threading.Lock()     # 음성 인식 모델은 한 번에 하나만 (메모리·모델 공유)
+
+
+def land_workers(n_segs, S=None):
+    """동시에 만들 구간 수 — 환경 변수·설정·구간 수를 보고 정합니다 (v2.1.7)"""
+    want = 0
+    env = str(os.environ.get(LAND_WORKERS_ENV, "")).strip()
+    if env.isdigit():
+        want = int(env)
+    if not want and S:
+        try:
+            want = int(str(S.get("동시제작") or 0) or 0)
+        except (TypeError, ValueError):
+            want = 0
+    if want <= 0:
+        want = LAND_WORKERS
+    try:
+        return max(1, min(int(want), int(n_segs)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def progress_guard(progress):
+    """여러 구간을 동시에 만들 때 진행률이 한 줄씩 차례로 나가게 하는 잠금 (v2.1.7)"""
+    if not progress:
+        return lambda _m: None
+    lock = threading.Lock()
+
+    def say(msg):
+        with lock:
+            try:
+                progress(msg)
+            except Exception:
+                pass
+    return say
 
 
 # ---------------------------------------------------------------- 파란 배경 자동 찾기
 # ---------------------------------------------------------------- 기사로 구간 찾기 (v1.4.0)
 # ---------------------------------------------------------------- 화면 전환 · 무음 경계 (v1.4.2)
 _bound_cache = {}
+# v2.1.7 — 구간 여러 개를 맞출 때 넓게 한 번 훑어 둔 결과 (구간이 그 안에 들어오면 다시 안 봄)
+_bound_spans = {}            # str(video) → [(a, b, cuts, sils), …]
+BOUND_MERGE_GAP = 45.0       # 구간 사이 빈틈이 이보다 짧으면 한 번에 훑습니다
+BOUND_SCAN_MAX = 290.0       # 한 번에 훑는 최대 길이 (TransNetV2 는 300초까지만 씀)
 
 
 def detect_scene_cuts(ffmpeg, video, t0=0.0, dur=None, threshold=0.30, fps=4, width=320):
@@ -921,7 +1017,9 @@ def detect_silences(ffmpeg, video, t0=0.0, dur=None, noise_db=-32.0, min_d=0.35)
 def detect_boundaries(ffmpeg, video, start, end, pad=8.0, total=None):
     """찾은 구간 둘레(pad 초)의 화면 전환·무음 경계 → (cuts, silences)
 
-    영상 전체를 훑지 않고 그 구간만 보므로 빠릅니다. 결과는 파일별로 기억합니다.
+    영상 전체를 훑지 않고 그 구간만 봅니다. v2.1.7 — 구간을 여러 개 맞릴 때는
+    `prepare_boundaries` 가 필요한 대역을 한 번에 훑어 두고, 여기서는 그 결과를 꺼내 씁니다
+    (같은 대역을 구간마다 두 번씩 ffmpeg 로 보던 것을 없앴습니다).
     """
     if total is None:
         total = _video_seconds(ffmpeg, video)
@@ -931,15 +1029,99 @@ def detect_boundaries(ffmpeg, video, start, end, pad=8.0, total=None):
         b = min(float(total), b)
     if b <= a:
         return [], []
+    got = _covered_span(video, a, b)
+    if got is not None:
+        cuts, sils = got
+        return _within(cuts, a, b), _within(sils, a, b)
+    return _scan_span(ffmpeg, video, a, b)
+
+
+def _within(items, a, b):
+    """경계 목록에서 [a, b] 안의 것만 (스냅은 시작·끝 ±4초만 보므로 결과가 같습니다)"""
+    return [float(x) for x in (items or []) if float(a) - 0.5 <= float(x) <= float(b) + 0.5]
+
+
+def _scan_span(ffmpeg, video, a, b):
+    """한 대역을 화면 전환 1회 + 무음 1회로 훑습니다 → (cuts, silences) · 기억해 둡니다"""
+    a, b = float(a), float(b)
     key = (str(video), round(a, 1), round(b, 1))
-    if key in _bound_cache:
-        return _bound_cache[key]
+    hit = _bound_cache.get(key)
+    if hit is not None:
+        return hit
     cuts = detect_scene_cuts(ffmpeg, video, a, b - a)
     sils = detect_silences(ffmpeg, video, a, b - a)
-    _bound_cache[key] = (cuts, sils)
+    val = (cuts, sils)
+    _bound_cache[key] = val
     if len(_bound_cache) > 60:
         _bound_cache.clear()
-    return cuts, sils
+        _bound_cache[key] = val
+    return val
+
+
+def _covered_span(video, a, b):
+    """이미 넓게 훑어 둔 대역 중 [a, b] 를 덮는 것이 있으면 그 결과 (v2.1.7)"""
+    best = None
+    for sa, sb, cuts, sils in (_bound_spans.get(str(video)) or []):
+        if sa <= a + 0.05 and sb >= b - 0.05:
+            if best is None or (sb - sa) < (best[1] - best[0]):
+                best = (sa, sb, cuts, sils)
+    return None if best is None else (best[2], best[3])
+
+
+def boundary_windows(ranges, total=None, pad=8.0, merge_gap=BOUND_MERGE_GAP,
+                     max_span=BOUND_SCAN_MAX):
+    """구간 목록 [(시작, 끝), …] → 한 번만 훑을 창 [(a, b), …] (v2.1.7)
+
+    · 서로 가깝거나(merge_gap 이내) 겹치는 구간은 한 창으로 묶습니다.
+    · 한 창이 max_span(기본 290초)을 넘지 않게 — TransNetV2 는 300초까지만 쓰므로.
+    · 어떤 구간이든 창 **하나 안에** 통째로 들어가게 만듭니다(걸치지 않게).
+    """
+    spans = []
+    for start, end in (ranges or []):
+        a = max(0.0, float(start) - float(pad))
+        b = float(end) + float(pad)
+        if total:
+            b = min(float(total), b)
+        if b > a:
+            spans.append((a, b))
+    spans.sort()
+    out, cur = [], None
+    for a, b in spans:
+        if cur is None:
+            cur = [a, b]
+            continue
+        gap = a - cur[1]
+        if gap <= float(merge_gap) and (max(a, b) - cur[0]) <= float(max_span):
+            cur[1] = max(cur[1], b)
+        else:
+            out.append((round(cur[0], 3), round(cur[1], 3)))
+            cur = [a, b]
+    if cur is not None:
+        out.append((round(cur[0], 3), round(cur[1], 3)))
+    return out
+
+
+def prepare_boundaries(ffmpeg, video, ranges, total=None, pad=8.0, progress=None,
+                       should_stop=None):
+    """구간 여러 개의 경계를 **한 번에** 훑어 둡니다 (v2.1.7)
+
+    구간 10개를 맞출 때 예전에는 화면 전환·무음을 20번(구간마다 2번) 불렀습니다.
+    지금은 가까운 구간을 한 창으로 묶어 보통 2~4번으로 끝내고, 그 결과를 `_bound_spans`
+    에 넣어 `detect_boundaries` 가 구간마다 꺼내 씁니다.
+    돌려주는 값: 실제로 훑은 창 목록 [(a, b), …]
+    """
+    wins = boundary_windows(ranges, total=total, pad=pad)
+    done = []
+    for a, b in wins:
+        if should_stop and should_stop():
+            break
+        cuts, sils = _scan_span(ffmpeg, video, a, b)
+        spans = _bound_spans.setdefault(str(video), [])
+        spans.append((a, b, cuts, sils))
+        if len(spans) > 40:
+            del spans[:-40]
+        done.append((a, b))
+    return done
 
 
 def _snap_found_rows(ffmpeg, video, found, total=None, progress=None, only=None):
@@ -954,6 +1136,19 @@ def _snap_found_rows(ffmpeg, video, found, total=None, progress=None, only=None)
     rows = list(found or [])
     seen = {id(f) for f in (only or [])}
     want = [f for f in rows if f.get("찾음") and (only is None or id(f) in seen)]
+    if want:
+        # v2.1.7 — 구간마다 ffmpeg 를 두 번씩(화면 전환·무음) 부르던 것을,
+        #   필요한 대역을 한 번에 훑어 두고 꺼내 쓰기로 바꿈 (같은 대역 중복 제거)
+        try:
+            wins = prepare_boundaries(ffmpeg, video,
+                                      [(f["start"], f["end"]) for f in want],
+                                      total=total, progress=progress)
+            if progress and wins and len(wins) < len(want):
+                progress(f"경계 훑기: 구간 {len(want)}개 → {len(wins)}번만 "
+                         f"(가까운 구간은 함께 봄)")
+        except Exception as e:
+            if progress:
+                progress(f"※ 경계를 한 번에 훑지 못해 구간별로 봅니다: {e}")
     for f in want:
         cuts, sils = detect_boundaries(ffmpeg, video, f["start"], f["end"], pad=8.0,
                                        total=total)
@@ -2539,7 +2734,10 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
                      "가속": S.get("가속") or "자동", "가속도": ""}
             if should_stop and should_stop():
                 return None
-            chunks = sm.make_chunks(sm.transcribe(ffmpeg, video, start, dur, tmp, sub_S), sub_S)
+            # v2.1.7 — 여러 구간을 동시에 만들 때 음성 인식 모델은 한 번에 하나만
+            with _TRANSCRIBE_LOCK:
+                chunks = sm.make_chunks(sm.transcribe(ffmpeg, video, start, dur, tmp, sub_S),
+                                        sub_S)
         srt_out = (Path(out).parent / "자막파일" / f"{Path(out).stem}.srt") if S.get("srt저장") else None
         has_sub = bool(chunks)
         if has_sub:

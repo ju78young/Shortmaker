@@ -153,10 +153,23 @@ def download(progress=None, should_stop=None, base=None, timeout=120):
 
 # ---------------------------------------------------------------- 추론
 _SESSIONS = {}
+_CPU_SESSIONS = {}
+
+
+def _provider_plan():
+    """가속 실행기 우선 목록 — face_insight 와 같은 규칙(v2.1.7), 없으면 CPU 만"""
+    try:
+        import face_insight as fi
+        return fi.provider_plan("auto")
+    except Exception:
+        return [["CPUExecutionProvider"]]
 
 
 def _session(path=None, base=None):
-    """onnxruntime 세션 하나를 만들어 둡니다 (같은 파일은 다시 열지 않음)"""
+    """onnxruntime 세션 하나를 만들어 둡니다 (같은 파일은 다시 열지 않음)
+
+    v2.1.7 — CPU 고정 대신 GPU·NPU 실행기를 먼저 시도하고, 안 되면 CPU 로 내려갑니다.
+    """
     p = Path(path) if path else model_path(base)
     key = str(p)
     if key in _SESSIONS:
@@ -169,10 +182,50 @@ def _session(path=None, base=None):
         opts.log_severity_level = 3
     except Exception:
         pass
-    sess = ort.InferenceSession(str(p), sess_options=opts,
-                                providers=["CPUExecutionProvider"])
+    sess = None
+    for provs in _provider_plan():
+        try:
+            if provs is None:
+                sess = ort.InferenceSession(str(p), sess_options=opts)
+            else:
+                sess = ort.InferenceSession(str(p), sess_options=opts, providers=list(provs))
+            break
+        except Exception:
+            sess = None
+    if sess is None:
+        sess = ort.InferenceSession(str(p), sess_options=opts,
+                                    providers=["CPUExecutionProvider"])
     _SESSIONS[key] = sess
     return sess
+
+
+def _cpu_session(base=None):
+    """CPU 로만 여는 세션 — 가속 실행기가 추론 중 죽었을 때 씁니다 (v2.1.7)"""
+    p = model_path(base)
+    key = str(p)
+    if key in _CPU_SESSIONS:
+        return _CPU_SESSIONS[key]
+    import onnxruntime as ort
+    opts = ort.SessionOptions()
+    try:
+        opts.log_severity_level = 3
+    except Exception:
+        pass
+    sess = ort.InferenceSession(str(p), sess_options=opts,
+                                providers=["CPUExecutionProvider"])
+    _CPU_SESSIONS[key] = sess
+    return sess
+
+
+def _run(session, feed, base=None):
+    """추론 한 번 — 가속 실행기가 실패하면 CPU 세션으로 한 번더 (v2.1.7)"""
+    name = session.get_inputs()[0].name
+    try:
+        return session.run(None, {name: feed})
+    except Exception:
+        pass
+    sess = _cpu_session(base)
+    return sess.run(None, {sess.get_inputs()[0].name: feed})
 
 
 def _pick_outputs(outs):
@@ -208,12 +261,11 @@ def probs_from_frames(frames, session=None, base=None):
     # 값은 0~255 그대로 (모델이 /255 를 합니다)
     if float(arr.max(initial=0.0)) <= 1.5:
         arr = arr * 255.0
-    name = session.get_inputs()[0].name
     probs = np.full((n,), -1.0, dtype="float32")
     if n < WINDOW:                        # 짧은 구간 — 뒤를 0 으로 채워 한 번에
         pad = np.zeros((WINDOW - n, H, W, 3), dtype="float32")
         feed = np.concatenate([arr, pad], axis=0)[None, ...]
-        outs = session.run(None, {name: feed})
+        outs = _run(session, feed, base=base)
         single, many = _pick_outputs(outs)
         if single is not None:
             probs[:] = np.asarray(single, dtype="float32").reshape(-1)[:n]
@@ -223,7 +275,7 @@ def probs_from_frames(frames, session=None, base=None):
         starts.append(n - WINDOW)
     for k, s in enumerate(starts):
         chunk = arr[s:s + WINDOW][None, ...]
-        outs = session.run(None, {name: chunk})
+        outs = _run(session, chunk, base=base)
         single, many = _pick_outputs(outs)
         if single is None:
             continue
