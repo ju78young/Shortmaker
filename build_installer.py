@@ -38,6 +38,16 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+# 출력 인코딩 — 윈도우 러너(cp1252)·cmd 콘솔에서는 ■·✔·✖ 같은 기호를 찍다 죽습니다.
+#   GitHub Actions windows-latest 로그: UnicodeEncodeError 'charmap' codec ... '\u25a0'
+#   (build_installer.py 의 log() 첫 줄에서 바로 멈춤)
+#   stdout/stderr 를 UTF-8 로 바꿔 두면 어느 콘솔에서든 그대로 찍힙니다.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 HERE = Path(__file__).resolve().parent
 VERSION = "2.1.8"
 APPNAME = "쇼츠 메이커"
@@ -183,7 +193,7 @@ def install_wheels(py: Path):
            "--platform", "win_amd64", "--python-version", "312",
            "--implementation", "cp", "--abi", "cp312", "--no-deps",
            "-d", str(wheels), *PREINSTALL]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     if r.returncode != 0:
         log(r.stdout[-1200:])
         log(r.stderr[-1200:])
@@ -504,7 +514,12 @@ SectionEnd
 
 
 def find_makensis() -> Path:
-    for cand in (os.environ.get("MAKENSIS"), "/workspace/.nsis/root/usr/bin/makensis"):
+    # 윈도우는 PATH 표기가 MSYS(/c/...)로 넘어올 때가 있어, NSIS 기본 설치 폴더도 함께 봅니다.
+    win_defaults = []
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        if base:
+            win_defaults.append(str(Path(base) / "NSIS" / "makensis.exe"))
+    for cand in (os.environ.get("MAKENSIS"), *win_defaults, "/workspace/.nsis/root/usr/bin/makensis"):
         if cand and Path(cand).exists():
             return Path(cand)
     found = shutil.which("makensis")
@@ -602,7 +617,7 @@ def build(stage_only=False, nsis_only=False, with_ffmpeg=None):
     tmpdir.mkdir(parents=True, exist_ok=True)
     env.update(TMPDIR=str(tmpdir), TMP=str(tmpdir), TEMP=str(tmpdir))
     r = subprocess.run([str(find_makensis()), "-V3", "-INPUTCHARSET", "UTF8", str(nsi)],
-                       cwd=str(HERE), env=env, capture_output=True, text=True)
+                       cwd=str(HERE), env=env, capture_output=True, text=True, errors="replace")
     if r.returncode != 0:
         log(r.stdout[-3000:])
         log(r.stderr[-2000:])
@@ -644,8 +659,19 @@ def seven_zip_list(exe: Path) -> list[str]:
         return []
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = str(Path("/workspace/.nsis/root/usr/lib/7zip"))
-    r = subprocess.run([str(sz), "l", "-slt", str(exe)], env=env, capture_output=True, text=True)
-    if r.returncode != 0:
+    # -sccUTF-8 — 윈도우 7-Zip 은 콘솔 코드페이지로 이름을 찍어 한글이 '?' 가 됩니다(이름 대조가 어긋남).
+    #   UTF-8 로 받고, 그 스위치를 모르는 7z 면 스위치 없이 한 번 더 시도합니다.
+    r = None
+    for extra, enc in ((["-sccUTF-8"], "utf-8"), ([], None)):
+        try:
+            r = subprocess.run([str(sz), "l", "-slt", *extra, str(exe)], env=env,
+                               capture_output=True, text=True, encoding=enc, errors="replace")
+        except Exception:
+            r = None
+            continue
+        if r.returncode == 0:
+            break
+    if r is None or r.returncode != 0:
         return []
     out = []
     for line in r.stdout.splitlines():

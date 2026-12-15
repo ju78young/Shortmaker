@@ -35,6 +35,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+# 출력 인코딩 — 윈도우 러너(cp1252)에서는 한글·기호를 찍다 죽습니다.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 HERE = Path(__file__).resolve().parent
 ENTRY = "ShortsMaker.pyw"
 STDLIB = set(sys.stdlib_module_names) if hasattr(sys, "stdlib_module_names") else set()
@@ -73,7 +80,7 @@ def extract(exe: Path, out: Path) -> None:
     if lib.is_dir():
         env["LD_LIBRARY_PATH"] = str(lib)
     r = subprocess.run([sz, "x", "-y", f"-o{out}", str(exe)], env=env,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, errors="replace")
     if r.returncode != 0:
         raise SystemExit(f"설치 파일을 풀지 못했습니다 (7z {r.returncode}): {r.stderr[-500:]}")
 
