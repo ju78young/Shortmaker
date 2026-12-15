@@ -89,12 +89,14 @@ DEFAULT = {
     # v2.1.6 — 시작 보정 · 끝 보정(초, -5.0~+5.0)
     #   음수 = 더 이른 쪽(구간이 줄어듦) · 양수 = 더 늦은 쪽(구간이 늘어남) — 미리보기 ◀/▶ 와 같은 방향
     #   모든 찾기 방식(얼굴/화면·기사/음성·복합 판단·큐시트)에서 찾은 구간 전체에 한 번 반영됩니다.
-    "시작보정": -0.8, "끝보정": -1.0,
+    #   v2.1.8 — 기본값: 시작 +0.2초(앵커 직전을 조금 더 담기) · 끝 0.0초(보정 없음)
+    "시작보정": 0.2, "끝보정": 0.0,
     # v2.1.0 — 얼굴 엔진 (정밀 InsightFace / 가벼움 YuNet+SFace · 빈 값이면 자동)과 정밀 기준
     "얼굴엔진": "정밀", "얼굴유사도정밀": 42.0, "복합보조유사도정밀": 35.0,
     # v2.1.2 — 끝 화면 등록 (로고 등): 리포트가 끝나고 그 화면이 나오면 그 직전을 끝으로
-    # v2.1.3 — 그 직전 여유 기본 1.0초 (0.1~3.0초, 설정.ini '끝화면여유')
-    "끝화면": True, "끝화면유사도": 80.0, "끝화면여유": 1.0,
+    # v2.1.3 — 그 직전 여유 (0.0~3.0초, 설정.ini '끝화면여유')
+    # v2.1.8 — 기본값: 끄기(False) · 여유 0.0초 — 등록한 화면이 있을 때만 [✓] 로 켜서 씁니다
+    "끝화면": False, "끝화면유사도": 80.0, "끝화면여유": 0.0,
     # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (최소 길이 60초 · 찾은 만큼 구간 늘리기)
     "얼굴단독": False, "얼굴최소길이": 60.0, "얼굴최대길이": 300.0, "얼굴단독늘리기": True,
     # v2.0.0 — 제작이 끝나면 구글 드라이브로 자동 복사 (폴더 ID·URL·이름)
@@ -116,9 +118,11 @@ DEFAULT = {
     "단신따로자르기": False, "단신최소길이": 30.0,
     # v1.5.6 — AUTO(폴더 감시)에서 녹화 중 실시간 받아쓰기
     "실시간받아쓰기": True,
-    # v2.1.5 — 장면 전환 모델(TransNetV2) 기준 · 미리보기 재생(720p) 설정
-    "장면전환모델": "TransNetV2", "장면전환기준": 0.5,
-    "미리보기최대높이": 720, "미리보기초당": 25,
+    # v2.1.5 — 장면 전환 모델(TransNetV2) 기준 · 미리보기 재생 설정
+    # v2.1.8 — 장면 전환 기준 기본 0.2(더 예민하게 잡기) · 칸 안 재생 480p·20장이 기본
+    #   미리보기재생방식: '칸안'(기본) = 미리보기 칸 안 재생 / '별도창' = ffplay 한 창(원본 화질·정확한 소리)
+    "장면전환모델": "TransNetV2", "장면전환기준": 0.2,
+    "미리보기최대높이": 480, "미리보기초당": 20.0, "미리보기재생방식": "칸안",
 }
 
 SECTION = "가로영상"
@@ -135,6 +139,20 @@ def _f(v, default=0.0):
         return float(str(v).strip().replace(",", ""))
     except (TypeError, ValueError):
         return default
+
+
+PREVIEW_MODES = ("칸안", "별도창")
+
+
+def preview_mode(value) -> str:
+    """미리보기 재생 방식 글자 → '칸안'(기본) / '별도창' (v2.1.8)
+
+    · 칸안 = 프로그램 안 미리보기 칸에 프레임을 그립니다 (480p·20장 · 가벼움)
+    · 별도창 = ffplay 한 프로세스가 영상+소리를 한 창에 띄웁니다 (원본 화질·정확한 소리)
+    모르는 값·빈 값은 기본인 '칸안' 으로 봅니다.
+    """
+    raw = str(value or "").strip()
+    return "별도창" if raw in ("별도창", "별도", "창", "window") else "칸안"
 
 
 def _b(v, default=False):
@@ -251,22 +269,29 @@ def load_land_settings(path=None, base=None):
     #   예전 설정.ini(시작보정 없음)에 얼굴시작앞당김이 양수로 있으면 -값으로 바꿔 읽습니다.
     #   (예전 '+' = 앞당김 → 새 '-' = 더 이른 쪽)
     has_start_off = bool(has and cp.has_option(SECTION, "시작보정"))
+    has_old_lead = bool(has and cp.has_option(SECTION, "얼굴시작앞당김"))
     if has_start_off:
         S["시작보정"] = _f(S.get("시작보정"), DEFAULT["시작보정"])
-    else:
-        old_lead = _f(S.get("얼굴시작앞당김"), 0.0)
+    elif has_old_lead:
+        # v2.1.8 — 예전 키가 **설정.ini 에 실제로 있을 때만** 옛 값으로 바꿉니다.
+        #   기본값(DEFAULT)까지 끌어오면 시작보정 키가 없는 새 설정이 -0.8 이 되었습니다.
+        old_lead = _f(cp.get(SECTION, "얼굴시작앞당김"), 0.0)
         S["시작보정"] = (-float(old_lead)) if old_lead > 0 else DEFAULT["시작보정"]
+    else:
+        S["시작보정"] = DEFAULT["시작보정"]
     S["시작보정"] = max(-5.0, min(5.0, S["시작보정"]))
     S["끝보정"] = max(-5.0, min(5.0, _f(S.get("끝보정"), DEFAULT["끝보정"])))
     S["장면전환기준"] = max(0.2, min(0.9, _f(S.get("장면전환기준"), DEFAULT["장면전환기준"])))
     S["미리보기최대높이"] = int(max(360, min(1080, _f(S.get("미리보기최대높이"),
                                                        DEFAULT["미리보기최대높이"]))))
     S["미리보기초당"] = max(15.0, min(30.0, _f(S.get("미리보기초당"), DEFAULT["미리보기초당"])))
+    # v2.1.8 — 미리보기 재생 방식 ('칸안' 기본 / '별도창')
+    S["미리보기재생방식"] = preview_mode(S.get("미리보기재생방식"))
     # v2.1.2 — 끝 화면 등록 (로고 등)
     S["끝화면"] = _b(S.get("끝화면"), DEFAULT["끝화면"])
     S["끝화면유사도"] = max(50.0, min(99.0, _f(S.get("끝화면유사도"), DEFAULT["끝화면유사도"])))
-    # v2.1.3 — 끝 화면 여유 (0.1~3.0초, 기본 1.0초)
-    S["끝화면여유"] = max(0.1, min(3.0, _f(S.get("끝화면여유"), DEFAULT["끝화면여유"])))
+    # v2.1.3 — 끝 화면 여유 (v2.1.8: 0.0~3.0초 · 기본 0.0초 = 여유 없이 그 프레임에서 자름)
+    S["끝화면여유"] = max(0.0, min(3.0, _f(S.get("끝화면여유"), DEFAULT["끝화면여유"])))
     # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 · 구글 드라이브 자동 복사
     S["얼굴단독"] = _b(S.get("얼굴단독"), DEFAULT["얼굴단독"])
     S["얼굴최소길이"] = max(5.0, min(600.0, _f(S.get("얼굴최소길이"), DEFAULT["얼굴최소길이"])))
@@ -1276,15 +1301,15 @@ def apply_boundary_offsets(found, cfg=None, total=None, progress=None):
         return found
     cfg = cfg or {}
     try:
-        start_off = float(cfg.get("시작보정", -0.8) if cfg.get("시작보정") not in (None, "")
-                          else -0.8)
+        start_off = float(cfg.get("시작보정", 0.2) if cfg.get("시작보정") not in (None, "")
+                          else 0.2)
     except (TypeError, ValueError):
-        start_off = -0.8
+        start_off = 0.2
     try:
-        end_off = float(cfg.get("끝보정", -1.0) if cfg.get("끝보정") not in (None, "")
-                        else -1.0)
+        end_off = float(cfg.get("끝보정", 0.0) if cfg.get("끝보정") not in (None, "")
+                        else 0.0)
     except (TypeError, ValueError):
-        end_off = -1.0
+        end_off = 0.0
     try:
         import face_anchor as _fa
         lines = _fa.apply_boundary_offsets(found, start_offset=start_off,
@@ -1523,7 +1548,7 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                     threshold=float(cfg["끝화면유사도"]),
                     min_len=cfg["최소길이"],
                     progress=progress, should_stop=should_stop,
-                    end_margin=float(cfg.get("끝화면여유") or 1.0))
+                    end_margin=float(cfg.get("끝화면여유") or 0.0))
                 times["끝화면"] = time.time() - t0
                 if progress:
                     for line in es_lines:
@@ -1682,7 +1707,7 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
         engine=face_engine,
         end_check=bool(cfg.get("끝화면", True)),
         end_threshold=float(cfg.get("끝화면유사도") or 0.80),
-        end_margin=float(cfg.get("끝화면여유") or 1.0),
+        end_margin=float(cfg.get("끝화면여유") or 0.0),
         dan_separate=bool(cfg.get("단신따로자르기", False)),
         dan_min_len=float(cfg.get("단신최소길이") or 30.0),
         lead=cfg.get("얼굴시작앞당김"),
@@ -2144,10 +2169,10 @@ def analysis_config(S=None):
             "얼굴유사도정밀": num("얼굴유사도정밀", 42.0, 20.0, 90.0) / 100.0,
             "복합보조유사도정밀": num("복합보조유사도정밀", 35.0, 15.0, 90.0) / 100.0,
             # v2.1.2 — 끝 화면 등록 (로고 등): 그 화면이 나오면 그 직전을 끝으로
-            # v2.1.3 — 여유 기본 1.0초 (0.1~3.0초)
-            "끝화면": _b(S.get("끝화면"), True),
+            # v2.1.3 — 여유 (v2.1.8: 0.0~3.0초 · 기본 0.0초)
+            "끝화면": _b(S.get("끝화면"), False),
             "끝화면유사도": num("끝화면유사도", 80.0, 50.0, 99.0) / 100.0,
-            "끝화면여유": num("끝화면여유", 1.0, 0.1, 3.0),
+            "끝화면여유": num("끝화면여유", 0.0, 0.0, 3.0),
 
             # v2.0.3 — 복합 판단(중복 체크)
             "복합판단": _b(S.get("복합판단"), True),
@@ -2168,8 +2193,8 @@ def analysis_config(S=None):
             "얼굴뒤여유": num("얼굴뒤여유", 25.0, 5.0, 60.0),
             "얼굴시작앞당김": num("얼굴시작앞당김", 0.8, 0.0, 3.0),
             # v2.1.6 — 시작·끝 보정 (음수 = 더 이른 쪽, 양수 = 더 늦은 쪽)
-            "시작보정": num("시작보정", -0.8, -5.0, 5.0),
-            "끝보정": num("끝보정", -1.0, -5.0, 5.0),
+            "시작보정": num("시작보정", 0.2, -5.0, 5.0),
+            "끝보정": num("끝보정", 0.0, -5.0, 5.0),
             # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기
             "얼굴단독": _b(S.get("얼굴단독"), False),
             "얼굴최소길이": num("얼굴최소길이", 60.0, 5.0, 600.0),

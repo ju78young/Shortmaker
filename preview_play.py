@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""미리보기 구간 재생 — 쇼츠 메이커 v2.1.0
+"""미리보기 구간 재생 — 쇼츠 메이커 v2.1.8
 
 무엇을 하나
   구간의 **시작 5초 / 끝 5초 / 구간 전체**를 소리 포함으로 바로 재생합니다.
@@ -11,6 +11,12 @@
   · 없으면 ffmpeg 로 그 대역만 작은 mp4 로 잘라(`완성/미리보기_재생/`) 기본 플레이어로 엽니다
       - 윈도우: os.startfile · 맥: open · 리눅스: xdg-open
   · 재생 중에 [⏹ 정지]를 누르면 ffplay 프로세스를 끝냅니다.
+
+v2.1.8 — '별도 창' 재생 방식
+  설정 `미리보기재생방식 = 별도창` 이면 이 모듈의 `play()` 로 **ffplay 한 프로세스**가
+  영상과 소리를 함께 띄웁니다(ffplay 가 스스로 맞추는 A/V 싱크 · 원본 화질).
+  칸 안 재생과 달리 프레임을 파이썬으로 받아 그리지 않으므로 무겁지 않습니다.
+  `window_cmd()` 가 그 명령을 만듭니다 — 영상은 `-ss`/`-t` 로 그 구간만, 창 하나에 소리까지.
 표준 라이브러리만 씁니다.
 """
 from __future__ import annotations
@@ -136,10 +142,26 @@ def sys_platform():
     return sys.platform
 
 
+def window_cmd(ffplay, video, start, dur, title=None):
+    """별도 창 재생 명령 — ffplay **한 프로세스**가 영상과 소리를 함께 (v2.1.8)
+
+    · `-ss`/`-t` 로 그 구간만 · `-autoexit` 로 끝나면 스스로 닫힘 · `-window_title`
+    · `-nodisp` 를 넣지 않으므로 창이 뜨고, `-vn`/`-an` 도 넣지 않으므로 소리도 함께 납니다.
+      (ffplay 가 A/V 싱크를 직접 맞추므로 칸 안 재생보다 소리·화면이 정확합니다)
+    · ffplay 8 부터 `-nostdin` 이 없어져 넣으면 바로 꺼집니다 — 넣지 않고
+      부르는 쪽에서 stdin 을 DEVNULL 로 넘깁니다.
+    """
+    start = max(0.0, float(start or 0.0))
+    dur = max(CLIP_MIN, float(dur or CLIP_MIN))
+    return [str(ffplay), "-hide_banner", "-loglevel", "error",
+            "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+            "-autoexit", "-window_title", str(title or "미리보기")]
+
+
 def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, log=None):
     """그 대역을 소리와 함께 재생 → {'방법','경로','프로세스','길이','시작'}
 
-    · ffplay 가 있으면 자르지 않고 그 자리에서 재생(가장 빠름)
+    · ffplay 가 있으면 자르지 않고 그 자리에서 재생(가장 빠름 · 영상+소리 한 창)
     · 없으면 mp4 로 잘라 기본 플레이어로 열기
     """
     start = max(0.0, float(start or 0.0))
@@ -150,9 +172,7 @@ def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, l
             # ffplay 8부터 -nostdin 옵션이 없어져서(8.1.2에서 확인)
             # 명령에 넣으면 ffplay가 바로 꺼지고 재생이 안 됩니다.
             # 대신 stdin을 DEVNULL로 넘겨 키 입력을 막습니다.
-            cmd = [fp, "-hide_banner", "-loglevel", "error",
-                   "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
-                   "-autoexit", "-window_title", str(title or "미리보기")]
+            cmd = window_cmd(fp, video, start, dur, title=title)
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                         creationflags=NOWIN)
@@ -163,9 +183,9 @@ def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, l
                         log("  · ffplay가 바로 꺼져서 잘라서 엽니다")
                 else:
                     if log:
-                        log(f"  · 미리보기 재생(ffplay): {start:.1f}초부터 {dur:.1f}초")
+                        log(f"  · 미리보기 재생(ffplay 별도 창): {start:.1f}초부터 {dur:.1f}초")
                     return {"방법": "ffplay", "경로": str(video), "프로세스": proc,
-                            "길이": dur, "시작": start}
+                            "길이": dur, "시작": start, "창": True}
             except Exception as e:
                 if log:
                     log(f"  · ffplay 재생이 안 되어 잘라서 엽니다: {e}")

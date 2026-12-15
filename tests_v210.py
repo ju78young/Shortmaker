@@ -55,9 +55,9 @@ def test_version_docs():
     # v2.1.4 — 버전이 올라가면 이 검사의 기대값도 함께 올립니다
     #   (tests_v204가 v2.1.0 때, tests_v210이 v2.1.1·v2.1.2·v2.1.3 때 같은 방식으로 기대값을 올렸습니다).
     section("1) 버전 v2.1.5 · 릴리즈 노트 · 버전 이력 · README · 사용법 · 설정.ini")
-    check("APP_VERSION = 2.1.5 이상", sm.APP_VERSION in ("2.1.5", "2.1.6", "2.1.7"), sm.APP_VERSION)
+    check("APP_VERSION = 2.1.5 이상", sm.APP_VERSION in ("2.1.5", "2.1.6", "2.1.7", "2.1.8"), sm.APP_VERSION)
     import build_installer as bi
-    check("빌드 버전 2.1.5 이상", bi.VERSION in ("2.1.5", "2.1.6", "2.1.7"), bi.VERSION)
+    check("빌드 버전 2.1.5 이상", bi.VERSION in ("2.1.5", "2.1.6", "2.1.7", "2.1.8"), bi.VERSION)
     import updater
     check("업데이트 확인 버전 = 앱 버전", updater.CURRENT == sm.APP_VERSION, updater.CURRENT)
 
@@ -77,7 +77,7 @@ def test_version_docs():
         check(f"버전 이력 — {why}", need in vh, need)
 
     readme = text_of("README.md")
-    check("README 제목 v2.1.5", readme.splitlines()[0].rstrip().endswith(("v2.1.5", "v2.1.6", "v2.1.7")),
+    check("README 제목 v2.1.5", readme.splitlines()[0].rstrip().endswith(("v2.1.5", "v2.1.6", "v2.1.7", "v2.1.8")),
           readme.splitlines()[0])
     check("README v2.1.5 절", "## v2.1.5" in readme)
     for need, why in (("TransNetV2", "장면 전환 모델"), ("720p", "미리보기 재생"),
@@ -85,16 +85,17 @@ def test_version_docs():
         check(f"README — {why}", need in readme, need)
 
     usage = text_of("사용법.txt")
-    check("사용법 제목 v2.1.5", usage.splitlines()[0].strip() in ("쇼츠 메이커 v2.1.5 사용법", "쇼츠 메이커 v2.1.6 사용법", "쇼츠 메이커 v2.1.7 사용법"),
+    check("사용법 제목 v2.1.5", usage.splitlines()[0].strip() in ("쇼츠 메이커 v2.1.5 사용법", "쇼츠 메이커 v2.1.6 사용법", "쇼츠 메이커 v2.1.7 사용법", "쇼츠 메이커 v2.1.8 사용법"),
           usage.splitlines()[0])
     for need, why in (("얼굴", "얼굴"), ("ffmpeg", "ffmpeg")):
         check(f"사용법 — {why}", need in usage, need)
     check("맥_사용법 제목 v2.1.5",
-          text_of("맥_사용법.txt").splitlines()[0].strip().startswith(("쇼츠 메이커 v2.1.5", "쇼츠 메이커 v2.1.6", "쇼츠 메이커 v2.1.7")))
+          text_of("맥_사용법.txt").splitlines()[0].strip().startswith(("쇼츠 메이커 v2.1.5", "쇼츠 메이커 v2.1.6", "쇼츠 메이커 v2.1.7", "쇼츠 메이커 v2.1.8")))
 
     ini = sm.DEFAULT_INI
-    for key, why in (("끝화면 = 예", "끝화면"), ("끝화면유사도 = 80", "끝 화면 기준"),
-                     ("끝화면여유 = 1.0", "끝 화면 여유"),
+    # v2.1.8 — 끝 화면 자르기 기본은 끄기(아니오) · 여유 0.0초
+    for key, why in (("끝화면 = 아니오", "끝화면"), ("끝화면유사도 = 80", "끝 화면 기준"),
+                     ("끝화면여유 = 0.0", "끝 화면 여유"),
                      ("단신따로자르기 = 아니오", "단신 따로 자르기"),
                      ("단신최소길이 = 30", "단신 최소 길이"),
                      ("얼굴엔진 = 정밀", "얼굴엔진"), ("얼굴유사도정밀 = 42", "정밀 기준"),
@@ -103,7 +104,7 @@ def test_version_docs():
                      ("뉴스데스크자료폴더", "자료 폴더")):
         check(f"설정.ini 기본값 — {why}", key in ini, key)
     cfg = lm.analysis_config({})
-    check("cfg 끝화면 켜짐", cfg["끝화면"] is True, cfg["끝화면"])
+    check("cfg 끝화면 기본 꺼짐(v2.1.8)", cfg["끝화면"] is False, cfg["끝화면"])
     check("cfg 끝화면 기준 80%", abs(cfg["끝화면유사도"] - 0.80) < 1e-6, cfg["끝화면유사도"])
     check("cfg 단신 따로 자르기 꺼짐", cfg["단신따로자르기"] is False, cfg["단신따로자르기"])
     check("cfg 단신 최소 30초", abs(cfg["단신최소길이"] - 30.0) < 1e-6, cfg["단신최소길이"])

@@ -82,11 +82,11 @@ def test_version_docs():
           text_of("맥_사용법.txt").splitlines()[0].strip().startswith(f"쇼츠 메이커 v{ver}"))
     ini = text_of("설정.ini")
     for key, why in (("장면전환모델 = TransNetV2", "장면 전환 모델"),
-                     ("미리보기최대높이 = 720", "미리보기 높이"),
-                     ("미리보기초당 = 25", "미리보기 초당")):
+                     ("미리보기최대높이 = 480", "미리보기 높이"),   # v2.1.8 기본 480p
+                     ("미리보기초당 = 20", "미리보기 초당")):      # v2.1.8 기본 20장
         check(f"설정.ini — {why}", key in ini, key)
-    check("설정.ini — 시작·끝 보정(또는 예전 앞당김)",
-          ("시작보정 = -0.8" in ini) or ("얼굴시작앞당김 = 0.8" in ini), ini[:0])
+    check("설정.ini — 시작·끝 보정(v2.1.8 기본 0.2/0.0)",
+          ("시작보정 = 0.2" in ini) and ("끝보정 = 0.0" in ini), ini[:0])
 
 
 # ================================================================ 2) 시작 앞당김
@@ -256,17 +256,22 @@ class _FakeProc:
 
 
 def test_preview_player():
-    section("4) 앱 안 미리보기 — 720p · 프레임 · 정지·자원 해제")
-    check("1920×1080 → 1280×720", pp.target_size(1920, 1080) == (1280, 720),
+    section("4) 앱 안 미리보기 — 크기 · 프레임 · 정지·자원 해제")
+    # v2.1.8 — 기본 상한은 480p, 720p 는 설정으로 고를 때
+    check("1920×1080 → 854×480 (기본)", pp.target_size(1920, 1080) == (854, 480),
           pp.target_size(1920, 1080))
-    check("세로 영상은 높이 720", pp.target_size(1080, 1920) == (404, 720),
-          pp.target_size(1080, 1920))
+    check("1920×1080 → 1280×720 (max_h=720)",
+          pp.target_size(1920, 1080, max_h=720) == (1280, 720),
+          pp.target_size(1920, 1080, max_h=720))
+    check("세로 영상은 높이 720 (max_h=720)",
+          pp.target_size(1080, 1920, max_h=720) == (404, 720),
+          pp.target_size(1080, 1920, max_h=720))
     check("작은 영상은 그대로", pp.target_size(640, 360) == (640, 360), pp.target_size(640, 360))
-    check("표시 칸보다 크지 않게", pp.target_size(1920, 1080, max_w=900) == (900, 506),
-          pp.target_size(1920, 1080, max_w=900))
-    cmd = pp.video_cmd(FFMPEG, "/v.mp4", 12.5, 5.0, (1280, 720))
+    check("표시 칸보다 크지 않게", pp.target_size(1920, 1080, max_h=720, max_w=900)
+          == (900, 506), pp.target_size(1920, 1080, max_h=720, max_w=900))
+    cmd = pp.video_cmd(FFMPEG, "/v.mp4", 12.5, 5.0, (1280, 720), fps=25)
     joined = " ".join(cmd)
-    check("실시간(-re)·축소·25fps", "-re" in cmd and "scale=1280:720" in joined
+    check("실시간(-re)·축소·fps", "-re" in cmd and "scale=1280:720" in joined
           and "fps=25" in joined, joined)
     check("시작·길이", "12.500" in joined and "5.000" in joined, joined)
     check("소리 명령 — 창 없이", pp.audio_cmd("ffplay", "/v.mp4", 12.5, 5.0)[:5]
@@ -305,6 +310,11 @@ def test_preview_player():
     player2 = pp.PreviewPlayer(spawn=spawn, clock=lambda: clock["t"])
     info2 = player2.start(FFMPEG, str(HERE / "README.md"), 0.0, 1.0, size, fps=25,
                           ffplay="ffplay", audio=True)
+    # v2.1.8 — 소리는 첫 영상 프레임이 온 뒤에 뜹니다(첫 프레임 동기) — 잠깐 기다려 봅니다
+    for _ in range(100):
+        if player2.audio_started:
+            break
+        time.sleep(0.01)
     check("소리 함께", info2["소리"] is True and len(procs) >= 3, (info2, len(procs)))
     player2.stop()
     # 실제 ffmpeg 로 프레임이 흐르는지 (환경에 ffmpeg 가 있을 때만)
@@ -314,7 +324,7 @@ def test_preview_player():
         subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
                         "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=25:d=2",
                         "-pix_fmt", "yuv420p", str(vid)], check=False)
-        size2 = pp.target_size(*pp.probe_size(FFPROBE, vid), max_h=720)
+        size2 = pp.target_size(*pp.probe_size(FFPROBE, vid), max_h=480)
         player3 = pp.PreviewPlayer()
         player3.start(FFMPEG, vid, 0.0, 1.0, size2, fps=25, audio=False)
         seen = 0

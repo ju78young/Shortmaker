@@ -176,11 +176,12 @@ def test_end_screen_cut():
         added, failed = _register_blue_frame(tmp, base)
         check("파란 화면 등록됨", len(added) == 1 and not failed, (added, failed))
 
-        # 기사 경로 — 끝 10.0초 뒤에 파란 화면이 오면 여유(기본 1.0초) 앞인 9.0초로 자름 (v2.1.3)
+        # 기사 경로 — 끝 10.0초 뒤에 파란 화면이 오면 여유(1.0초) 앞인 9.0초로 자름
+        #   v2.1.8 부터 기본 여유는 0.0초 — 여기서는 1.0초를 줍니다
         found = [{"no": 1, "start": 0.0, "end": 10.0, "찾음": True}]
         out, lines = es.apply_end_screen(found, FFMPEG, video, total=15.0,
                                          base=base, end_window=25.0,
-                                         threshold=None, min_len=5.0)
+                                         threshold=None, min_len=5.0, end_margin=1.0)
         check("기사 경로 — 끝이 9.0초로 잘림", abs(float(out[0]["end"]) - 9.0) < 0.15,
               out[0]["end"])
         check("기사 경로 — 끝화면보정 기록됨", bool(out[0].get("끝화면보정")),
@@ -197,7 +198,7 @@ def test_end_screen_cut():
         reports = [{"no": 1, "start": 0.0, "end": 12.0, "길이": 12.0}]
         out3, _lines3 = es.apply_end_screen_face_only(
             reports, FFMPEG, video, total=15.0, base=base,
-            threshold=None, min_len=5.0)
+            threshold=None, min_len=5.0, end_margin=1.0)
         check("얼굴 단독 — 끝이 9.0초로 잘림", abs(float(out3[0]["end"]) - 9.0) < 0.15,
               out3[0]["end"])
         # 끝 화면이 없는 영상에서는 그대로
@@ -225,10 +226,10 @@ def test_end_screen_cut():
 def test_end_screen_config_ui():
     section("4) 화면·설정 — 끝 화면 등록 UI · 설정.ini · 설치 파일 목록")
     cfg = lm.analysis_config({})
-    check("cfg 끝화면 켜짐", cfg["끝화면"] is True, cfg["끝화면"])
+    check("cfg 끝화면 기본 꺼짐(v2.1.8)", cfg["끝화면"] is False, cfg["끝화면"])
     check("cfg 끝화면 기준 80%", abs(cfg["끝화면유사도"] - 0.80) < 1e-6,
           cfg["끝화면유사도"])
-    check("DEFAULT 끝화면", lm.DEFAULT.get("끝화면") is True
+    check("DEFAULT 끝화면", lm.DEFAULT.get("끝화면") is False
           and abs(float(lm.DEFAULT.get("끝화면유사도") or 0) - 80.0) < 1e-6,
           (lm.DEFAULT.get("끝화면"), lm.DEFAULT.get("끝화면유사도")))
     ui = text_of("mode_ui.py")
@@ -241,7 +242,7 @@ def test_end_screen_config_ui():
         check(f"mode_ui — {why}", need in ui, need)
     check("mode_ui 한 줄 요약에 끝화면", "끝화면 {n_end}장" in ui)
     ini = text_of("shorts_maker.py")
-    check("설정.ini 기본값 — 끝화면", "끝화면 = 예" in ini)
+    check("설정.ini 기본값 — 끝화면", "끝화면 = 아니오" in ini)
     check("설정.ini 기본값 — 끝화면유사도", "끝화면유사도 = 80" in ini)
     bc = text_of("build_check.py")
     check("build_check 금지 목록에 끝화면", '"끝화면"' in bc)

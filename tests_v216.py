@@ -50,11 +50,11 @@ def _tmp(name):
 def test_version_docs():
     section("1) 버전 v2.1.6 · 설정.ini · 요구 목록 · 빌드 목록 · 스펙")
     import build_installer as bi
-    check("APP_VERSION = 2.1.6 이상", sm.APP_VERSION in ("2.1.6", "2.1.7"), sm.APP_VERSION)
-    check("설치형 VERSION = 2.1.6 이상", bi.VERSION in ("2.1.6", "2.1.7"), bi.VERSION)
+    check("APP_VERSION = 2.1.6 이상", sm.APP_VERSION in ("2.1.6", "2.1.7", "2.1.8"), sm.APP_VERSION)
+    check("설치형 VERSION = 2.1.6 이상", bi.VERSION in ("2.1.6", "2.1.7", "2.1.8"), bi.VERSION)
     ini = text_of("설정.ini")
-    check("설정.ini 시작보정", "시작보정 = -0.8" in ini, "")
-    check("설정.ini 끝보정", "끝보정 = -1.0" in ini, "")
+    check("설정.ini 시작보정", "시작보정 = 0.2" in ini, "")   # v2.1.8 기본
+    check("설정.ini 끝보정", "끝보정 = 0.0" in ini, "")     # v2.1.8 기본
     check("설정.ini 예전 이름 안내", "얼굴시작앞당김" in ini, "")
     req = text_of("requirements.txt")
     check("requirements 에 rapidocr", "rapidocr-onnxruntime" in req, "")
@@ -69,13 +69,13 @@ def test_version_docs():
 # ================================================================ 2) 설정 값
 def test_settings():
     section("2) 설정 키 시작보정·끝보정 — 기본값·범위·예전 값 호환")
-    check("DEFAULT 시작보정 -0.8", abs(float(lm.DEFAULT["시작보정"]) + 0.8) < 1e-9,
+    check("DEFAULT 시작보정 0.2 (v2.1.8)", abs(float(lm.DEFAULT["시작보정"]) - 0.2) < 1e-9,
           lm.DEFAULT.get("시작보정"))
-    check("DEFAULT 끝보정 -1.0", abs(float(lm.DEFAULT["끝보정"]) + 1.0) < 1e-9,
+    check("DEFAULT 끝보정 0.0 (v2.1.8)", abs(float(lm.DEFAULT["끝보정"]) - 0.0) < 1e-9,
           lm.DEFAULT.get("끝보정"))
     cfg = lm.analysis_config(lm.DEFAULT)
-    check("analysis_config 시작보정", abs(cfg["시작보정"] + 0.8) < 1e-6, cfg.get("시작보정"))
-    check("analysis_config 끝보정", abs(cfg["끝보정"] + 1.0) < 1e-6, cfg.get("끝보정"))
+    check("analysis_config 시작보정", abs(cfg["시작보정"] - 0.2) < 1e-6, cfg.get("시작보정"))
+    check("analysis_config 끝보정", abs(cfg["끝보정"] - 0.0) < 1e-6, cfg.get("끝보정"))
 
     def mk(extra):
         text = sm.DEFAULT_INI.replace("[가로영상]", "[가로영상]\n" + extra, 1)
@@ -84,8 +84,8 @@ def test_settings():
         return lm.load_land_settings(path=p)
 
     S = mk("")
-    check("값이 없으면 -0.8 / -1.0", abs(S["시작보정"] + 0.8) < 1e-6
-          and abs(S["끝보정"] + 1.0) < 1e-6, (S["시작보정"], S["끝보정"]))
+    check("값이 없으면 0.2 / 0.0 (v2.1.8)", abs(S["시작보정"] - 0.2) < 1e-6
+          and abs(S["끝보정"] - 0.0) < 1e-6, (S["시작보정"], S["끝보정"]))
     S = mk("얼굴시작앞당김 = 1.5\n")
     check("예전 앞당김 1.5 → 시작보정 -1.5", abs(S["시작보정"] + 1.5) < 1e-6, S["시작보정"])
     S = mk("얼굴시작앞당김 = 1.5\n시작보정 = 2.5\n")
@@ -200,8 +200,9 @@ def test_all_modes():
     cfg = dict(lm.DEFAULT)
     rows = [{"no": 1, "start": 100.0, "end": 160.0, "찾음": True}]
     lm.apply_boundary_offsets(rows, cfg, total=600)
-    check("landscape 쪽도 설정값으로 보정", abs(rows[0]["start"] - 99.2) < 1e-6
-          and abs(rows[0]["end"] - 159.0) < 1e-6, rows[0])
+    # v2.1.8 — 기본 보정이 시작 +0.2 · 끝 0.0 으로 바뀌었습니다
+    check("landscape 쪽도 설정값으로 보정", abs(rows[0]["start"] - 100.2) < 1e-6
+          and abs(rows[0]["end"] - 160.0) < 1e-6, rows[0])
     rows = [{"no": 1, "start": 100.0, "end": 160.0, "찾음": True}]
     lm.apply_boundary_offsets(rows, {"시작보정": 0, "끝보정": 0}, total=600)
     check("0/0 이면 그대로", rows[0]["start"] == 100.0 and rows[0]["end"] == 160.0, rows[0])

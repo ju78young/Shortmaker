@@ -44,41 +44,44 @@ def text_of(path):
 
 # ================================================================ 2) 끝 화면 여유 — 기본·범위
 def test_end_margin_default():
-    section("2) 끝 화면 여유 — 기본 1.0초 · 0.1~3.0초 범위 · 설정")
-    check("기본 여유 1.0초", abs(es.END_MARGIN - 1.0) < 1e-9, es.END_MARGIN)
-    check("여유 하한 0.1초", abs(es.END_MARGIN_MIN - 0.1) < 1e-9, es.END_MARGIN_MIN)
+    section("2) 끝 화면 여유 — 기본 0.0초(v2.1.8) · 0.0~3.0초 범위 · 설정")
+    check("기본 여유 0.0초", abs(es.END_MARGIN - 0.0) < 1e-9, es.END_MARGIN)
+    check("여유 하한 0.0초", abs(es.END_MARGIN_MIN - 0.0) < 1e-9, es.END_MARGIN_MIN)
     check("여유 상한 3.0초", abs(es.END_MARGIN_MAX - 3.0) < 1e-9, es.END_MARGIN_MAX)
-    check("clamp — 0.05 → 0.1", abs(es.clamp_end_margin(0.05) - 0.1) < 1e-9,
+    check("clamp — 0.05 그대로 (v2.1.8 하한 0.0)", abs(es.clamp_end_margin(0.05) - 0.05) < 1e-9,
           es.clamp_end_margin(0.05))
     check("clamp — 5 → 3.0", abs(es.clamp_end_margin(5.0) - 3.0) < 1e-9,
           es.clamp_end_margin(5.0))
     check("clamp — 0.5 그대로", abs(es.clamp_end_margin(0.5) - 0.5) < 1e-9,
           es.clamp_end_margin(0.5))
-    check("clamp — 글자면 기본 1.0", abs(es.clamp_end_margin("abc") - 1.0) < 1e-9,
+    check("clamp — 글자면 기본 0.0 (v2.1.8)", abs(es.clamp_end_margin("abc") - 0.0) < 1e-9,
           es.clamp_end_margin("abc"))
-    check("clamp — None이면 기본 1.0", abs(es.clamp_end_margin(None) - 1.0) < 1e-9,
+    check("clamp — None이면 기본 0.0 (v2.1.8)", abs(es.clamp_end_margin(None) - 0.0) < 1e-9,
           es.clamp_end_margin(None))
+    check("clamp — 0.0 허용", abs(es.clamp_end_margin(0.0) - 0.0) < 1e-9,
+          es.clamp_end_margin(0.0))
     cfg = lm.analysis_config({})
-    check("cfg 끝화면여유 1.0초", abs(cfg["끝화면여유"] - 1.0) < 1e-9, cfg["끝화면여유"])
+    check("cfg 끝화면여유 0.0초 (v2.1.8)", abs(cfg["끝화면여유"] - 0.0) < 1e-9,
+          cfg["끝화면여유"])
     check("cfg 끝화면여유 5 → 3.0",
           abs(lm.analysis_config({"끝화면여유": "5"})["끝화면여유"] - 3.0) < 1e-9,
           lm.analysis_config({"끝화면여유": "5"})["끝화면여유"])
-    check("cfg 끝화면여유 0 → 0.1",
-          abs(lm.analysis_config({"끝화면여유": "0"})["끝화면여유"] - 0.1) < 1e-9,
+    check("cfg 끝화면여유 0 → 0.0 (v2.1.8)",
+          abs(lm.analysis_config({"끝화면여유": "0"})["끝화면여유"] - 0.0) < 1e-9,
           lm.analysis_config({"끝화면여유": "0"})["끝화면여유"])
-    check("DEFAULT 끝화면여유 1.0",
-          abs(float(lm.DEFAULT.get("끝화면여유") or 0) - 1.0) < 1e-9,
+    check("DEFAULT 끝화면여유 0.0 (v2.1.8)",
+          abs(float(lm.DEFAULT.get("끝화면여유") or 0) - 0.0) < 1e-9,
           lm.DEFAULT.get("끝화면여유"))
-    check("설정.ini 기본값 — 끝화면여유", "끝화면여유 = 1.0" in sm.DEFAULT_INI)
-    # 예전 설정.ini(여유 키 없음)도 기본 1.0초로 읽힙니다
+    check("설정.ini 기본값 — 끝화면여유", "끝화면여유 = 0.0" in sm.DEFAULT_INI)
+    # 예전 설정.ini(여유 키 없음)도 새 기본값 0.0초로 읽힙니다 (v2.1.8)
     old_ini = sm.설정파일
     try:
         tmp = Path(tempfile.mkdtemp(prefix="sm213_ini_"))
         sm.설정파일 = tmp / "설정.ini"
         sm.invalidate_settings_cache()
         S = lm.load_land_settings()
-        check("예전 설정 — 여유 기본 1.0초",
-              abs(float(S.get("끝화면여유") or 0) - 1.0) < 1e-9, S.get("끝화면여유"))
+        check("예전 설정 — 여유 기본 0.0초 (v2.1.8)",
+              abs(float(S.get("끝화면여유") or 0) - 0.0) < 1e-9, S.get("끝화면여유"))
         lm.save_land_settings({"끝화면여유": 2.5})
         sm.invalidate_settings_cache()
         S2 = lm.load_land_settings()
@@ -101,14 +104,20 @@ def test_end_margin_cut():
         added, failed = prev._register_blue_frame(tmp, base)
         check("파란 화면 등록됨", len(added) == 1 and not failed, (added, failed))
 
-        # 기본(여유 1.0초) — 끝 10.0초 뒤 파란 화면이면 9.0초로 자름
+        # 기본 여유는 v2.1.8 부터 0.0초 — 여유를 줬을 때 자르는지와 기본값을 함께 봅니다
+        found = [{"no": 1, "start": 0.0, "end": 10.0, "찾음": True}]
+        out_def, _ld = es.apply_end_screen(found, FFMPEG, video, total=15.0,
+                                          base=base, end_window=25.0,
+                                          threshold=None, min_len=5.0)
+        check("기본 여유 0.0초 — 끝 그대로(v2.1.8)",
+              abs(float(out_def[0]["end"]) - 10.0) < 0.15, out_def[0]["end"])
         found = [{"no": 1, "start": 0.0, "end": 10.0, "찾음": True}]
         out, _l = es.apply_end_screen(found, FFMPEG, video, total=15.0,
                                       base=base, end_window=25.0,
-                                      threshold=None, min_len=5.0)
-        check("기본 — 끝이 9.0초로 잘림", abs(float(out[0]["end"]) - 9.0) < 0.15,
+                                      threshold=None, min_len=5.0, end_margin=1.0)
+        check("여유 1초 — 끝이 9.0초로 잘림", abs(float(out[0]["end"]) - 9.0) < 0.15,
               out[0]["end"])
-        check("기본 — 보정 기록에 여유 1초",
+        check("여유 1초 — 보정 기록에 1초 앞",
               out[0].get("끝화면보정") and "1초 앞" in str(out[0]["끝화면보정"]),
               out[0].get("끝화면보정"))
         # 여유를 0.1초로 줄이면 예전처럼 9.9초로 자름 (설정으로 되돌릴 수 있음)
@@ -132,13 +141,19 @@ def test_end_margin_cut():
                                       threshold=None, min_len=5.0, end_margin=9.0)
         check("여유 9초 → 3.0초로 clamped", abs(float(out[0]["end"]) - 7.0) < 0.15,
               out[0]["end"])
-        # 얼굴 단독 경로도 기본 1.0초
+        # 얼굴 단독 경로 — 여유 1.0초를 주면 9.0초로 잘림
         reports = [{"no": 1, "start": 0.0, "end": 12.0, "길이": 12.0}]
         out3, _l3 = es.apply_end_screen_face_only(
             reports, FFMPEG, video, total=15.0, base=base,
-            threshold=None, min_len=5.0)
-        check("얼굴 단독 기본 — 끝이 9.0초로 잘림", abs(float(out3[0]["end"]) - 9.0) < 0.15,
+            threshold=None, min_len=5.0, end_margin=1.0)
+        check("얼굴 단독 여유 1초 — 끝이 9.0초로 잘림", abs(float(out3[0]["end"]) - 9.0) < 0.15,
               out3[0]["end"])
+        reports = [{"no": 1, "start": 0.0, "end": 12.0, "길이": 12.0}]
+        out3d, _l3d = es.apply_end_screen_face_only(
+            reports, FFMPEG, video, total=15.0, base=base,
+            threshold=None, min_len=5.0)
+        check("얼굴 단독 기본 여유 0.0 — 끝 화면 자리에서 바로 자름(v2.1.8)",
+              abs(float(out3d[0]["end"]) - 10.0) < 0.15, out3d[0]["end"])
         reports = [{"no": 1, "start": 0.0, "end": 12.0, "길이": 12.0}]
         out3b, _l3b = es.apply_end_screen_face_only(
             reports, FFMPEG, video, total=15.0, base=base,
@@ -203,15 +218,15 @@ def test_end_margin_ui():
         t201.pump(root, 40)
         lp = app.land_panel
         check("여유 입력칸 있음", hasattr(lp, "e_end_margin") and lp.e_end_margin is not None)
-        check("여유 기본값 1초", lp.v["끝화면여유"].get().strip() == "1",
+        check("여유 기본값 0초 (v2.1.8)", lp.v["끝화면여유"].get().strip() == "0",
               lp.v["끝화면여유"].get())
-        check("end_options 여유 1.0", abs(lp.end_options()["여유"] - 1.0) < 1e-9,
+        check("end_options 여유 0.0", abs(lp.end_options()["여유"] - 0.0) < 1e-9,
               lp.end_options())
         lp.v["끝화면여유"].set("5")
         check("여유 5 → 3.0으로 clamped", abs(lp.end_options()["여유"] - 3.0) < 1e-9,
               lp.end_options())
         lp.v["끝화면여유"].set("0")
-        check("여유 0 → 0.1로 clamped", abs(lp.end_options()["여유"] - 0.1) < 1e-9,
+        check("여유 0 → 0.0 (v2.1.8 허용)", abs(lp.end_options()["여유"] - 0.0) < 1e-9,
               lp.end_options())
         lp.v["끝화면여유"].set("2.5")
         check("여유 2.5 그대로", abs(lp.end_options()["여유"] - 2.5) < 1e-9,

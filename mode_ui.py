@@ -160,6 +160,17 @@ def _offset_text(value) -> str:
     return f"{v:g}"
 
 
+def _preview_mode(value) -> str:
+    """미리보기 재생 방식 글자 → '칸안' / '별도창' (v2.1.8)
+
+    · 칸안(기본) = 프로그램 안 미리보기 칸에 프레임을 그립니다
+    · 별도창 = ffplay 한 프로세스가 영상+소리를 한 창에 띄웁니다
+    모르는 값·빈 값은 기본인 '칸안' 으로 봅니다.
+    """
+    raw = str(value or "").strip()
+    return "별도창" if raw in ("별도창", "별도", "창", "window") else "칸안"
+
+
 def _wrap_len(base: int) -> int:
     """화면 배율만큼 키운 줄바꿈 폭 (v2.0.1)"""
     try:
@@ -460,14 +471,15 @@ class LandscapePanel(tk.Frame):
             _end_sim = float(S.get("끝화면유사도") or 80)
         except (TypeError, ValueError):
             _end_sim = 80.0
-        self.v["끝화면"] = bv("끝화면", lm._b(S.get("끝화면"), True))
+        self.v["끝화면"] = bv("끝화면", lm._b(S.get("끝화면"), False))
         self.v["끝화면유사도"] = sv("끝화면유사도", f"{_end_sim:g}")
-        # v2.1.3 — 끝 화면 여유(초, 0.1~3.0 · 기본 1.0)
+        # v2.1.8 — 끝 화면 여유(초, 0.0~3.0 · 기본 0.0 = 여유 없이 그 프레임에서 자름)
         try:
-            _end_margin = float(S.get("끝화면여유") or 1.0)
+            _end_margin = float(S.get("끝화면여유") if S.get("끝화면여유") not in (None, "")
+                                else 0.0)
         except (TypeError, ValueError):
-            _end_margin = 1.0
-        self.v["끝화면여유"] = sv("끝화면여유", f"{max(0.1, min(3.0, _end_margin)):g}")
+            _end_margin = 0.0
+        self.v["끝화면여유"] = sv("끝화면여유", f"{max(0.0, min(3.0, _end_margin)):g}")
         self._end_save_job = None
         # v2.0.0 — 기사 없이 얼굴만으로 리포트 찾기 (값은 설정.ini [가로영상] 에 저장)
         try:
@@ -1873,10 +1885,10 @@ class LandscapePanel(tk.Frame):
         try:
             margin = float(str(self.v["끝화면여유"].get()).strip().replace("초", ""))
         except (TypeError, ValueError):
-            margin = 1.0
+            margin = 0.0
         return {"사용": bool(self.v["끝화면"].get()),
                 "유사도": max(50.0, min(99.0, sim)),
-                "여유": max(0.1, min(3.0, margin))}
+                "여유": max(0.0, min(3.0, margin))}
 
     def _on_end_opt_change(self):
         self.refresh_end_note(save=True)
@@ -1917,7 +1929,7 @@ class LandscapePanel(tk.Frame):
                 pass
             import end_screen as es
             n = es.count()
-            rule = ("등록한 끝 화면이 나오면 그 여유(기본 1.0초) 앞을 구간 끝으로 "
+            rule = ("등록한 끝 화면이 나오면 그 여유(기본 0.0초) 앞을 구간 끝으로 "
                     "자릅니다 (로고·주요 단신 화면 등).")
             note = rule if on else \
                 "끝 화면 자르기를 끄면 얼굴·스튜디오 보정 결과만 씁니다."
@@ -4967,10 +4979,10 @@ class LandscapePanel(tk.Frame):
         return float(start), float(end)
 
     def play_clip(self, which="시작", row=None):
-        """[▶ 시작 5초 / ▶ 끝 5초 / ▶ 구간] — 프로그램 안 미리보기 칸에서 바로 (v2.1.5)
+        """[▶ 시작 5초 / ▶ 끝 5초 / ▶ 구간] — 설정한 방식으로 그 구간을 재생 (v2.1.8)
 
-        v2.1.4 까지는 ffplay 가 **따로 창**을 띄웠습니다. 이제는 미리보기 칸 안에서
-        720p 이하로 가볍게 그리고, 소리만 ffplay(-nodisp)로 함께 넣습니다.
+        · `미리보기재생방식 = 칸안`(기본): 프로그램 안 미리보기 칸에서 480p · 20장으로
+        · `미리보기재생방식 = 별도창`: ffplay 한 프로세스가 영상+소리를 한 창에(원본 화질)
         """
         video = self.video_path()
         ff = getattr(self.app, "ffmpeg", None)
@@ -4995,10 +5007,51 @@ class LandscapePanel(tk.Frame):
             start = max(a, b - dur)
         else:
             start, dur = a, min(span, 300.0)
-        self.play_inline(video, start, dur, which=which, row=row)
+        if self._play_mode() == "별도창":
+            self.play_window(video, start, dur, which=which, row=row)
+        else:
+            self.play_inline(video, start, dur, which=which, row=row)
+
+    def _play_mode(self):
+        """미리보기 재생 방식 → '칸안' / '별도창' (v2.1.8 · 모르는 값이면 '칸안')
+
+        [⚙ 모델 · 세부 설정] 에서 고릅니다 (설정.ini `미리보기재생방식`).
+        """
+        try:
+            raw = str(lm.load_land_settings().get("미리보기재생방식") or "").strip()
+        except Exception:
+            raw = ""
+        return "별도창" if raw in ("별도창", "별도", "창", "window") else "칸안"
+
+    def play_window(self, video, start, dur, which="구간", row=None):
+        """[▶ …] 별도 창 재생 — ffplay **한 프로세스**로 영상+소리 (v2.1.8)
+
+        칸 안 재생과 달리 프레임을 파이썬으로 받아 그리지 않아 무겁지 않고,
+        ffplay 가 A/V 싱크를 직접 맞추므로 소리와 화면이 정확합니다.
+        [⏹ 정지]·다른 구간 누름·창 닫기에서 그 프로세스를 정리합니다.
+        """
+        self.stop_clip(quiet=True)          # 칸 안 재생·앞서 띄운 별도 창을 먼저 정리
+        try:
+            info = pp.play(getattr(self.app, "ffmpeg", None), video, start, dur,
+                           title=f"쇼츠메이커 미리보기 — {pp.span_text(start, dur)}",
+                           log=lambda s: self._inline_log(s))
+        except Exception as e:
+            try:
+                self.app.log(f"  ※ 별도 창 재생이 안 됩니다(ffmpeg·ffplay 확인): {e}")
+            except Exception:
+                pass
+            self.seg_hint.set(f"별도 창 재생 실패: {e}")
+            return
+        self._clip_handle = info.get("프로세스")
+        self._clip_info = info
+        try:
+            self.seg_hint.set(f"▶ 별도 창 재생 — {pp.span_text(start, dur)}"
+                              f" ({info.get('방법')})")
+        except Exception:
+            pass
 
     def play_inline(self, video, start, dur, which="구간", row=None):
-        """미리보기 칸 안 재생 시작 — 프레임은 720p 이하, 소리는 ffplay(-nodisp) (v2.1.5)"""
+        """미리보기 칸 안 재생 시작 — 480p 이하 · 소리는 첫 프레임에 맞춰 (v2.1.8)"""
         import preview_player as pv
         self.stop_clip(quiet=True)
         # 1초 넘김 재생 중이면 먼저 멈춤 (같은 칸을 둘이 쓰면 깜박입니다)
@@ -5012,14 +5065,15 @@ class LandscapePanel(tk.Frame):
         except Exception:
             S = {}
         vw, vh = pv.probe_size(getattr(self.app, "ffprobe", None), video)
-        max_h = int(min(720, int(float(S.get("미리보기최대높이") or 720))))
+        # v2.1.8 — 기본 상한 480p · 20장 (설정에 값이 있으면 그 값을 존중)
+        max_h = int(min(pv.MAX_H, int(float(S.get("미리보기최대높이") or pv.MAX_H))))
         box_w = 0
         try:
             box_w = max(160, int(self.app.pv_label.winfo_width()))
         except Exception:
             box_w = 0
         size = pv.target_size(vw, vh, max_h=max_h, max_w=box_w or None)
-        fps = float(S.get("미리보기초당") or 25)
+        fps = float(S.get("미리보기초당") or pv.DEFAULT_FPS)
         ffplay = None
         try:
             ffplay = pp.ffplay_path(getattr(self.app, "ffmpeg", None))
@@ -5039,7 +5093,7 @@ class LandscapePanel(tk.Frame):
         self._pv_player = player
         self._pv_row = (row, which)
         try:
-            self.seg_hint.set(f"▶ 미리보기 재생 — {pp.span_text(start, dur)} "
+            self.seg_hint.set(f"▶ 칸 안 재생 — {pp.span_text(start, dur)} "
                               f"({size[0]}×{size[1]}"
                               + (" · 소리" if info.get("소리") else " · 소리 없음") + ")")
         except Exception:
@@ -5086,7 +5140,7 @@ class LandscapePanel(tk.Frame):
             pass
 
     def stop_clip(self, quiet=False):
-        """[⏹ 정지] — 미리보기 재생을 바로 끝내고 자원(프로세스·파이프)을 정리합니다 (v2.1.5)"""
+        """[⏹ 정지] — 미리보기 재생(칸 안·별도 창)을 끝내고 자원을 정리합니다 (v2.1.8)"""
         done = False
         player = getattr(self, "_pv_player", None)
         self._pv_player = None
@@ -5095,6 +5149,16 @@ class LandscapePanel(tk.Frame):
                 done = bool(player.stop())
             except Exception:
                 done = False
+        # v2.1.8 — 별도 창 재생(ffplay) 프로세스도 함께 끝냅니다
+        handle = getattr(self, "_clip_handle", None)
+        self._clip_handle = None
+        self._clip_info = None
+        if handle is not None:
+            try:
+                if pp.stop(handle):
+                    done = True
+            except Exception:
+                pass
         job = getattr(self, "_pv_job", None)
         self._pv_job = None
         if job is not None:
@@ -5123,7 +5187,7 @@ class LandscapePanel(tk.Frame):
                 pass
 
     def _stop_inline_all(self):
-        """탭을 옮기거나 창을 닫을 때 — 재생과 자원을 깔끔히 정리 (v2.1.5)"""
+        """탭을 옮기거나 창을 닫을 때 — 재생과 자원을 깔끔히 정리 (v2.1.5 · 별도 창 v2.1.8)"""
         self.stop_clip(quiet=True)
 
     def _sync_play_label(self):
@@ -7370,11 +7434,13 @@ class ModelSettingsDialog(tk.Toplevel):
             pass
         S = lm.load_land_settings()
         # v2.1.6 — 시작·끝 보정 (음수 = 더 이른 쪽, 양수 = 더 늦은 쪽 · 미리보기 ◀/▶ 와 같은 방향)
-        self.v_start = tk.StringVar(value=f"{_offset_text(S.get('시작보정', -0.8))}")
-        self.v_end = tk.StringVar(value=f"{_offset_text(S.get('끝보정', -1.0))}")
-        self.v_tnthr = tk.StringVar(value=f"{float(S.get('장면전환기준') or 0.5):g}")
-        self.v_pvh = tk.StringVar(value=str(int(float(S.get('미리보기최대높이') or 720))))
-        self.v_pvf = tk.StringVar(value=f"{float(S.get('미리보기초당') or 25):g}")
+        self.v_start = tk.StringVar(value=f"{_offset_text(S.get('시작보정', 0.2))}")
+        self.v_end = tk.StringVar(value=f"{_offset_text(S.get('끝보정', 0.0))}")
+        self.v_tnthr = tk.StringVar(value=f"{float(S.get('장면전환기준') or 0.2):g}")
+        self.v_pvh = tk.StringVar(value=str(int(float(S.get('미리보기최대높이') or 480))))
+        self.v_pvf = tk.StringVar(value=f"{float(S.get('미리보기초당') or 20):g}")
+        # v2.1.8 — 미리보기 재생 방식 (칸안 = 기본 / 별도창 = ffplay 한 창)
+        self.v_pvmode = tk.StringVar(value=_preview_mode(S.get('미리보기재생방식')))
         self.status = tk.StringVar(value="")
         self.face_text = tk.StringVar(value="")
         self.tn_text = tk.StringVar(value="")
@@ -7499,6 +7565,24 @@ class ModelSettingsDialog(tk.Toplevel):
         row.add(ttk.Entry(row, textvariable=self.v_pvf, width=4, font=F_SMALL,
                           justify="center"))
         row.add(tk.Label(row, text="장", bg=CARD, fg=MUTED, font=F_SMALL))
+
+        # v2.1.8 — 미리보기 재생 방식: 칸 안(기본 · 가벼움) / 별도 창(부드러움 · 소리 정확)
+        mrow = _flow(vb, gap=10)
+        mrow.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 4))
+        mrow.add(tk.Label(mrow, text="재생 방식", bg=CARD, fg=TEXT, font=F_BOLD))
+        for val, text, tip in (("칸안", "칸 안 재생", "미리보기 칸에 그립니다 — 가볍습니다 (기본)"),
+                               ("별도창", "별도 창 재생", "ffplay 한 창에 영상+소리 — 부드럽고 소리가 정확")):
+            rb = ttk.Radiobutton(mrow, text=text, value=val, variable=self.v_pvmode)
+            try:
+                rb.configure(cursor="hand2")
+            except Exception:
+                pass
+            mrow.add(rb)
+        tk.Label(vb, text="칸 안은 미리보기 칸에 480p·초당 20장으로 그려 가볍고, "
+                 "별도 창은 ffplay 가 영상과 소리를 한 창에서 직접 맞춥니다(소리가 더 정확).",
+                 bg=CARD, fg=MUTED, font=F_SMALL, anchor="w", justify="left",
+                 wraplength=_wrap_len(680)).grid(row=3, column=0, columnspan=2,
+                                                  sticky="ew", padx=12, pady=(0, 8))
 
         # ---- 끝 화면
         eb = section("끝 화면 (로고 · 엔딩)")
@@ -7685,32 +7769,34 @@ class ModelSettingsDialog(tk.Toplevel):
         try:
             start_off = max(-5.0, min(5.0, float(_offset_text(self.v_start.get()))) )
         except (TypeError, ValueError):
-            start_off = -0.8
+            start_off = 0.2
         try:
             end_off = max(-5.0, min(5.0, float(_offset_text(self.v_end.get()))))
         except (TypeError, ValueError):
-            end_off = -1.0
+            end_off = 0.0
         try:
-            thr = max(0.2, min(0.9, float(str(self.v_tnthr.get()).strip() or 0.5)))
+            thr = max(0.2, min(0.9, float(str(self.v_tnthr.get()).strip() or 0.2)))
         except (TypeError, ValueError):
-            thr = 0.5
+            thr = 0.2
         try:
-            pvh = int(max(360, min(1080, int(float(str(self.v_pvh.get()).strip() or 720)))))
+            pvh = int(max(360, min(1080, int(float(str(self.v_pvh.get()).strip() or 480)))))
         except (TypeError, ValueError):
-            pvh = 720
+            pvh = 480
         try:
-            pvf = max(15.0, min(30.0, float(str(self.v_pvf.get()).strip() or 25)))
+            pvf = max(15.0, min(30.0, float(str(self.v_pvf.get()).strip() or 20)))
         except (TypeError, ValueError):
-            pvf = 25.0
+            pvf = 20.0
+        pmode = _preview_mode(self.v_pvmode.get())
         try:
             lm.save_land_settings({"시작보정": start_off, "끝보정": end_off,
                                    "장면전환기준": thr,
-                                   "미리보기최대높이": pvh, "미리보기초당": pvf})
+                                   "미리보기최대높이": pvh, "미리보기초당": pvf,
+                                   "미리보기재생방식": pmode})
             if hasattr(self.panel, "_sync_adv_summary"):
                 self.panel._sync_adv_summary()
             self.app.log(f"  · 모델·세부 설정 저장 — 시작 보정 {start_off:+g}초 · "
                          f"끝 보정 {end_off:+g}초 · 장면 기준 {thr:g} · "
-                         f"미리보기 {pvh}px/{pvf:g}fps")
+                         f"미리보기 {pvh}px/{pvf:g}fps · {pmode}")
         except Exception as e:
             self.status.set(f"저장하지 못했습니다: {e}")
             return
