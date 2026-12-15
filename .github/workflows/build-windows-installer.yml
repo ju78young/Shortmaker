@@ -41,8 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          VERSION="$(python -c "import re; print(re.search(r'^VERSION = "([^"]+)"', open('build_installer.py', encoding='utf-8').read(), re.M).group(1))")"
-          APP_VERSION="$(python -c "import re; print(re.search(r'^APP_VERSION = "([^"]+)"', open('shorts_maker.py', encoding='utf-8').read(), re.M).group(1))")"
+          VERSION="$(grep -m1 '^VERSION = ' build_installer.py | cut -d'"' -f2)"
+          APP_VERSION="$(grep -m1 '^APP_VERSION = ' shorts_maker.py | cut -d'"' -f2)"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "태그: $TAG / build_installer.py VERSION: $VERSION / shorts_maker.py APP_VERSION: $APP_VERSION"
