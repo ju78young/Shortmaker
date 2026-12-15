@@ -725,8 +725,13 @@ def verify(exe: Path) -> bool:
     in_exe = {f for f in files if not f.startswith("$PLUGINSDIR")}
     expected = {str(p.relative_to(PAYLOAD)).replace(os.sep, "/")
                 for p in PAYLOAD.rglob("*") if p.is_file()}
+    # NSIS 가 스스로 넣는 항목(Uninstall.exe)은 묶은 파일 목록에 없습니다 — 설치할 때 풀리는 제거 프로그램입니다.
+    #   윈도우 7-Zip 은 이 항목을 목록에 넣어 주고, 리눅스 p7zip 은 넣지 않아 윈도우 빌드만 '예상에 없던 항목' 으로 걸렸습니다.
+    nsis_made = {"Uninstall.exe"}
     missing = sorted(expected - in_exe)
-    extra = sorted(in_exe - expected)
+    extra = sorted(f for f in (in_exe - expected) if f not in nsis_made)
+    if (in_exe - expected) & nsis_made:
+        log("  ※ NSIS 가 스스로 넣은 제거 프로그램(Uninstall.exe)은 대조에서 뺐습니다")
     if missing:
         problems.append(f"설치 파일에서 빠진 파일 {len(missing)}개 (예: {', '.join(missing[:5])})")
     if extra:
