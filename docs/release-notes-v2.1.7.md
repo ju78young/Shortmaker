@@ -63,8 +63,34 @@
 
 - 새 검사 `tests_v217.py` — 실행기 우선순위·CPU 폴백(가짜 onnxruntime 으로 GPU 없는 PC 상황 재현),
   경계 한 번 훑기(호출 횟수 4회+4회 → 3회+3회, 스냅 결과 예전과 동일), 프로빙·폴백·환경 변수,
-  동시 인코딩(4구간을 순차 0.72초보다 빠르게)·중지·실패 재시도.
-- 이전 판 검사(v1.2.2~v2.1.6) 회귀도 함께 돕니다.
+  동시 인코딩(4구간을 순차 0.72초보다 빠르게)·중지·실패 재시도 — **87항목 통과**.
+- 이전 판 검사(v1.2.2~v2.1.6) 회귀 — 저장소의 모든 판 검사 함수를 돌려 **실패 0건**
+  (앞 묶음 v122~v151 2,044 · 중간 v152~v204 1,484 · 끝 v204~v217 977).
+- `tests_build_check.py`(인증키·토큰 유출 검사) **54항목 통과** — 설치형 검증에서도
+  “시크릿·개인정보 의심 문자열 없음 · license_config 비어 있음”.
+
+## 빌드
+
+| 파일 | 크기 | HTTP | SHA-256 |
+| --- | --- | --- | --- |
+| `Shortmaker-Setup-v2.1.7.exe` (FFmpeg 제외 경량판) | 55,563,156B (53.0MB) | 200 | `f3b8109d7a2043e51b48cf1c5c9aeb590e62845eea28619c4e1beec71cbe1add` |
+| `Shortmaker-Setup-v2.1.7.manifest.json` | 207KB | 200 | — |
+| `Shortmaker-2.1.7-macOS-arm64.dmg` | 391,200,030B (373MB) | 200 | `c9cd8ddea3d8d9a60b4dd6798dd2b1fe0b27c58a461165eb3c1099fc3cde4729` |
+| `Shortmaker-2.1.7-macOS-arm64.dmg.sha256` | 99B | 200 | — |
+| `ffmpeg-only.zip` | 40,313,602B | 200 | `6c97996cc6487ec47bee61428b3543ce9c758dbfe88c3cde24c50a342a840b4e` |
+| `ffprobe-only.zip` | 40,204,184B | 200 | `b98667b26787e6a8197081c40409097af1d71d484beacccabc2e95e0032103ed` |
+
+- **맥 `.dmg`** — GitHub Actions(`macOS DMG 빌드`, macos-15 arm64) 태그 푸시로 자동 빌드·업로드(성공).
+  묶기 전 `tests_mac_frozen.py` 통과, ffmpeg·ffprobe(arm64 정적) 동봉, 임시 서명(ad-hoc).
+- **윈도우 설치형** — `build_installer.py --no-ffmpeg` 로 이 환경에서 직접 빌드(109MB FFmpeg 포함판은
+  업로드 한도(HTTP 413)에 걸려 v2.1.3 이후와 같이 FFmpeg 제외 경량판으로 올렸고, 처음 실행 때
+  릴리즈의 `ffmpeg-only.zip`·`ffprobe-only.zip` 을 받습니다).
+  검증(`--verify --no-ffmpeg`) — 설치 파일 안 항목 3,874개, 묶은 파일 3,870개 모두 들어 있음,
+  지역 모듈 36개·시작 모듈 18개·프로그램 .py 37개 문법 오류 0.
+- **GitHub Actions 윈도우 잡은 실패** — 워크플로의 “버전 확인” 단계가 윈도우 러너의 Git Bash 에서
+  `$(python -c "…")` 안의 괄호를 풀지 못해(`syntax error near unexpected token '('`) 2초에 멈춥니다.
+  v2.1.5·v2.1.6 과 같은 기존 문제이고, `.github/workflows/*` 는 손대지 않았습니다(권한 없음).
+  고치려면 그 단계를 `run: |` 한 줄씩 풀어 쓰거나 `shell: pwsh` 로 바꾸면 됩니다 — 다음 판 과제입니다.
 
 ## 확인하지 못한 것
 
