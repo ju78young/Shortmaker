@@ -72,6 +72,31 @@
   가정하던 검사는 새 기본값에 맞춰 고쳤습니다.
 - 이 환경에는 윈도우 화면·실제 스피커가 없어 **실제 소리와 영상이 맞는지는 주영 님 PC 에서 확인**해야 합니다.
 
+## 빌드·자산 (2026-12-16)
+
+| 자산 | 크기 | SHA-256 |
+| --- | --- | --- |
+| `Shortmaker-Setup-v2.1.8.exe` | 55,571,700 B (53.0MB) | `f0338d6c702a929cb50c4e7c30e88853714f57bd7ca3976141b0ab97a7bb074b` |
+| `Shortmaker-Setup-v2.1.8.manifest.json` | 207,303 B | `427a2e1ea828664e6339e169f768c4101ee1cd579dea3593d002a70f6189a205` |
+| `Shortmaker-2.1.8-macOS-arm64.dmg` | 392,929,179 B | `ca815e3741a4e5916e648093c6d41cdce8e4e0f7cfbb9a923ed35006baaceb5a` |
+| `ffmpeg-only.zip` | 40,313,602 B | `6c97996cc6487ec47bee61428b3543ce9c758dbfe88c3cde24c50a342a840b4e` |
+| `ffprobe-only.zip` | 40,204,184 B | `b98667b26787e6a8197081c40409097af1d71d484beacccabc2e95e0032103ed` |
+
+- 윈도우 설치형은 FFmpeg 를 뺀 경량판(53.0MB)을 로컬에서 빌드·`--verify` 통과로 올렸습니다
+  (3871개 파일 · 프로그램 .py 37개 문법 검사 · 시크릿 의심 문자열 없음 · 100MB 한도 안).
+  FFmpeg·ffprobe 는 첫 실행 때 이 릴리즈의 `ffmpeg-only.zip`·`ffprobe-only.zip`(v2.1.7 과 같은 파일)에서 받습니다.
+- 맥 `.dmg` 는 GitHub Actions `build-mac-dmg.yml` 이 태그 푸시로 빌드해 올렸습니다(성공).
+- 윈도우 Actions(`build-windows-installer.yml`)는 **버전 확인 단계의 bash 괄호 오류**로 실패합니다
+  (v2.1.7 과 같은 원인 · 워크플로 파일은 이번 판에서 손대지 않았습니다) — 그래서 설치형을 로컬에서 빌드했습니다.
+- 릴리즈 자산 6종 모두 HTTP 200 으로 내려받아짐을 확인했습니다.
+
+## 확인한 것 / 확인해야 하는 것
+
+- 확인함 — 모듈별 회귀 검사 전부 통과(합계 4,976항목 · 실패 0), `tests_build_check.py`(시크릿 검사) 54항목,
+  실제 ffmpeg 로 칸 안 재생(640×360 · 0.5초부터 2초 · 초당 20장 40프레임 · 첫 프레임 0.06초 · 버린 프레임 0).
+- 확인해야 함 — **실제 스피커에서 소리와 영상이 맞는지**(이 환경에는 소리 장치가 없습니다),
+  `별도창` 재생 창이 실제로 뜨고 닫히는지(ffplay 창), 윈도우 화면에서 480p 화질감.
+
 ## 받는 법
 
 - 윈도우: `Shortmaker-Setup-v2.1.8.exe` (FFmpeg 는 첫 실행 때 `ffmpeg-only.zip` 에서 받습니다)
