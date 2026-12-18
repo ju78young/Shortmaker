@@ -117,6 +117,8 @@ DEFAULT = {
     "단신따로자르기": False, "단신최소길이": 30.0,
     # v1.5.6 — AUTO(폴더 감시)에서 녹화 중 실시간 받아쓰기
     "실시간받아쓰기": True,
+    # v2.3.0 — 녹화 중 실시간 화면·얼굴 분석 · Auto 동작('full' 끝까지 자동 / 'segments' 구간만 찾기)
+    "실시간화면분석": True, "Auto동작": "full",
     # v2.1.5 — 장면 전환 모델(TransNetV2) 기준 · 미리보기 재생 설정
     # v2.1.8 — 장면 전환 기준 기본 0.2(더 예민하게 잡기) · 칸 안 재생 480p·20장이 기본
     #   미리보기재생방식: '칸안'(기본) = 미리보기 칸 안 재생 / '별도창' = ffplay 한 창(원본 화질·정확한 소리)
@@ -302,6 +304,11 @@ def load_land_settings(path=None, base=None):
     S["드라이브폴더"] = str(S.get("드라이브폴더") or "").strip() or DEFAULT["드라이브폴더"]
     # v1.5.6 — 녹화 중 실시간 받아쓰기 (AUTO)
     S["실시간받아쓰기"] = _b(S.get("실시간받아쓰기"), DEFAULT["실시간받아쓰기"])
+    # v2.3.0 — 녹화 중 실시간 화면·얼굴 분석 · Auto 동작
+    S["실시간화면분석"] = _b(S.get("실시간화면분석"), DEFAULT["실시간화면분석"])
+    S["Auto동작"] = str(S.get("Auto동작") or "").strip()
+    if S["Auto동작"] not in ("full", "segments"):
+        S["Auto동작"] = "full"
     # 구간 1~8 — 예전 설정.ini(구간사작/구간끝 만 있음)도 그대로 읽힙니다
     for i in range(1, MAX_SEGMENTS + 1):
         S[f"구간{i}사용"] = _b(S.get(f"구간{i}사용"), DEFAULT[f"구간{i}사용"])
@@ -1431,7 +1438,7 @@ def apply_boundary_offsets(found, cfg=None, total=None, progress=None):
 
 def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                   ranges=None, hit_ratio=None, on_words=None, prewords=None,
-                  on_stage=None):
+                  on_stage=None, precomputed_rows=None):
     """기사 원고로 구간을 찾습니다 (v1.4.4 — 실제 엔진 표시 · 캐시 · 진행률/남은 시간 · 단계별 소요)
 
     articles : [(번호, 글)] — 번호는 구간 번호
@@ -1575,15 +1582,24 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     # v2.2.0 — 복합 판단을 켜면 영상 전체 2fps 얼굴·화면 rows 를 **여기서 한 번만** 만들어
     #   스튜디오 보정(3d) · 얼굴 보정(3e) · 복합 판단(3f)이 함께 씁니다 (두 번 훑던 것을 없앰)
     combo_ctx = None
-    if cfg["복합판단"] and not (should_stop and should_stop()):
+    # v2.3.0 — 녹화 중 미리 훑어 둔 rows (live_video.LiveVideoAnalyzer 결과)
+    _pre = dict(precomputed_rows or {})
+    pre_face = _pre.get("얼굴rows", _pre.get("face_rows"))
+    pre_studio = _pre.get("스튜디오rows", _pre.get("studio_rows"))
+    if (cfg["복합판단"] or pre_face is not None or pre_studio is not None) \
+            and not (should_stop and should_stop()):
         try:
             import face_anchor as _fa0
             _fa0.ensure_embeddings(None, (cfg.get("얼굴엔진") or None), log=progress)
         except Exception:
             pass
         try:
-            combo_ctx = combo_context(ffmpeg, video, S, total=total, progress=progress,
-                                      should_stop=should_stop)
+            if cfg["복합판단"]:
+                combo_ctx = combo_context(ffmpeg, video, S, total=total, progress=progress,
+                                          should_stop=should_stop,
+                                          face_rows=pre_face, studio_rows=pre_studio)
+            else:
+                combo_ctx = {"얼굴rows": pre_face, "스튜디오rows": pre_studio}
         except Exception as e:
             combo_ctx = None
             if progress:
@@ -1692,7 +1708,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
         try:
             if combo_ctx is None:
                 combo_ctx = combo_context(ffmpeg, video, S, total=total, progress=progress,
-                                          should_stop=should_stop)
+                                          should_stop=should_stop,
+                                          face_rows=pre_face, studio_rows=pre_studio)
             ctx = combo_ctx
             found, combo_lines = combo_apply(found, ctx, ffmpeg=ffmpeg, video=video,
                                              words=words, total=total, progress=progress,
@@ -1775,7 +1792,7 @@ def face_setup(cfg, base=None):
 
 def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progress=None,
                       should_stop=None, base=None, total=None, detector=None,
-                      embedder=None, refs=None, refine=True, windows=None):
+                      embedder=None, refs=None, refine=True, windows=None, precomputed_rows=None):
     """기사 없이 **아나운서 얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0)
 
     · 영상을 처음부터(또는 '첫 구간 최소 시각' 옵션이 켜져 있으면 그 뒤부터) 훑어
@@ -1790,6 +1807,9 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
     """
     import face_anchor as fa
 
+    _pre = dict(precomputed_rows or {})
+    pre_face = _pre.get("얼굴rows", _pre.get("face_rows"))
+    pre_studio = _pre.get("스튜디오rows", _pre.get("studio_rows"))
     cfg = analysis_config(S)
     limit = int(limit or cfg["얼굴최대리포트"] or fa.FACE_MAX_REPORTS)
     limit = max(1, min(int(fa.FACE_MAX_REPORTS), limit))
@@ -1834,7 +1854,7 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
         dan_separate=bool(cfg.get("단신따로자르기", False)),
         dan_min_len=float(cfg.get("단신최소길이") or 30.0),
         lead=cfg.get("얼굴시작앞당김"),
-        windows=windows)
+        windows=windows, rows=pre_face, studio_rows=pre_studio)
     if not reports and combo and not (should_stop and should_stop()):
         # v2.0.3 — 얼굴로 못 찾았으면 화면(파란 단신 앞 리포트)만으로 다시 찾습니다
         if progress and note:
@@ -1842,7 +1862,7 @@ def find_face_reports(ffmpeg, ffprobe, video, S, slots=None, limit=None, progres
             progress("화면 신호만으로 리포트를 다시 찾아봅니다")
         reports, initro = find_studio_reports(
             ffmpeg, video, S, total=total, slots=slots, limit=limit,
-            progress=progress, should_stop=should_stop)
+            progress=progress, should_stop=should_stop, rows=pre_studio)
         if reports:
             for k, r in enumerate(reports):
                 r["화면단독"] = True
@@ -3444,4 +3464,301 @@ def find_studio_reports(ffmpeg, video, S, total=None, slots=None, limit=None,
         for r in reps:
             progress(f"  · 화면으로 찾은 리포트: {fmt_clock_fine(r['start'])} ~ "
                      f"{fmt_clock_fine(r['end'])} ({r['길이']:.0f}초)")
+    return found, info
+
+
+# ================================================================ v2.3.0 기사 없이 자동 구간 나누기
+def auto_segment_title(text, max_len=38):
+    """구간 받아쓴 내용 → 짧은 제목 (첫 절 · 끝말이 '다/요' 이면 거기서 끊음)"""
+    s = " ".join(str(text or "").split())
+    if not s:
+        return ""
+    out = []
+    for w in s.split():
+        out.append(w)
+        joined = " ".join(out)
+        if len(joined) >= max_len:
+            break
+        if len(joined) >= 10 and w.endswith(("다", "요", "까", "죠", ".", "?", "!")):
+            break
+    t = " ".join(out).strip(" .,·-")
+    if len(t) > max_len:
+        t = t[:max_len - 1].rstrip() + "…"
+    return t
+
+
+def auto_segment_summary(text, max_len=180):
+    """구간 받아쓴 내용 → 한두 줄 설명 (유튜브 설명·기사 칸에 미리 넣을 글)"""
+    s = " ".join(str(text or "").split())
+    if not s:
+        return ""
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len].rsplit(" ", 1)[0].rstrip(" ,.")
+    return cut + "…"
+
+
+def segment_words_text(words, a, b, margin=0.35):
+    """낱말 목록에서 [a, b] 안의 말을 시간 순으로 이어 붙임"""
+    out = []
+    rows = []
+    for w in words or []:
+        try:
+            rows.append((float(w[0]), float(w[1]), str(w[2]).strip()))
+        except (TypeError, ValueError, IndexError):
+            continue
+    rows.sort(key=lambda x: x[0])
+    for ws, we, t in rows:
+        if we < float(a) - margin or ws > float(b) + margin:
+            continue
+        if t:
+            out.append(t)
+    return " ".join(out)
+
+
+def speech_segments(words, total, min_len=60.0, max_len=300.0, gap_sec=3.0):
+    """발화만으로 구간 나누기 (v2.3.0 기사 없이 자동 구간의 마지막 보루)
+
+    · '…기자입니다' 같은 마무리 말이나 3초 이상의 긴 침묵 뒤를 자르는 자리로 봅니다.
+    · min_len 보다 짧으면 합치고, max_len 보다 길면 말이 끊긴 자리에서 나눕니다.
+    돌려주는 값: [{'start','end'}] — 없으면 빈 목록
+    """
+    rows = []
+    for w in words or []:
+        try:
+            ws, we, t = float(w[0]), float(w[1]), str(w[2]).strip()
+        except (TypeError, ValueError, IndexError):
+            continue
+        if t:
+            rows.append((ws, we, t))
+    rows.sort(key=lambda x: x[0])
+    try:
+        total = float(total or 0.0)
+    except (TypeError, ValueError):
+        total = 0.0
+    if not rows or total <= 1.0:
+        return []
+    cuts = []
+    for i, (a, b, t) in enumerate(rows):
+        nxt = rows[i + 1][0] if i + 1 < len(rows) else total
+        gap = nxt - b
+        closing = t.endswith(("기자입니다", "기자 입니다", "뉴스", "리포트"))
+        if closing or gap >= float(gap_sec):
+            c = round((b + min(nxt, total)) / 2.0, 2)
+            if 1.0 < c < total - 1.0:
+                cuts.append(c)
+    segs, start = [], 0.0
+    for c in sorted(set(cuts)):
+        if c <= start:
+            continue
+        if c - start >= float(min_len):
+            segs.append([start, c])
+            start = c
+    if total - start >= 1.0:
+        if segs and (total - start) < float(min_len):
+            segs[-1][1] = total
+        elif total - start >= float(min_len):
+            segs.append([start, total])
+    out = []
+    for a, b in segs:
+        if max_len and (b - a) > float(max_len):
+            cur = a
+            while (b - cur) > float(max_len):
+                target = cur + float(max_len)
+                cand = [w[1] for w in rows
+                        if cur + float(min_len) * 0.7 <= w[1] <= target + 5.0]
+                cut = max(cand) if cand else target
+                if cut <= cur + 1.0:
+                    cut = target
+                out.append({"start": round(cur, 2), "end": round(min(cut, b), 2)})
+                cur = cut
+            out.append({"start": round(cur, 2), "end": round(b, 2)})
+        else:
+            out.append({"start": round(a, 2), "end": round(b, 2)})
+    return [r for r in out if r["end"] - r["start"] >= 1.0]
+
+
+def find_auto_segments(ffmpeg, ffprobe, video, S, prewords=None, precomputed_rows=None,
+                       slots=None, limit=None, progress=None, should_stop=None,
+                       base=None, total=None, refine=None):
+    """기사 없이 — 화면(스튜디오·앵커·파란 단신) + 음성 받아쓰기로 기사별 구간을 나눕니다 (v2.3.0)
+
+    사용자 요청: “기사 넣기가 번거로워 서버 연결도 해야 하고 해서”
+      · 기사 원고·뉴스데스크 서버 없이도, 녹화 중 받아쓴 말과 화면 분석만으로
+        리포트(기사) 구간을 나누고, 각 구간의 **제목·설명을 받아쓴 내용으로** 채웁니다.
+      · `prewords`(녹화 중 받아쓴 낱말) · `precomputed_rows`(녹화 중 미리 훑은
+        {'얼굴rows','스튜디오rows'}) 를 주면 음성·화면을 다시 읽지 않아 녹화 종료 직후 바로 끝납니다.
+      · 못 준 경우 이 함수가 직접 받아쓰고(fa.scan·sd.scan_video) 구간을 나눕니다.
+    돌려주는 값: (found, info) — 모양은 find_face_reports 와 같고 '기사'·'설명'이 더해집니다.
+    """
+    import studio_detect as sd
+    import face_anchor as fa
+
+    cfg = analysis_config(S)
+    pre = dict(precomputed_rows or {})
+    pre_face = pre.get("얼굴rows", pre.get("face_rows"))
+    pre_studio = pre.get("스튜디오rows", pre.get("studio_rows"))
+    try:
+        total = float(total or 0.0)
+    except (TypeError, ValueError):
+        total = 0.0
+    if total <= 0 and ffprobe:
+        try:
+            total = float(duration_of(ffprobe, video) or 0.0)
+        except Exception:
+            total = 0.0
+    if total <= 0:
+        try:
+            total = float(_video_seconds(ffmpeg, video) or 0.0)
+        except Exception:
+            total = 0.0
+    t_all = time.time()
+    # 1) 받아쓰기 — 녹화 중 미리 받아쓴 낱말이 있으면 그대로 (남은 끝부분만 마저)
+    words, engine, cached = [], None, False
+    if prewords:
+        try:
+            words, engine, _times, total2, cached = _transcribe_with_prewords(
+                ffmpeg, video, S, prewords, prompt="", progress=progress,
+                should_stop=should_stop)
+            total = total or float(total2 or 0.0)
+        except Exception as e:
+            if progress:
+                progress(f"  · 미리 받아쓴 낱말을 그대로 씁니다 (마무리 실패: {e})")
+            for w in prewords or []:
+                try:
+                    words.append((float(w[0]), float(w[1]), str(w[2])))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            words.sort(key=lambda x: x[0])
+    elif sm.speech_available(S) and not (should_stop and should_stop()):
+        try:
+            words, engine, _times, total2, cached = _transcribe_for_analysis(
+                ffmpeg, video, S, prompt="", progress=progress,
+                should_stop=should_stop)
+            total = total or float(total2 or 0.0)
+        except Exception as e:
+            if progress:
+                progress(f"  · 음성 받아쓰기를 건너뜁니다: {e}")
+            words = []
+    if progress:
+        progress(f"기사 없이 자동 구간 나눔 — 받아쓴 낱말 {len(words)}개 · 영상 "
+                 f"{fmt_clock(total) if total else '길이 미상'}")
+    if should_stop and should_stop():
+        return [], {}
+    # 2) 화면 rows — 미리 훑어 둔 것이 있으면 다시 훑지 않음
+    studio_rows = pre_studio
+    if studio_rows is None and total > 0 and not (should_stop and should_stop()):
+        try:
+            studio_rows = sd.scan_video(ffmpeg, video, total, fps=2.0,
+                                        min_share=cfg["스튜디오비중"], progress=progress,
+                                        should_stop=should_stop)
+        except Exception as e:
+            studio_rows = None
+            if progress:
+                progress(f"  · 화면 분석을 건너뜁니다: {e}")
+    # 3) 아나운서 얼굴 rows — 등록 얼굴·엔진이 있을 때만
+    face_rows = pre_face
+    face_engine, face_thr, face_comp = face_setup(cfg, base)
+    reports, skipped, note, how = [], [], "", ""
+    try:
+        st = fa.engine_state(base)
+    except Exception:
+        st = {"준비": False}
+    refs = fa.reference_embeddings(base, face_engine)
+    t0 = cfg["첫구간최소시각"] if cfg["첫구간최소사용"] else 0.0
+    if (face_rows is not None or (st.get("준비") and refs)) and total > 0 \
+            and not (should_stop and should_stop()):
+        if face_rows is None:
+            try:
+                face_rows = fa.scan(ffmpeg, video, t0, total, fps=cfg["얼굴스캔간격"],
+                                    base=base, refs=refs, threshold=face_thr,
+                                    companion=(face_comp if cfg["복합판단"] else None),
+                                    progress=progress, should_stop=should_stop,
+                                    engine=face_engine)
+            except Exception as e:
+                face_rows = None
+                if progress:
+                    progress(f"  · 얼굴 분석을 건너뜁니다: {e}")
+        if face_rows and refs:
+            use_refine = bool(refine) if refine is not None else (pre_face is None)
+            try:
+                rpts, sk, nt = fa.face_only_find(
+                    ffmpeg, video, total=total, t0=t0, min_len=cfg["얼굴최소길이"],
+                    max_len=cfg["얼굴최대길이"], fps=cfg["얼굴스캔간격"], base=base,
+                    refs=refs, threshold=face_thr,
+                    limit=int(limit or cfg["얼굴최대리포트"]), refine=use_refine,
+                    progress=progress, should_stop=should_stop,
+                    companion=(face_comp if cfg["복합판단"] else None),
+                    classify=cfg["파랑단신"], blue_min=cfg["파랑기준"],
+                    min_share=cfg["스튜디오비중"], engine=face_engine,
+                    end_check=bool(cfg.get("끝화면", True)),
+                    end_threshold=float(cfg.get("끝화면유사도") or 0.80),
+                    end_margin=float(cfg.get("끝화면여유") or 0.0),
+                    dan_separate=bool(cfg.get("단신따로자르기", False)),
+                    dan_min_len=float(cfg.get("단신최소길이") or 30.0),
+                    lead=cfg.get("얼굴시작앞당김"), windows=None,
+                    rows=face_rows, studio_rows=studio_rows)
+                if rpts:
+                    reports, skipped, how = list(rpts), list(sk or []), "얼굴"
+                else:
+                    note = nt
+            except Exception as e:
+                note = str(e)
+                if progress:
+                    progress(f"  · 얼굴로 구간을 나누지 못했습니다: {e}")
+    # 4) 얼굴로 못 찾았으면 화면(스튜디오·파란 단신)만으로
+    if not reports and studio_rows and total > 0 and not (should_stop and should_stop()):
+        try:
+            reps, sk = sd.anchor_reports(
+                studio_rows, total=total, min_len=float(cfg["얼굴최소길이"]),
+                max_len=float(cfg["얼굴최대길이"]),
+                dan_separate=bool(cfg.get("단신따로자르기", False)),
+                dan_min_len=float(cfg.get("단신최소길이") or 30.0))
+            if limit:
+                reps = reps[:int(limit)]
+            if reps:
+                reports, skipped, how = list(reps), list(sk or []), "화면"
+                if progress:
+                    progress(sd.studio_diag(studio_rows))
+        except Exception as e:
+            if progress:
+                progress(f"  · 화면으로 구간을 나누지 못했습니다: {e}")
+    # 5) 화면도 안 되면 발화만으로
+    if not reports and words and total > 0 and not (should_stop and should_stop()):
+        reps = speech_segments(words, total, min_len=float(cfg["얼굴최소길이"]),
+                               max_len=float(cfg["얼굴최대길이"]))
+        if limit:
+            reps = reps[:int(limit)]
+        if reps:
+            reports, how = reps, "음성"
+            if progress:
+                progress("화면 경계를 찾지 못해 받아쓴 말의 마무리·침묵으로 구간을 나눕니다")
+    if not reports:
+        raise RuntimeError(note or "화면·음성에서 기사 구간을 찾지 못했습니다 — "
+                                   "최소 길이를 낮추거나 얼굴 사진을 등록해 보세요.")
+    # 6) 구간마다 받아쓴 내용으로 제목·설명을 채웁니다
+    nums = list(slots) if slots else []
+    found = []
+    for k, r in enumerate(reports):
+        no = int(nums[k]) if k < len(nums) else (k + 1)
+        a = round(float(r.get("start") or 0.0), 2)
+        b = round(float(r.get("end") or 0.0), 2)
+        text = segment_words_text(words, a, b)
+        title = auto_segment_title(text) or f"리포트 {k + 1}"
+        desc = auto_segment_summary(text)
+        art_text = (title + "\n" + desc).strip() if desc else title
+        found.append({"no": no, "start": a, "end": b, "score": 1.0, "제목": title,
+                      "찾음": True, "자동진행": True, "자동구간": True, "방식": how,
+                      "얼굴단독": how == "얼굴", "화면단독": how == "화면",
+                      "길이": round(max(0.0, b - a), 2), "설명": desc, "기사": art_text,
+                      "검토이유": [], "근거": text[:120]})
+    found = apply_boundary_offsets(found, cfg, total=total, progress=progress)
+    info = {"리포트": reports, "뺀구간": skipped, "전체": float(total), "방식": how,
+            "단어수": len(words), "캐시": bool(cached), "찾은수": len(found),
+            "시작": float(t0 or 0.0), "걸린시간": round(time.time() - t_all, 2)}
+    if progress:
+        progress(f"기사 없이 자동으로 찾은 구간 {len(found)}개 ({how}) — "
+                 + " · ".join(f"{f['no']}: {fmt_clock_fine(f['start'])}~{fmt_clock_fine(f['end'])}"
+                              f" '{f['제목'][:18]}'" for f in found[:6])
+                 + (" …" if len(found) > 6 else ""))
     return found, info

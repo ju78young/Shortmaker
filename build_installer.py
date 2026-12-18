@@ -49,7 +49,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 HERE = Path(__file__).resolve().parent
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -85,7 +85,7 @@ APP_FILES = [
     "landscape_maker.py", "cohere_stt.py",
     "edit_tools.py", "nle_export.py", "article_segments.py",
     "pattern_segments.py", "article_match.py",
-    "watcher.py", "live_stt.py", "studio_detect.py", "face_anchor.py", "face_insight.py",
+    "watcher.py", "live_stt.py", "live_video.py", "studio_detect.py", "face_anchor.py", "face_insight.py",
     "end_screen.py",
     "newsdesk_sync.py", "preview_play.py", "gdrive_copy.py",
     # v2.1.5 — 장면 전환 모델 · 앱 안 미리보기 재생 · 영상에서 얼굴/끝 화면 뽑기
@@ -705,7 +705,7 @@ def verify(exe: Path) -> bool:
             "python/Lib/venv/scripts/nt/python.exe",
             "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "youtube_panel.py",
             "landscape_maker.py", "cohere_stt.py",
-            "live_stt.py", "studio_detect.py", "help_ui.py",
+            "live_stt.py", "live_video.py", "studio_detect.py", "help_ui.py",
             "thumbnail_maker.py", "bootstrap.py", "license_config.json",
             "ui_widgets.py", "license_manager.py", "license_ui.py",
             "youtube_uploader.py", "updater.py",

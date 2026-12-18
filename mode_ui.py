@@ -374,6 +374,22 @@ class LandscapePanel(tk.Frame):
                 text = str(S.get(f"기사{i}") or "")
             self._articles[i] = text
             self.v[f"art{i}"] = sv(f"art{i}", art.article_title(text) if text else "")
+        # v2.3.0 — 기사 없이 자동으로 나눈 구간이 받아쓴 내용으로 채운 기사 표시
+        self._articles_auto = set()
+        try:
+            for _x in (st.get("articles_auto") or []):
+                self._articles_auto.add(int(_x))
+        except Exception:
+            self._articles_auto = set()
+        self._articles_auto_for = str(st.get("articles_auto_for") or "")
+        self._seg_desc = {}
+        self._confirm_only = False
+        self._auto_titles = set()
+        try:
+            for _x in (st.get("auto_titles") or []):
+                self._auto_titles.add(int(_x))
+        except Exception:
+            self._auto_titles = set()
         # v1.2.3 — 구간 1~4 마다 유튜브 제목·썸네일을 따로 지정 (올릴 때 그대로 사용)
         for i in range(1, NSEG_MAX + 1):
             self.v[f"yt{i}_title"] = sv(f"yt{i}_title", "")
@@ -683,6 +699,35 @@ class LandscapePanel(tk.Frame):
                                    variable=self.v["live"], bg=self.AUTO_ON_BG, fg="#ffffff",
                                    font=F_SMALL, pady=1)
         self.auto_live_row.add(self.cb_live)
+        # v2.3.0 — 녹화 중 화면·얼굴 실시간 분석 켜기/끄기
+        self.v["live_video"] = self._app_var("v_livevideo", tk.BooleanVar, True)
+        self.cb_live_video = uw.BigCheck(self.auto_live_row,
+                                         text="녹화 중 실시간 화면·얼굴 분석",
+                                         variable=self.v["live_video"], bg=self.AUTO_ON_BG,
+                                         fg="#ffffff", font=F_SMALL, pady=1)
+        self.auto_live_row.add(self.cb_live_video)
+        # v2.3.0 — Auto 동작 선택: 끝까지 자동(자르기+유튜브) / 구간만 찾기(확인 후 제작)
+        self.auto_mode_row = tk.Frame(bar, bg=self.AUTO_OFF_BG)
+        self.l_auto_mode = tk.Label(self.auto_mode_row, text="Auto 동작", bg=self.AUTO_OFF_BG,
+                                    fg="#e8ecf2", font=F_BOLD)
+        self.l_auto_mode.pack(side="left")
+        _am0 = "full"
+        try:
+            _am0 = str(self._app_var("v_auto_mode", tk.StringVar, "full").get() or "full")
+        except Exception:
+            _am0 = "full"
+        self.v["auto_mode"] = self._app_var("v_auto_mode", tk.StringVar, _am0)
+        self.auto_mode_label = tk.StringVar(
+            value=(self.AUTO_MODE_SEG_LABEL if _am0 == "segments" else self.AUTO_MODE_FULL_LABEL))
+        self.cb_auto_mode = ttk.Combobox(self.auto_mode_row, textvariable=self.auto_mode_label,
+                                         values=(self.AUTO_MODE_FULL_LABEL, self.AUTO_MODE_SEG_LABEL),
+                                         state="readonly", font=F_SMALL, width=28)
+        self.cb_auto_mode.pack(side="left", padx=(8, 0))
+        self.cb_auto_mode.bind("<<ComboboxSelected>>", lambda _e: self._auto_mode_changed())
+        self.l_auto_mode_note = tk.Label(self.auto_mode_row, text="", bg=self.AUTO_OFF_BG,
+                                         fg="#ffe4e6", font=F_SMALL)
+        self.l_auto_mode_note.pack(side="left", padx=(8, 0))
+        self._sync_auto_mode_note()
         self.auto_steps = _flow(bar, gap=5)
         self._auto_step_lb = []
         for n in self.AUTO_STAGES:
@@ -705,8 +750,8 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
         show = on or not self._compact
-        for w in (self.auto_frow, self.auto_live_row, self.l_auto_state, self.l_auto_steps,
-                  self.auto_steps):
+        for w in (self.auto_frow, self.auto_live_row, self.auto_mode_row, self.l_auto_state,
+                  self.l_auto_steps, self.auto_steps):
             try:
                 w.pack_forget()
             except Exception:
@@ -714,10 +759,14 @@ class LandscapePanel(tk.Frame):
         if show:
             self.auto_frow.pack(fill="x", padx=10, pady=(0, 4 if self._compact else 8))
             self.auto_live_row.pack(fill="x", padx=11, pady=(0, 2))
+            self.auto_mode_row.pack(fill="x", padx=11, pady=(0, 2))
             self.l_auto_state.pack(fill="x", padx=11, pady=(0, 2))
             self.auto_steps.pack(fill="x", padx=11, pady=(0, 6 if self._compact else 8))
 
     AUTO_STAGES = ("감시 중", "기사 매칭 중", "구간 자르기 중", "업로드 중")
+    # v2.3.0 — Auto 동작 선택 (기존 동작은 끝까지 자동 — 설정이 없으면 이 값)
+    AUTO_MODE_FULL_LABEL = "끝까지 자동 (자르기+유튜브)"
+    AUTO_MODE_SEG_LABEL = "구간만 찾기 (확인 후 제작)"
     # v1.5.2 — 단계 배지 색 (AUTO 바가 빨간색이라 그 위에서 읽히는 색으로)
     STEP_ON_BG, STEP_ON_FG = "#FDE047", "#7a2e00"      # 지금 단계 — 밝은 노랑
     STEP_DONE_BG, STEP_DONE_FG = "#9F1239", "#FFE4E6"  # 지난 단계 — ✓
@@ -735,6 +784,8 @@ class LandscapePanel(tk.Frame):
             return -1
         if s in ("", "대기", "감시"):
             return 0
+        if "구간 찾기 완료" in s:
+            return 4
         if s == "감지" or "기사" in s or "매칭" in s or "인식" in s:
             return 1
         if "자르기" in s or "제작" in s or "처리" in s:
@@ -762,6 +813,8 @@ class LandscapePanel(tk.Frame):
         # 좁은 칸(3단)은 제목을 짧게 — 오른쪽 [AUTO 끄기] 단추를 밀지 않게
         head = "AUTO" if getattr(self, "_compact", False) else "🤖 AUTO 모드"
         if idx >= 4:
+            if "구간 찾기 완료" in s:
+                return f"{head} — ✅ 구간 찾기 완료"
             return f"{head} — 완료 ✓"
         if idx < 0:
             return f"{head} — {s or '오류'} ✕"
@@ -839,7 +892,7 @@ class LandscapePanel(tk.Frame):
                     else (self.AUTO_OFF_BG, self.AUTO_OFF_LINE))
         for w in (getattr(self, "auto_bar", None), getattr(self, "auto_row", None),
                   getattr(self, "auto_frow", None), getattr(self, "auto_steps", None),
-                  getattr(self, "auto_live_row", None)):
+                  getattr(self, "auto_live_row", None), getattr(self, "auto_mode_row", None)):
             try:
                 w.configure(bg=bg)
             except Exception:
@@ -848,7 +901,8 @@ class LandscapePanel(tk.Frame):
             self.auto_bar.configure(highlightbackground=line, highlightthickness=2)
         except Exception:
             pass
-        for w in (getattr(self, "l_auto_folder", None), getattr(self, "l_auto_state", None)):
+        for w in (getattr(self, "l_auto_folder", None), getattr(self, "l_auto_state", None),
+                  getattr(self, "l_auto_mode", None), getattr(self, "l_auto_mode_note", None)):
             try:
                 w.configure(bg=bg, fg=("#ffffff" if on else "#d5dae1"))
             except Exception:
@@ -912,6 +966,44 @@ class LandscapePanel(tk.Frame):
             self.l_auto_state.configure(text=text)
         except Exception:
             pass
+
+    def _auto_mode_changed(self):
+        """Auto 동작 콤보 변경 — 'full' / 'segments' 를 저장하고 설정.ini 에도 (v2.3.0)"""
+        try:
+            key = "segments" if self.auto_mode_label.get() == self.AUTO_MODE_SEG_LABEL else "full"
+            self.v["auto_mode"].set(key)
+            lm.save_land_settings({"Auto동작": key})
+            self.app.log("  · Auto 동작: " + ("구간만 찾기 (확인 후 제작)" if key == "segments"
+                                              else "끝까지 자동 (자르기+유튜브)"))
+        except Exception as e:
+            try:
+                self.app.log(f"※ Auto 동작을 저장하지 못했습니다: {e}")
+            except Exception:
+                pass
+        self._sync_auto_mode_note()
+        try:
+            if hasattr(self.app, "_schedule_save_state"):
+                self.app._schedule_save_state()
+        except Exception:
+            pass
+
+    def _sync_auto_mode_note(self):
+        try:
+            key = "segments" if self.auto_mode_label.get() == self.AUTO_MODE_SEG_LABEL else "full"
+            self.v["auto_mode"].set(key)
+            txt = ("녹화 뒤 구간 카드만 띄움" if key == "segments"
+                   else "녹화 뒤 자르기·유튜브까지")
+            self.l_auto_mode_note.configure(text=txt)
+        except Exception:
+            pass
+
+    def auto_mode(self):
+        """Auto 동작 — 'full'(끝까지 자동) / 'segments'(구간만 찾기, 확인 후 제작)"""
+        try:
+            key = str(self.v["auto_mode"].get() or "full")
+        except Exception:
+            key = "full"
+        return "segments" if key == "segments" else "full"
 
     def pick_watch_dir(self):
         p = filedialog.askdirectory(title="감시 폴더", initialdir=self.v["watch_dir"].get() or None)
@@ -4392,10 +4484,20 @@ class LandscapePanel(tk.Frame):
                 out.append((i, text))
         return out
 
-    def set_article(self, i, text, quiet=False):
-        """구간 i 의 기사 — 첫 줄은 그 구간 유튜브 제목이 비었을 때 자동으로 채웁니다"""
+    def set_article(self, i, text, quiet=False, auto=False):
+        """구간 i 의 기사 — 첫 줄은 그 구간 유튜브 제목이 비었을 때 자동으로 채웁니다
+
+        v2.3.0 — `auto=True` 는 받아쓴 내용으로 자동 채운 기사 (다음 녹화 때 지웁니다)
+        """
         text = str(text or "").strip()
         self._articles[i] = text
+        try:
+            if auto and text:
+                self._articles_auto.add(int(i))
+            else:
+                self._articles_auto.discard(int(i))
+        except Exception:
+            pass
         self.v[f"art{i}"].set(art.article_title(text) if text else "")
         self._paint_article_button(i)
         key = f"yt{i}_title"
@@ -4404,6 +4506,28 @@ class LandscapePanel(tk.Frame):
         self.refresh_article_note()
         if text and not quiet:
             self.app.log(f"  · 구간 {i} 기사: {art.article_title(text)[:40]} ({len(text)}자)")
+
+    def clear_auto_articles(self):
+        """기사 없이 자동으로 채운 기사·설명을 지웁니다 — 새 녹화 파일이 들어왔을 때 (v2.3.0)
+
+        사용자가 직접 적거나 고친 기사(auto=False)는 지우지 않습니다.
+        """
+        for i in list(getattr(self, "_articles_auto", set()) or []):
+            self.set_article(i, "", quiet=True)
+            try:
+                self._seg_desc.pop(i, None)
+            except Exception:
+                pass
+        self._articles_auto = set()
+        self._articles_auto_for = ""
+        for no in list(getattr(self, "_auto_titles", set()) or []):
+            try:
+                key = f"yt{no}_title"
+                if key in self.v:
+                    self.v[key].set("")
+            except Exception:
+                pass
+        self._auto_titles = set()
 
     def clear_article(self, i):
         self.set_article(i, "", quiet=True)
@@ -5478,7 +5602,8 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
 
-    def find_by_articles(self, auto_start=False, prewords=None, face_only=None):
+    def find_by_articles(self, auto_start=False, prewords=None, face_only=None,
+                         precomputed=None, confirm_only=False):
         """기사 원고로 구간 찾기 — v1.5.6부터 녹화 중 미리 받아쓴 낱말(prewords)을 넘길 수 있음
 
         v2.0.0 — `[기사 없이 얼굴로만 찾기]` 가 켜져 있으면 기사 없이 얼굴만으로 찾습니다.
@@ -5496,14 +5621,17 @@ class LandscapePanel(tk.Frame):
         use_face = (bool(self.v["얼굴단독"].get()) if face_only is None else bool(face_only))
         combo_on = bool(self.combo_options()["사용"])
         if use_face:
-            self.find_by_face(auto_start=auto_start)
+            self.find_by_face(auto_start=auto_start, prewords=prewords, precomputed=precomputed,
+                              auto_split=True, confirm_only=confirm_only)
             return
         articles = self.articles()
         if not articles:
             if combo_on:
                 # v2.0.3 — 복합 판단이면 기사 없이도 화면·얼굴 신호로 찾아봍니다
                 self.app.log("  · 기사 없이 복합 판단(중복 체크)으로 구간을 찾습니다")
-                self.find_by_face(auto_start=auto_start)
+                self.find_by_face(auto_start=auto_start, prewords=prewords,
+                                  precomputed=precomputed, auto_split=True,
+                                  confirm_only=confirm_only)
                 return
             messagebox.showwarning("기사로 구간 찾기",
                                    "구간 카드에 기사 원고를 먼저 넣어 주세요.\n"
@@ -5517,6 +5645,7 @@ class LandscapePanel(tk.Frame):
                                    lm._no_engine_message(S, "음성 인식을 돌릴 수 없습니다"))
             return
         self._auto_start = bool(auto_start)
+        self._confirm_only = bool(confirm_only)
         self._found_source = "기사"
         self._found = []
         self._found_all = []
@@ -5562,7 +5691,7 @@ class LandscapePanel(tk.Frame):
                     progress=lambda m: self.app.q.put(f"  {m}"),
                     should_stop=self.app.stop_flag.is_set,
                     ranges=scope, hit_ratio=self._hit_ratio, on_words=self._keep_words,
-                    prewords=prewords, on_stage=stage)
+                    prewords=prewords, on_stage=stage, precomputed_rows=precomputed)
                 self.app.q.put(("call", lambda: self.apply_articles(segs)))
             except Exception as e:
                 self.app.q.put(f"✖ 기사 구간 찾기 실패: {e}")
@@ -5594,8 +5723,21 @@ class LandscapePanel(tk.Frame):
             return list(ids)[:count]
         return sorted(checked)[:count]
 
-    def find_by_face(self, auto_start=False):
-        """기사 없이 등록한 아나운서 얼굴만으로 리포트 구간을 찾습니다 (v2.0.0)"""
+    def find_by_face(self, auto_start=False, prewords=None, precomputed=None,
+                     auto_split=None, confirm_only=False):
+        """기사 없이 등록한 아나운서 얼굴만으로 리포트 구간을 찾습니다 (v2.0.0)
+
+        v2.3.0 — `auto_split=True`(Auto 모드 기사 없는 녹화)는 화면(스튜디오·단신)·얼굴·
+                 발화를 함께 보고 구간을 나누며 제목·설명을 받아쓴 내용으로 채웁니다.
+                 `prewords`·`precomputed` 는 녹화 중 미리 쓴 낱말·rows.
+                 `auto_split` 를 주지 않으면 Auto 감시 중일 때만 자동 구간 나눔을 씁니다.
+        """
+        if auto_split is None:
+            try:
+                auto_split = bool(self.v["watch"].get())
+            except Exception:
+                auto_split = False
+        auto_split = bool(auto_split)
         video = self.video_path()
         if video is None:
             messagebox.showwarning("얼굴로 구간 찾기", "먼저 원본 영상을 고르세요.")
@@ -5615,7 +5757,7 @@ class LandscapePanel(tk.Frame):
         if not st.get("준비"):
             msg = (st.get("안내") or "아나운서 얼굴 인식을 쓸 수 없습니다.")
             combo_on = bool(self.combo_options()["사용"])
-            if not combo_on:
+            if not combo_on and not auto_split:
                 self.app.log(f"✖ 얼굴로 구간 찾기 — {msg}")
                 self.found_text.set(msg)
                 if not auto_start:
@@ -5629,7 +5771,8 @@ class LandscapePanel(tk.Frame):
         S = self.settings()
         opt = self.face_only_options()
         self._auto_start = bool(auto_start)
-        self._found_source = "얼굴"
+        self._confirm_only = bool(confirm_only)
+        self._found_source = "자동" if auto_split else "얼굴"
         self._found = []
         self._found_all = []
         self._words = None
@@ -5638,25 +5781,40 @@ class LandscapePanel(tk.Frame):
         self._found_i = 0
         self.found_text.set("")
         self._refresh_found_button()
-        self.seg_hint.set("기사 없이 등록한 아나운서 얼굴만으로 리포트를 찾는 중… "
-                          f"(최소 {opt['최소']:.0f}초 · 영상 길이에 따라 몇 분 걸립니다)")
-        self.status.set("얼굴로 구간을 찾는 중…")
-        self.set_auto_stage("얼굴 찾는 중", f"{video.name} · 기사 없이")
+        if auto_split:
+            self.seg_hint.set("기사 없이 화면·음성만으로 기사 구간을 나누는 중… "
+                              f"(최소 {opt['최소']:.0f}초 · 받아쓴 말로 제목·설명을 채웁니다)")
+            self.status.set("기사 없이 구간을 나누는 중…")
+            self.set_auto_stage("구간 나누는 중", f"{video.name} · 기사 없이 자동")
+            self.app.log(f"━━ 기사 없이 자동 구간 나눔: {video.name} "
+                         f"(화면·음성 · 최소 {opt['최소']:.0f}초)")
+        else:
+            self.seg_hint.set("기사 없이 등록한 아나운서 얼굴만으로 리포트를 찾는 중… "
+                              f"(최소 {opt['최소']:.0f}초 · 영상 길이에 따라 몇 분 걸립니다)")
+            self.status.set("얼굴로 구간을 찾는 중…")
+            self.set_auto_stage("얼굴 찾는 중", f"{video.name} · 기사 없이")
+            self.app.log(f"━━ 얼굴로 구간 찾기: {video.name} (기사 없이 · 최소 {opt['최소']:.0f}초)")
         self.app.stop_flag.clear()
-        self.app.set_busy(True, "얼굴로 구간 찾는 중…")
-        self.app.log(f"━━ 얼굴로 구간 찾기: {video.name} (기사 없이 · 최소 {opt['최소']:.0f}초)")
+        self.app.set_busy(True, "구간 나누는 중…" if auto_split else "얼굴로 구간을 찾는 중…")
 
         def work():
             try:
-                windows = self.cue_windows()
-                found, info = lm.find_face_reports(
-                    self.app.ffmpeg, self.app.ffprobe, video, S,
-                    progress=lambda m: self.app.q.put(f"  {m}"),
-                    should_stop=self.app.stop_flag.is_set,
-                    windows=windows or None)
+                if auto_split:
+                    found, info = lm.find_auto_segments(
+                        self.app.ffmpeg, self.app.ffprobe, video, S,
+                        prewords=prewords, precomputed_rows=precomputed,
+                        progress=lambda m: self.app.q.put(f"  {m}"),
+                        should_stop=self.app.stop_flag.is_set)
+                else:
+                    windows = self.cue_windows()
+                    found, info = lm.find_face_reports(
+                        self.app.ffmpeg, self.app.ffprobe, video, S,
+                        progress=lambda m: self.app.q.put(f"  {m}"),
+                        should_stop=self.app.stop_flag.is_set,
+                        windows=windows or None, precomputed_rows=precomputed)
                 self.app.q.put(("call", lambda: self.apply_face_reports(found, info)))
             except Exception as e:
-                self.app.q.put(f"✖ 얼굴 구간 찾기 실패: {e}")
+                self.app.q.put(f"✖ 구간 찾기 실패: {e}" if auto_split else f"✖ 얼굴 구간 찾기 실패: {e}")
                 self.app.q.put(("call", lambda err=e: self._detect_failed(err)))
 
         threading.Thread(target=work, daemon=True).start()
@@ -5671,10 +5829,18 @@ class LandscapePanel(tk.Frame):
             self.found_text.set("얼굴로 찾은 리포트가 없습니다 — 최소 길이를 낮추거나 "
                                 "아나운서 얼굴 사진을 더 넣어 보세요.")
             self.status.set("찾은 구간이 없습니다.")
+            try:
+                if bool(self.v.get("watch").get() if self.v.get("watch") is not None else False):
+                    self.app.set_auto_status("오류", "구간을 찾지 못했습니다",
+                                             Path(str(self.video_path() or "")).name)
+            except Exception:
+                pass
             self._auto_start = False
+            self._confirm_only = False
             return
         slots = self.face_target_slots(len(rows))
         placed = []
+        _auto_arts = []
         self._writing_time = True
         try:
             for i in self._seg_ids():          # 먼저 비우고
@@ -5688,19 +5854,47 @@ class LandscapePanel(tk.Frame):
                 self.v[f"s{no}_start"].set(lm.fmt_clock_fine(rep["start"]))
                 self.v[f"s{no}_end"].set(lm.fmt_clock_fine(rep["end"]))
                 key = f"yt{no}_title"
-                if key in self.v and not self.v[key].get().strip():
-                    self.v[key].set(rep.get("제목") or f"리포트 {rep.get('원래번호') or no}")
+                auto_rep = bool(rep.get("자동구간")) or \
+                    getattr(self, "_found_source", "") == "자동"
+                if key in self.v:
+                    cur_title = self.v[key].get().strip()
+                    if auto_rep and rep.get("제목") and (not cur_title
+                                                         or no in getattr(self, "_auto_titles", set())):
+                        self.v[key].set(str(rep.get("제목")))
+                        try:
+                            self._auto_titles.add(int(no))
+                        except Exception:
+                            pass
+                    elif not cur_title:
+                        self.v[key].set(rep.get("제목") or f"리포트 {rep.get('원래번호') or no}")
+                art_text = str(rep.get("기사") or "").strip()
+                if art_text:
+                    _auto_arts.append((no, art_text, str(rep.get("설명") or "")))
                 placed.append(rep)
         finally:
             self._writing_time = False
+        for no, art_text, desc in _auto_arts:      # v2.3.0 — 받아쓴 내용으로 기사·설명 자동 채움
+            try:
+                if (not (self._articles.get(no) or "").strip()
+                        or no in getattr(self, "_articles_auto", set())):
+                    self.set_article(no, art_text, quiet=True, auto=True)
+                    self._articles_auto_for = str(self.video_path() or "")
+            except Exception:
+                pass
+            if desc:
+                self._seg_desc[no] = desc
         for no in slots:
             self._update_len_from_range(no)
         self._found = placed
         self._found_all = placed
         self._update_seg_labels()
+        src = getattr(self, "_found_source", "얼굴")
+        head_txt = ("기사 없이 자동으로 찾은 구간" if src == "자동" else "얼굴로 찾은 리포트")
         for rep in placed:
             self.app.log(f"  · 구간 {rep['no']}: {lm.fmt_clock_fine(rep['start'])} ~ "
-                         f"{lm.fmt_clock_fine(rep['end'])} ({float(rep.get('길이') or 0):.0f}초 · 얼굴)")
+                         f"{lm.fmt_clock_fine(rep['end'])} ({float(rep.get('길이') or 0):.0f}초 · "
+                         f"{'자동 ' + str(rep.get('방식') or '') if src == '자동' else '얼굴'}) "
+                         f"'{str(rep.get('제목') or '')[:24]}'")
         skipped = info.get("뺀구간") or []
         text = " · ".join(f"{r['no']}: {lm.fmt_clock_fine(r['start'])}~{lm.fmt_clock_fine(r['end'])}"
                           for r in placed[:5])
@@ -5709,7 +5903,7 @@ class LandscapePanel(tk.Frame):
         tail = f" · 최소 길이보다 짧아 뺨 {len(skipped)}개" if skipped else ""
         if len(rows) > len(placed):
             tail += f" · 칸이 모자라 {len(rows) - len(placed)}개는 넣지 않음"
-        self.found_text.set(f"얼굴로 찾은 리포트 {len(placed)}개 — {text}{tail}. "
+        self.found_text.set(f"{head_txt} {len(placed)}개 — {text}{tail}. "
                             "미리보기로 확인하고 [16:9 제작 시작]을 누르세요.")
         self.status.set(f"구간 {len(placed)}개를 채웠습니다.")
         if placed:
@@ -5725,6 +5919,14 @@ class LandscapePanel(tk.Frame):
             self._auto_start = False
             self.app.log("  · 얼굴로 구간을 찾았습니다 — 16:9 제작을 이어서 시작합니다")
             self.start()
+        elif placed and getattr(self, "_confirm_only", False):
+            self._confirm_only = False
+            try:
+                self.app.set_auto_status("구간 찾기 완료", "확인 후 제작하세요",
+                                         Path(str(self.video_path() or "")).name)
+            except Exception:
+                pass
+            self.app.log("  · Auto ✅ 구간 찾기 완료 — 화면에서 확인한 뒤 [16:9 제작 시작]을 누르세요")
 
 
     def _detect_failed(self, e):
@@ -5738,6 +5940,16 @@ class LandscapePanel(tk.Frame):
         self.set_auto_stage(None, "구간을 찾지 못했습니다")
         self.app.log(f"✖ {src} 구간 찾기 실패: {msg}")
         self._update_seg_labels()
+        confirm_only = bool(getattr(self, "_confirm_only", False))
+        if confirm_only:
+            self._confirm_only = False
+            self._auto_start = False
+            try:
+                self.app.set_auto_status("오류", f"구간을 찾지 못했습니다 ({msg})",
+                                         Path(str(self.video_path() or "")).name)
+            except Exception:
+                pass
+            return
         if getattr(self, "_auto_start", False):
             # AUTO 모드는 사람이 화면을 보고 있지 않다 — 창을 띄워 멈추지 않고 기록만 남김
             self._auto_start = False
@@ -5840,8 +6052,17 @@ class LandscapePanel(tk.Frame):
             self._auto_start = False
             self.app.log("  · 기사 구간을 찾았습니다 — 16:9 제작을 이어서 시작합니다")
             self.start()
+        elif ok and getattr(self, "_confirm_only", False):
+            self._confirm_only = False
+            try:
+                self.app.set_auto_status("구간 찾기 완료", "확인 후 제작하세요",
+                                         Path(str(self.video_path() or "")).name)
+            except Exception:
+                pass
+            self.app.log("  · Auto ✅ 구간 찾기 완료 — 화면에서 확인한 뒤 [16:9 제작 시작]을 누르세요")
         elif not ok:
             self._auto_start = False
+            self._confirm_only = False
 
     def apply_candidate(self, no, start, end):
         """후보 구간을 구간 칸에 넣기 — [이 구간 쓰기] (v1.4.4)"""
@@ -6048,6 +6269,10 @@ class LandscapePanel(tk.Frame):
                for k, var in self.v.items()}
         # v1.4.0 — 기사 원고(여러 줄)는 창설정.json 에 그대로 담아 둡니다
         out["articles"] = {str(i): (self._articles.get(i) or "") for i in range(1, NSEG_MAX + 1)}
+        # v2.3.0 — 받아쓴 내용으로 자동 채운 기사 표시 (다음 녹화 때 지우려고)
+        out["articles_auto"] = sorted(int(i) for i in (getattr(self, "_articles_auto", set()) or set()))
+        out["articles_auto_for"] = str(getattr(self, "_articles_auto_for", "") or "")
+        out["auto_titles"] = sorted(int(i) for i in (getattr(self, "_auto_titles", set()) or set()))
         # v1.5.7 — 세부 옵션 접기/펴기 상태
         out["adv_open"] = bool(getattr(self, "_adv_open", False))
         return out
@@ -6144,6 +6369,7 @@ class LandscapePanel(tk.Frame):
         """
         snap = {"video": None, "out": "", "logos": (None, None), "l1_scale": 100.0,
                 "total": 0.0, "yt": {}, "common_thumb": "", "flags": {},
+                "seg_desc": {},
                 "gate": bool(getattr(self, "_gate_upload", False))}
         try:
             v = video if video is not None else self.video_path()
@@ -6178,6 +6404,10 @@ class LandscapePanel(tk.Frame):
             snap["flags"] = self._auto_flags()
         except Exception:
             snap["flags"] = {}
+        try:
+            snap["seg_desc"] = dict(getattr(self, "_seg_desc", {}) or {})
+        except Exception:
+            snap["seg_desc"] = {}
         return snap
 
     def seg_youtube(self, no):
@@ -6345,8 +6575,9 @@ class LandscapePanel(tk.Frame):
                 continue
             self.app.q.put(f"  ▶ 유튜브 업로드 중… {item['path'].name} (#Shorts 태그 없이)")
             try:
+                desc = S.get("유튜브설명", "") or ((snap or {}).get("seg_desc") or {}).get(no, "")
                 res = yu.upload_video(str(item["path"]), title=title,
-                                      description=S.get("유튜브설명", ""),
+                                      description=desc,
                                       tags=S.get("유튜브태그", ""),
                                       privacy=S.get("유튜브공개", "private"), category="22",
                                       add_shorts=False,

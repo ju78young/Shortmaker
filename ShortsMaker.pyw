@@ -667,7 +667,22 @@ class App:
         except Exception:
             _live_default = True
         self.v_live = tk.BooleanVar(value=bool(st.get("live_stt", _live_default)))
+        # v2.3.0 — 녹화 중 화면·얼굴 실시간 분석 (받아쓰기와 나란히)
+        try:
+            _livev_default = bool(_lm_live.load_land_settings().get("실시간화면분석", True))
+        except Exception:
+            _livev_default = True
+        self.v_livevideo = tk.BooleanVar(value=bool(st.get("live_video", _livev_default)))
+        # v2.3.0 — Auto 동작: 'full' 끝까지 자동(자르기+유튜브) / 'segments' 구간만 찾기(확인 후 제작)
+        _am0 = str(st.get("auto_mode") or "")
+        if _am0 not in ("full", "segments"):
+            try:
+                _am0 = str(_lm_live.load_land_settings().get("Auto동작") or "full")
+            except Exception:
+                _am0 = "full"
+        self.v_auto_mode = tk.StringVar(value=("segments" if _am0 == "segments" else "full"))
         self._lives = {}                 # 경로 문자열 → live_stt.LiveTranscriber
+        self._live_videos = {}           # 경로 문자열 → live_video.LiveVideoAnalyzer
         self._begun = set()              # 이미 분석을 시작한 파일 (실시간 세션 중복 방지)
         self.v_watch_state = tk.StringVar(value="")
         # v1.5.1 — AUTO 모드가 지금 무엇을 하는지 (상단 AUTO 바·상태 줄·진행 기록)
@@ -6508,6 +6523,9 @@ class App:
         if stage == "녹화 중":
             return (f"🔴 AUTO 녹화 중: {name or folder_name} — "
                     f"{detail or '실시간 받아적기'}")
+        if stage == "구간 찾기 완료":
+            return (f"🔴 AUTO ✅ 구간 찾기 완료 — {detail or '확인 후 제작하세요'}"
+                    + (f" · {name}" if name else ""))
         if stage == "감지":
             return f"🔴 AUTO · 새 파일 감지: {name} · 복사 완료 대기 중…"
         if stage == "대기 중":
@@ -6596,7 +6614,9 @@ class App:
             self.save_state()
             try:                       # v1.5.6 — 실시간 받아쓰기 켜기/끄기를 설정.ini 에도 저장
                 import landscape_maker as _lm_w
-                _lm_w.save_land_settings({"실시간받아쓰기": bool(self.v_live.get())})
+                _lm_w.save_land_settings({"실시간받아쓰기": bool(self.v_live.get()),
+                                          "실시간화면분석": bool(self.v_livevideo.get()),
+                                          "Auto동작": str(self.v_auto_mode.get() or "full")})
             except Exception:
                 pass
             # v1.4.0 — Auto 모드: 유튜브에 올릴 수 있으면 구간별 자동 업로드까지, 아니면 자르기만
@@ -6668,38 +6688,84 @@ class App:
         return S
 
     def _start_live(self, path):
-        """녹화 중인 파일의 실시간 받아쓰기 시작 — 화면 스레드 (v1.5.6)"""
+        """녹화 중인 파일의 실시간 받아쓰기 + 화면·얼굴 분석 시작 — 화면 스레드 (v1.5.6 · v2.3.0)
+
+        v2.3.0 — 받아쓰기(live_stt.LiveTranscriber)와 나란히 화면 분석(live_video.LiveVideoAnalyzer)을
+                 따로 스레드로 돌립니다. 둘 다 녹화가 끝나면 남은 끝부분만 마무리해
+                 녹화 종료 직후 구간 찾기(기사·자동)에 그대로 넘깁니다.
+        """
         path = Path(path)
         key = str(path)
         try:
             live_on = bool(self.v_live.get())
         except Exception:
             live_on = True
-        if not live_on:
-            self.log("  · 실시간 받아쓰기가 꺼져 있어, 녹화가 끝난 뒤에 분석합니다")
-            return
-        old = self._lives.get(key)
-        if old is not None and not old.done():
+        try:
+            livev_on = bool(self.v_livevideo.get())
+        except Exception:
+            livev_on = True
+        if not live_on and not livev_on:
+            self.log("  · 실시간 분석이 꺼져 있어, 녹화가 끝난 뒤에 분석합니다")
             return
         if key in self._begun:           # 이미 녹화가 끝나 분석을 시작한 파일
             return
         if not self.ffmpeg:
-            self.log("  ※ ffmpeg 가 없어 실시간 받아쓰기를 시작하지 못했습니다")
+            self.log("  ※ ffmpeg 가 없어 실시간 분석을 시작하지 못했습니다")
             return
+        started = []
+        old = (getattr(self, "_lives", {}) or {}).get(key)
+        if live_on and not (old is not None and not old.done()):
+            try:
+                import live_stt
+                lt = live_stt.LiveTranscriber(
+                    path, self.ffmpeg, self._live_settings(), ffprobe=self.ffprobe,
+                    on_progress=lambda d, nm=path.name, p=path: self.q.put(
+                        ("autostate", {"stage": "녹화 중", "file": nm,
+                                       "detail": self._live_detail_for(p)})),
+                    log=lambda m: self.q.put(m),
+                    stop=self.watch_flag.is_set)
+                self._lives[key] = lt
+                lt.start()
+                started.append("받아적기")
+            except Exception as e:
+                self.log(f"  ※ 실시간 받아쓰기를 시작하지 못했습니다: {e} — 녹화가 끝난 뒤 분석합니다")
+        if getattr(self, "_live_videos", None) is None:
+            self._live_videos = {}
+        oldv = self._live_videos.get(key)
+        if livev_on and not (oldv is not None and not oldv.done()):
+            try:
+                import live_video
+                lv = live_video.LiveVideoAnalyzer(
+                    path, self.ffmpeg, self._live_settings(), ffprobe=self.ffprobe,
+                    on_progress=lambda d, nm=path.name, p=path: self.q.put(
+                        ("autostate", {"stage": "녹화 중", "file": nm,
+                                       "detail": self._live_detail_for(p)})),
+                    log=lambda m: self.q.put(m),
+                    stop=self.watch_flag.is_set)
+                self._live_videos[key] = lv
+                lv.start()
+                started.append("화면·얼굴 분석")
+            except Exception as e:
+                self.log(f"  ※ 실시간 화면 분석을 시작하지 못했습니다: {e} — 녹화가 끝난 뒤 분석합니다")
+        if started:
+            self.set_auto_status("녹화 중", "녹화 중 — 실시간 " + " + ".join(started) + " 시작", path.name)
+
+    def _live_detail_for(self, path):
+        """지금 녹화 중인 파일의 실시간 상태 한 줄 — 받아쓰기 + 화면·얼굴 (v2.3.0)"""
+        bits = []
         try:
-            import live_stt
-            lt = live_stt.LiveTranscriber(
-                path, self.ffmpeg, self._live_settings(), ffprobe=self.ffprobe,
-                on_progress=lambda d, nm=path.name: self.q.put(
-                    ("autostate", {"stage": "녹화 중", "file": nm,
-                                   "detail": f"실시간 받아적기 ({self._live_text(d)})"})),
-                log=lambda m: self.q.put(m),
-                stop=self.watch_flag.is_set)
-            self._lives[key] = lt
-            self.set_auto_status("녹화 중", "녹화 중 — 실시간 받아적기 시작", path.name)
-            lt.start()
-        except Exception as e:
-            self.log(f"  ※ 실시간 받아쓰기를 시작하지 못했습니다: {e} — 녹화가 끝난 뒤 분석합니다")
+            lt = (getattr(self, "_lives", {}) or {}).get(str(path))
+            if lt is not None:
+                bits.append(f"실시간 받아적기 ({self._live_text(lt.state())})")
+        except Exception:
+            pass
+        try:
+            lv = (getattr(self, "_live_videos", {}) or {}).get(str(path))
+            if lv is not None:
+                bits.append(f"화면·얼굴 ({self._live_video_text(lv.state())})")
+        except Exception:
+            pass
+        return " · ".join(bits) or "실시간 분석 중"
 
     @staticmethod
     def _live_text(state):
@@ -6713,6 +6779,22 @@ class App:
             return f"{sm.fmt_time(pos)}까지 · 누적 {words}단어"
         except Exception:
             return "받아적는 중"
+
+    @staticmethod
+    def _live_video_text(state):
+        """실시간 화면·얼굴 분석 상태 → '04:30까지 · 화면 540줄' (v2.3.0)"""
+        d = state or {}
+        try:
+            if "pos" not in d and "rows" not in d:
+                return "화면 분석 중"
+            pos = float(d.get("pos") or 0.0)
+            rows = int(d.get("rows") or 0)
+            face = int(d.get("face") or 0)
+            return (f"{sm.fmt_time(pos)}까지 · 화면 {rows}줄"
+                    + (f" · 얼굴 {face}줄" if face else ""))
+        except Exception:
+            return "화면 분석 중"
+
 
     def _watch_file_seen(self, path):
         """감시 스레드에서 호출 — **바로** 화면 스레드에 넘깁니다 (여기서 기다리지 않음)
@@ -6729,24 +6811,37 @@ class App:
 
         v1.5.6 — 녹화 중에 미리 받아쓴 낱말이 있으면 그대로 기사 분석에 넘깁니다
                  (음성 인식 대기 없이 바로 기사 대조 → 자르기 → 검증).
+        v2.3.0 — 녹화 중 미리 훑어 둔 화면·얼굴 rows 를 그대로 넘겨 비디오 재스캔을 없앱니다.
+                 Auto 동작 '구간만 찾기'면 구간 카드만 띄우고 자르기·업로드는 하지 않습니다.
         """
         path = Path(path)
-        # v1.5.6 — 미리 받아쓰기가 아직 끝마무리 중이면 조금만 기다렸다가 시작
-        lt = self._lives.get(str(path))
-        if lt is not None and not lt.done() and waited < 300:
+        key = str(path)
+        lives = getattr(self, "_lives", None) or {}
+        lvids = getattr(self, "_live_videos", None) or {}
+        lt = lives.get(key)
+        lv = lvids.get(key)
+        # v1.5.6 — 미리 받아쓰기/화면 분석이 아직 끝마무리 중이면 조금만 기다렸다가 시작
+        pending = (lt is not None and not lt.done()) or (lv is not None and not lv.done())
+        if pending and waited < 300:
             self.set_auto_status("녹화 중",
-                                 f"녹화 끝 — 마지막 구간 마저 받아쓰는 중 "
-                                 f"({self._live_text(lt.state())})", path.name)
+                                 f"녹화 끝 — 마지막 남은 부분 마무리 중 "
+                                 f"({self._live_detail_for(path)})", path.name)
             try:
                 self.root.after(700, lambda: self._watch_begin(path, waited + 0.7))
             except Exception:
                 pass
             return
-        self._begun.add(str(path))
+        self._begun.add(key)
         prewords = None
         if lt is not None:
-            prewords = lt.words_now() or None
-            self._lives.pop(str(path), None)
+            try:
+                prewords = lt.words_now() or None
+            except Exception:
+                prewords = None
+            try:
+                self._lives.pop(key, None)
+            except Exception:
+                pass
             if prewords:
                 tail = (f" · 영상 밖 {lt.state().get('audio', 0):.0f}초까지 확인"
                         if lt.state().get("audio") else "")
@@ -6754,11 +6849,30 @@ class App:
                          f"— 음성 인식 대기 없이 바로 기사 분석{tail}")
             else:
                 self.log("  · 미리 받아쓴 낱말이 없습니다 — 평소처럼 처음부터 받아씁니다")
+        precomputed = None
+        if lv is not None:
+            try:
+                lvid = self._live_videos.pop(key, None)
+            except Exception:
+                lvid = None
+            try:
+                res = lv.result() if hasattr(lv, "result") else lvid
+            except Exception:
+                res = None
+            if res and res.get("ok") and (res.get("얼굴rows") or res.get("스튜디오rows")):
+                precomputed = res
+                stv = lv.state() if hasattr(lv, "state") else {}
+                self.log(f"  · 미리 훑은 화면·얼굴 분석을 그대로 씁니다 — "
+                         f"화면 {len(res.get('스튜디오rows') or [])}줄 · "
+                         f"얼굴 {len(res.get('얼굴rows') or [])}줄 "
+                         f"(녹화 중 {stv.get('chunks', 0)}토막 · 다시 훑지 않음)")
+            else:
+                self.log("  · 미리 훑은 화면 분석이 완성되지 않아 녹화가 끝난 뒤 화면을 다시 훑습니다")
         if self.busy:                       # 다른 제작이 끝나기를 기다렸다가 다시 (화면은 멈추지 않음)
             if waited >= 1800:
                 self.log(f"  ※ {path.name}: 다른 작업이 오래 걸려 이번 파일은 건너뜁니다")
                 self.set_auto_status("오류", "다른 작업이 길어 건너뜀", path.name)
-                self._begun.discard(str(path))     # v2.1.9 — 처리 표시를 남기지 않아 다음에 다시 잡음
+                self._begun.discard(key)     # v2.1.9 — 처리 표시를 남기지 않아 다음에 다시 잡음
                 return
             self.set_auto_status("대기 중", "다른 작업이 끝나기를 기다립니다", path.name)
             try:
@@ -6769,6 +6883,14 @@ class App:
         self.set_auto_status("처리 중", "원본 영상으로 잡는 중", path.name)
         self.v_video.set(str(path))
         self.show_duration()
+        # v2.3.0 — 지난 녹화에서 받아쓴 내용으로 자동 채운 기사는 새 녹화가 오면 지웁니다
+        try:
+            if self.land_panel is not None and hasattr(self.land_panel, "clear_auto_articles"):
+                af = str(getattr(self.land_panel, "_articles_auto_for", "") or "")
+                if af and af != str(path):
+                    self.land_panel.clear_auto_articles()
+        except Exception:
+            pass
         try:
             has_articles = bool(self.land_panel is not None and self.land_panel.articles())
         except Exception as e:
@@ -6786,6 +6908,11 @@ class App:
                 find_mode = str(self.land_panel.search_mode())
         except Exception:
             face_only, combo, find_mode = False, False, ""
+        try:
+            auto_mode = str(self.v_auto_mode.get() or "full")
+        except Exception:
+            auto_mode = "full"
+        segments_only = (auto_mode == "segments")
         if self.land_panel is not None and (self.mode == "land" or has_articles):
             if has_articles and self.mode != "land":
                 self.set_mode("land")            # Auto 모드 — 기사가 있으면 16:9 기사 흐름
@@ -6793,34 +6920,57 @@ class App:
             self.show_duration()
             action = watcher.plan_action("land", has_articles, face_only=face_only,
                                          combo=combo)
+            if not has_articles and action == "land_default":
+                # v2.3.0 — 기사가 없어도 화면·음성으로 기사 구간을 자동으로 나눕니다
+                action = "land_face"
             if find_mode:
                 self.log(f"  · 찾기 방식 — {find_mode}")
+            self.log("  · Auto 동작 — " + ("구간만 찾기 (확인 후 제작)" if segments_only
+                                           else "끝까지 자동 (자르기+유튜브)"))
             self.log(f"  · Auto 모드: {path.name} — "
                      + {"land_articles": "기사로 구간 찾기",
-                        "land_face": "얼굴·화면으로 구간 찾기",
+                        "land_face": "기사 없이 화면·음성으로 구간 나누기"
+                                     if not has_articles else "얼굴·화면으로 구간 찾기",
                         "land_default": "16:9 제작"}.get(action, action))
-            self.set_auto_status(
-                "처리 중",
-                {"land_articles": "기사로 구간 찾는 중",
-                 "land_face": "얼굴로 구간 찾는 중"}.get(action, "16:9 제작 중"),
-                path.name)
+            if segments_only and action in ("land_articles", "land_face"):
+                self.set_auto_status(
+                    "처리 중",
+                    "구간 찾는 중 (확인 후 제작)" if has_articles
+                    else "기사 없이 구간 나누는 중 (확인 후 제작)", path.name)
+            else:
+                self.set_auto_status(
+                    "처리 중",
+                    {"land_articles": "기사로 구간 찾는 중",
+                     "land_face": "구간 나누는 중" if not has_articles else "얼굴로 구간 찾는 중",
+                     }.get(action, "16:9 제작 중"),
+                    path.name)
             try:
                 if action == "land_articles":
-                    self.land_panel.find_by_articles(auto_start=True, prewords=prewords)
+                    if segments_only or precomputed is not None:
+                        self.land_panel.find_by_articles(
+                            auto_start=not segments_only, prewords=prewords,
+                            precomputed=precomputed, confirm_only=segments_only)
+                    else:
+                        self.land_panel.find_by_articles(auto_start=True, prewords=prewords)
                 elif action == "land_face":
-                    self.land_panel.find_by_face(auto_start=True)
+                    if segments_only or precomputed is not None or prewords is not None:
+                        self.land_panel.find_by_face(
+                            auto_start=not segments_only, prewords=prewords,
+                            precomputed=precomputed, auto_split=True, confirm_only=segments_only)
+                    else:
+                        self.land_panel.find_by_face(auto_start=True)
                 else:
                     self.land_panel.start()
             except Exception as e:
                 self.log(f"  ✖ Auto 모드: {path.name} — 시작하지 못했습니다: {e}")
                 self.set_auto_status("오류", f"시작하지 못했습니다 ({e})", path.name)
-                self._begun.discard(str(path))
+                self._begun.discard(key)
                 return
             # v2.1.9 — 작업이 실제로 시작된(busy=True) 경우에만 처리 표시를 남깁니다
             if self.busy:
                 self._mark_watch_seen(path)
             else:
-                self._begun.discard(str(path))
+                self._begun.discard(key)
             return
         if self.mode != "shorts":
             self.set_mode("shorts")          # 썸네일 탭이면 쇼츠 제작으로
@@ -6833,7 +6983,7 @@ class App:
         images = self.current_images(quiet=True)
         if images is None:
             self.set_auto_status("오류", "배경 그림을 읽지 못했습니다", path.name)
-            self._begun.discard(str(path))
+            self._begun.discard(key)
             return
         self.log(f"  · 감시 자동 시작: {path.name} ({len(jobs)}개)")
         self.set_auto_status("처리 중", f"쇼츠 제작 중 ({len(jobs)}개)", path.name)
@@ -6842,7 +6992,7 @@ class App:
         if self.busy:
             self._mark_watch_seen(path)
         else:
-            self._begun.discard(str(path))
+            self._begun.discard(key)
 
     def show_duration(self):
         """영상 길이 표시 — v2.2.0 부터 ffprobe 를 백그라운드 스레드에서 (영상 고를 때 멈칫 없음)"""
@@ -7257,6 +7407,8 @@ class App:
             "land_yt": bool(self.v_land_yt.get()),
             "watch": bool(self.v_watch.get()),
             "live_stt": bool(self.v_live.get()),
+            "live_video": bool(self.v_livevideo.get()),
+            "auto_mode": str(self.v_auto_mode.get() or "full"),
             "log_ratio": round(float(self._log_ratio), 3),
             "log_sash_v": int(getattr(self, "_log_sash_v", 2)),
             "yt_url": self.v_url.get().strip(),

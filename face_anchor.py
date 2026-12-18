@@ -1708,7 +1708,8 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
                    refine=True, progress=None, should_stop=None, companion=None,
                    classify=True, blue_min=None, min_share=None, engine=None,
                    end_check=True, end_threshold=None, end_margin=None, lead=None,
-                   dan_separate=False, dan_min_len=30.0, windows=None):
+                   dan_separate=False, dan_min_len=30.0, windows=None,
+                   rows=None, studio_rows=None):
     """기사 없이 **얼굴만으로** 리포트 구간을 찾습니다 (v2.0.0 · v2.1.0 InsightFace)
 
     v2.0.3 — `classify`(파란 배경 단신 제외/직전 자르기)를 켜면, 얼굴이 나온 구간마다
@@ -1756,9 +1757,15 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
         progress(f"아나운서 얼굴만으로 리포트를 찾습니다 — {fmt(start_at)}부터 "
                  f"{fmt(total)}까지 (초당 {float(fps):g}장 · 기준 {pct(low)}"
                  + (f" · 보조 {pct(comp)}" if comp < low else "") + ")")
-    rows = scan(ffmpeg, video, start_at, float(total), fps=fps, base=base,
-                detector=detector, embedder=embedder, refs=refs, threshold=threshold,
-                progress=progress, should_stop=should_stop, companion=companion, engine=use)
+    if rows is None:
+        rows = scan(ffmpeg, video, start_at, float(total), fps=fps, base=base,
+                    detector=detector, embedder=embedder, refs=refs, threshold=threshold,
+                    progress=progress, should_stop=should_stop, companion=companion,
+                    engine=use)
+    else:
+        # v2.3.0 — 녹화 중 미리 훑어 둔 얼굴 rows 를 그대로 씁니다 (재스캔 0)
+        rows = [r for r in rows if float(r[0]) >= start_at - 1e-6
+                and float(r[0]) <= float(total) + 1e-6]
     if not rows:
         return [], [], "영상을 훑지 못했습니다 — 영상 파일과 ffmpeg 를 확인해 주세요."
     if progress:
@@ -1767,7 +1774,8 @@ def face_only_find(ffmpeg, video, total=None, t0=0.0, min_len=FACE_MIN_LEN,
     if classify and runs:
         runs, _lines = classify_runs(ffmpeg, video, runs, blue_min=blue_min,
                                      min_share=min_share, total=total,
-                                     progress=progress, should_stop=should_stop)
+                                     progress=progress, should_stop=should_stop,
+                                     studio_rows=studio_rows)
         if progress:
             progress(blue_diag(runs))
     if progress:
@@ -1929,13 +1937,15 @@ def report_diag(rows, threshold=SIM_MIN, companion=None, min_len=FACE_MIN_LEN):
 
 # ------------------------------------------- 파란 배경 단신 화면 판별 (v2.0.3)
 def classify_runs(ffmpeg, video, runs, blue_min=None, min_share=None, total=None,
-                  samples_sec=6.0, progress=None, should_stop=None):
+                  samples_sec=6.0, progress=None, should_stop=None, studio_rows=None):
     """얼굴이 나온 구간마다 **리포트 화면인지 파란 배경 단신인지** 표시 (v2.0.3)
 
     실제 뉴스 화면에서 확인한 규칙
         · 아나운서 얼굴 + 회색·사진 리포트 그래픽 배경 → **리포트 시작** (자름)
         · 아나운서 얼굴 + 선명한 파란 세계지도 배경     → **단신** (자르지 않고, 직전 리포트의 끝)
     구간마다 앞부분 몇 장을 보고 파란 배경 비율의 평균으로 판단합니다.
+    v2.3.0 — `studio_rows`(2fps 화면 rows)를 주면 프레임을 다시 뽑지 않고 그 안의
+             파란 배경 비율·스튜디오 점수를 그대로 씁니다.
     """
     import studio_detect as sd
     blue_min = float(sd.BLUE_BG_MIN if blue_min is None else blue_min)
@@ -1953,16 +1963,29 @@ def classify_runs(ffmpeg, video, runs, blue_min=None, min_share=None, total=None
         if total:
             hi = min(float(total), hi)
         ratios, scores = [], []
-        try:
-            frames = sd.grab_frames(ffmpeg, video, lo, max(lo + 0.8, hi), fps=0.5)
-        except Exception:
-            frames = []
-        for _t, rgb in frames:
+        if studio_rows is not None:
+            for tt, sr in studio_rows or []:
+                try:
+                    ttv = float(tt)
+                except (TypeError, ValueError):
+                    continue
+                if lo - 1e-6 <= ttv <= hi + 1e-6:
+                    try:
+                        ratios.append(float((sr or {}).get("비율") or 0.0))
+                        scores.append(float((sr or {}).get("score") or 0.0))
+                    except (TypeError, ValueError):
+                        pass
+        if not ratios and studio_rows is None:
             try:
-                ratios.append(float(sd.blue_anchor_bg_score(rgb)["비율"]))
-                scores.append(float(sd.analyze_frame(rgb, None, min_share=share)["score"]))
+                frames = sd.grab_frames(ffmpeg, video, lo, max(lo + 0.8, hi), fps=0.5)
             except Exception:
-                continue
+                frames = []
+            for _t, rgb in frames:
+                try:
+                    ratios.append(float(sd.blue_anchor_bg_score(rgb)["비율"]))
+                    scores.append(float(sd.analyze_frame(rgb, None, min_share=share)["score"]))
+                except Exception:
+                    continue
         ratio = (sum(ratios) / len(ratios)) if ratios else 0.0
         score = (sum(scores) / len(scores)) if scores else 0.0
         r["파랑"] = round(ratio, 3)

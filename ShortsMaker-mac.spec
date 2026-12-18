@@ -97,7 +97,7 @@ hiddenimports += [
     "license_manager", "license_ui", "bootstrap", "youtube_uploader",
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
-    "net_ssl", "scroll_util", "live_stt", "studio_detect", "face_anchor",
+    "net_ssl", "scroll_util", "live_stt", "live_video", "studio_detect", "face_anchor",
     "face_insight", "newsdesk_sync", "preview_play", "gdrive_copy", "help_ui",
     "certifi",
     "mlx_whisper", "mlx.core", "scipy", "scipy.signal", "numba", "llvmlite",
