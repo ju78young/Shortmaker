@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.1.9"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "2.2.0"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
@@ -569,6 +569,15 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 LOG_HOOK = None  # 창 프로그램이 기록을 받아 가기 위한 연결 고리
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # ffmpeg 실행 시 검은 창 숨김
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000   # v2.2.0 — 분석·인코딩 ffmpeg 는 화면보다 낮은 우선순위
+
+
+def _child_nice():
+    """맥·리눅스 자식 ffmpeg — nice 5 (화면 Tk 스레드가 코어를 먼저 쓰게, v2.2.0)"""
+    try:
+        os.nice(5)
+    except Exception:
+        pass
 
 # ---------------------------------------------------------------- 안전한 파일 쓰기·자식 프로세스 추적 (v2.1.9)
 _SETTINGS_LOCK = threading.RLock()     # 설정.ini·창설정 저장을 한 번에 하나씩
@@ -613,7 +622,16 @@ def atomic_write_text(path, text, encoding="utf-8", mode=None):
 
 
 def tracked_popen(cmd, **kw):
-    """Popen 을 기억해 두어 창을 닫을 때 끊을 수 있게 (v2.1.9)"""
+    """Popen 을 기억해 두어 창을 닫을 때 끊을 수 있게 (v2.1.9)
+
+    v2.2.0 — 오래 걸리는 작업(분석·인코딩·오디오 뽑기·미리보기)은 낮은 우선순위로
+    띄웁니다: 윈도우 BELOW_NORMAL_PRIORITY_CLASS, 맥·리눅스 nice(5).
+    """
+    kw = dict(kw)
+    if os.name == "nt":
+        kw["creationflags"] = int(kw.get("creationflags") or 0) | int(BELOW_NORMAL_PRIORITY_CLASS)
+    elif hasattr(os, "nice") and "preexec_fn" not in kw:
+        kw["preexec_fn"] = _child_nice
     p = subprocess.Popen(cmd, **kw)
     with _ACTIVE_LOCK:
         _ACTIVE_PROCS.add(p)
@@ -1233,6 +1251,7 @@ _gpu_names_cache = {}
 _encoders_cache = {}
 _enc_test_cache = {}
 _nvenc_broken = False
+_GPU_BROKEN = set()            # v2.2.0 — 인코딩하다 실패한 GPU 인코더(그 판에서는 다시 안 씀)
 _model_used = ("cpu", "int8")
 
 
@@ -1278,6 +1297,7 @@ def reset_gpu_cache():
     _gpu_names_cache.clear()
     _encoders_cache.clear()
     _enc_test_cache.clear()
+    _GPU_BROKEN.clear()
 
 
 def cuda_libs_missing():
@@ -1807,24 +1827,65 @@ def videotoolbox_works(ffmpeg):
     return _enc_test_cache[key]
 
 
+def _hw_encoder_works(ffmpeg, name):
+    """GPU 인코더 하나를 아주 짧게 실제로 인코딩해 봅니다 (v2.2.0 — qsv·amf 공용)"""
+    if not ffmpeg:
+        return False
+    key = (str(ffmpeg), name)
+    if key not in _enc_test_cache:
+        ok = False
+        if ffmpeg_has_encoder(ffmpeg, name):
+            try:
+                r = subprocess.run(
+                    [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                     "-i", "color=c=black:s=256x256:d=0.2", "-frames:v", "1",
+                     "-c:v", name, "-f", "null", "-"],
+                    capture_output=True, creationflags=NOWIN, timeout=40,
+                )
+                ok = r.returncode == 0
+                if not ok:
+                    log(f"  ※ {name} 목록은 있지만 실제 인코딩이 안 됩니다 — 다음 인코더를 봅니다.")
+            except Exception as e:
+                ok = False
+                log(f"  ※ {name} 확인 실패 — 다음 인코더를 봅니다: {e}")
+        _enc_test_cache[key] = ok
+    return _enc_test_cache[key]
+
+
+def qsv_works(ffmpeg):
+    """인텔 내장 GPU의 h264_qsv 로 실제 인코딩이 되는지 (v2.2.0)"""
+    return _hw_encoder_works(ffmpeg, "h264_qsv")
+
+
+def amf_works(ffmpeg):
+    """AMD GPU의 h264_amf 로 실제 인코딩이 되는지 (v2.2.0)"""
+    return _hw_encoder_works(ffmpeg, "h264_amf")
+
+
 def video_encoder(ffmpeg, S=None):
     """이번 작업에 쓸 영상 인코더
-    윈도우 = h264_nvenc(NVIDIA GPU) / 맥 = h264_videotoolbox(Apple GPU) / 안 되면 libx264"""
+    윈도우 = h264_nvenc(NVIDIA) → h264_qsv(인텔 내장) → h264_amf(AMD) / 맥 = h264_videotoolbox / 안 되면 libx264"""
     global _nvenc_broken
     S = S or {}
     if _mode(S.get("영상인코더")) == "cpu":
         return "libx264"
     if sys.platform == "darwin":
         return "h264_videotoolbox" if videotoolbox_works(ffmpeg) else "libx264"
-    if _nvenc_broken:
-        return "libx264"
-    return "h264_nvenc" if nvenc_works(ffmpeg) else "libx264"
+    if not _nvenc_broken and "h264_nvenc" not in _GPU_BROKEN and nvenc_works(ffmpeg):
+        return "h264_nvenc"
+    if "h264_qsv" not in _GPU_BROKEN and qsv_works(ffmpeg):
+        return "h264_qsv"
+    if "h264_amf" not in _GPU_BROKEN and amf_works(ffmpeg):
+        return "h264_amf"
+    return "libx264"
 
 
 def encoder_label(name):
     """기록에 쓰는 인코더 이름"""
     return {"h264_nvenc": "GPU h264_nvenc (NVIDIA)",
             "h264_videotoolbox": "GPU h264_videotoolbox (Mac)",
+            "h264_qsv": "GPU h264_qsv (인텔 내장)",
+            "h264_amf": "GPU h264_amf (AMD)",
             "libx264": "CPU libx264"}.get(str(name), str(name))
 
 
@@ -1839,15 +1900,17 @@ def gpu_status(ffmpeg=None, S=None):
     encoder = video_encoder(ffmpeg, S) if ffmpeg else "libx264"
     prec = (S.get("GPU정밀도") or "float16").strip() or "float16"
     dev = names[0] if names else ("CUDA 장치" if cuda else "NVIDIA GPU 없음")
+    enc_short = {"h264_nvenc": "nvenc", "h264_qsv": "qsv(인텔)",
+                 "h264_amf": "amf(AMD)"}.get(encoder, "libx264")
     parts = [(dev if names or cuda else "NVIDIA GPU 없음"),
              (f"음성 {whisper}" + (f"({prec})" if whisper == "cuda" else "(int8)")),
-             ("인코딩 " + ("nvenc" if encoder == "h264_nvenc" else "libx264"))]
-    accelerated = whisper == "cuda" or encoder == "h264_nvenc"
+             ("인코딩 " + enc_short)]
+    accelerated = whisper == "cuda" or encoder != "libx264"
     head = "GPU 가속" if accelerated else "CPU 모드"
     if not accelerated and names:
         note = "NVIDIA GPU는 있지만 CUDA 라이브러리가 없어 CPU로 돕니다 — [구성요소 설치]에서 GPU 라이브러리를 받을 수 있어요."
     elif not accelerated:
-        note = "NVIDIA GPU를 찾지 못해 CPU로 돕니다. (드라이버가 없거나 내장 그래픽만 있는 PC)"
+        note = "GPU 인코더(NVIDIA nvenc·인텔 qsv·AMD amf)를 찾지 못해 CPU로 돕니다."
     elif whisper != "cuda":
         note = "영상 인코딩만 GPU를 씁니다. 음성 인식은 설정의 '가속'을 GPU로 바꾸면 빨라집니다."
     else:
@@ -3567,9 +3630,16 @@ def build_filter(idx, has_sub, S, L=None, bg_idx=None):
               f"crop={가로}:{세로},setsar=1[comp]")
     else:
         if mode == "blur":
+            # v2.2.0 — 1080×1920 에서 boxblur=25:5 대신 1/4 크기(270×480)에서 boxblur=6:2 뒤 확대
+            #   (같은 흐린 배경인데 인코딩 2.17배 빠름: 12.08 → 5.58초/10초 클립)
+            lw = max(2, int(가로) // 4)
+            lh = max(2, int(세로) // 4)
+            lw -= lw % 2
+            lh -= lh % 2
             g += (f"[v0]split=2[src][bsrc];"
-                 f"[bsrc]scale={가로}:{세로}:force_original_aspect_ratio=increase,"
-                 f"crop={가로}:{세로},boxblur=25:5,eq=brightness=-0.08,setsar=1[base0];")
+                  f"[bsrc]scale={lw}:{lh}:force_original_aspect_ratio=increase,"
+                  f"crop={lw}:{lh},boxblur=6:2,"
+                  f"scale={가로}:{세로}:flags=bilinear,eq=brightness=-0.08,setsar=1[base0];")
         elif mode == "image" and bg_idx is not None:
             # 바탕을 원본 프레임에서 만들어(시간을 영상과 맞춘 뒤) 배경 사진을 꽉 채워 덮음
             # cover = 비율을 지켜 키우고(force_original_aspect_ratio=increase) 넘친 부분을 가운데 기준으로 잘라 냄
@@ -3613,6 +3683,14 @@ def encoder_args(name, S):
         # 맥(Apple GPU): CRF 가 없어 비트레이트로 품질을 정합니다. -allow_sw = 소프트웨어로도 시도
         return ["-c:v", "h264_videotoolbox", "-b:v", "8M", "-maxrate", "12M",
                 "-bufsize", "24M", "-allow_sw", "1", "-prio_speed", "1"]
+    if name == "h264_qsv":
+        # 인텔 내장 GPU (v2.2.0): CRF 대신 -global_quality (ICQ) · veryfast
+        return ["-c:v", "h264_qsv", "-preset", "veryfast",
+                "-global_quality", str(S["crf"])]
+    if name == "h264_amf":
+        # AMD GPU (v2.2.0): -qp_i/-qp_p (고정 양자화) · speed · 실패하면 make_short 가 libx264 로
+        return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp",
+                "-qp_i", str(S["crf"]), "-qp_p", str(S["crf"])]
     # CPU(libx264) 로 인코딩할 때 — GPU 인코더가 없는 PC 는 화면이 오래 멈추지 않도록
     # 변환 속도를 우선합니다(medium → veryfast). 화질 차이는 눈에 띄지 않습니다.
     return ["-c:v", "libx264", "-preset", CPU_X264_PRESET, "-crf", str(S["crf"])]
@@ -3666,6 +3744,8 @@ def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, 
         detail = (r.stderr or b"").decode("utf-8", "replace").strip()[-500:]
         if i + 1 < len(tries):
             log("  ※ GPU 인코딩에 실패해 CPU(libx264)로 다시 만듭니다.")
+            if name != "libx264":
+                _GPU_BROKEN.add(name)          # v2.2.0 — 다음 구간부터는 이 인코더를 건너뜀
             if name == "h264_nvenc":
                 _nvenc_broken = True
     raise RuntimeError("ffmpeg 오류" + (f": {detail}" if detail else ""))
@@ -3846,7 +3926,10 @@ def _preview_pillow(out_png, frame_path, images, title, S, L, size, sample=None,
                            Image.LANCZOS)
         base = base.crop(((base.width - W) // 2, (base.height - H) // 2,
                           (base.width - W) // 2 + W, (base.height - H) // 2 + H))
-        base = base.filter(ImageFilter.GaussianBlur(25))
+        # v2.2.0 — ffmpeg 필터와 같이 1/4 크기에서 흐리게 → 확대 (미리보기도 빨라집니다)
+        base = base.resize((max(2, W // 4), max(2, H // 4)), Image.BILINEAR)
+        base = base.filter(ImageFilter.GaussianBlur(6))
+        base = base.resize((W, H), Image.BILINEAR)
         base = Image.eval(base, lambda v: int(v * 0.9))
     elif S["화면모드"] == "crop":
         scale = max(W / crop.width, H / crop.height)

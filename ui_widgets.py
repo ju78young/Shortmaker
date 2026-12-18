@@ -736,6 +736,7 @@ class FlowRow(tk.Frame):
         self._last_error = None
         self._sig = None          # v2.1.3 — 마지막 배치 때의 폭 지문 (검증용)
         self._verify_job = None
+        self._cfg_job = None      # v2.2.0 — 자신의 <Configure> 도 40ms 디바운스
         try:
             self.bind("<Configure>", self._on_configure, add="+")
         except Exception:
@@ -811,7 +812,25 @@ class FlowRow(tk.Frame):
         self._breaks = set()
         self.reflow()
 
-    def _on_configure(self, _e):
+    def _on_configure(self, e=None):
+        """자신의 폭이 바뀔 때 — 창 리사이즈 중 매번 reflow 하지 않고 40ms 모아서 한 번 (v2.2.0)"""
+        w = int(getattr(e, "width", 0) or 0)
+        if w and abs(w - getattr(self, "_cw", 0)) < 2:
+            return
+        self._cw = w
+        try:
+            if getattr(self, "_cfg_job", None):
+                self.after_cancel(self._cfg_job)
+        except Exception:
+            pass
+        try:
+            self._cfg_job = self.after(40, self._reflow_configured)
+        except Exception:
+            self._cfg_job = None
+            self.reflow()
+
+    def _reflow_configured(self):
+        self._cfg_job = None
         self.reflow()
 
     def rows(self, width: int = None):

@@ -30,6 +30,28 @@ SKIN_MIN = 0.006                # 사람 상자 안 피부톤 비중 하한
 STATIC_MIN = 0.55               # 배경 고정 정도 하한 (1 = 앞 프레임과 똑같음)
 UNIFORM_MIN = 0.30              # 배경색이 고른 정도 하한 (스튜디오 배경)
 NOWIN = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000   # v2.2.0 — 분석·인코딩 ffmpeg 는 화면보다 낮은 우선순위
+
+
+def _child_nice():
+    """맥·리눅스 자식 프로세스 — nice 5 (Tk 화면 스레드가 코어를 먼저 쓰게, v2.2.0)"""
+    try:
+        os.nice(5)
+    except Exception:
+        pass
+
+
+def child_kwargs():
+    """subprocess.run/Popen 에 넘길 '낮은 우선순위 + 창 숨김' 인자 (v2.2.0)
+
+    윈도우는 BELOW_NORMAL_PRIORITY_CLASS, 맥·리눅스는 preexec_fn nice(5).
+    분석·인코딩이 코어를 다 써도 화면(Tk)은 먼저 반응하게 합니다.
+    """
+    if os.name == "nt":
+        return {"creationflags": int(NOWIN) | int(BELOW_NORMAL_PRIORITY_CLASS)}
+    if hasattr(os, "nice"):
+        return {"preexec_fn": _child_nice}
+    return {}
 
 
 # ------------------------------------------------------------------ 프레임
@@ -90,7 +112,7 @@ def hwaccel_args(ffmpeg, video, t0=0.0, size=(W, H), timeout=20):
                "-an", "-sn", "-vf", f"scale={w}:{h}", "-f", "rawvideo",
                "-pix_fmt", "rgb24", "-"]
         try:
-            r = subprocess.run(cmd, capture_output=True, creationflags=NOWIN, timeout=timeout)
+            r = subprocess.run(cmd, capture_output=True, timeout=timeout, **child_kwargs())
         except Exception:
             continue
         if r.returncode == 0 and len(r.stdout or b"") >= w * h * 3:
@@ -147,14 +169,14 @@ def grab_frames(ffmpeg, video, t0, t1, fps=2.0, size=(W, H), timeout=None):
                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
 
     try:
-        r = subprocess.run(_cmd(hw), capture_output=True, creationflags=NOWIN, timeout=timeout)
+        r = subprocess.run(_cmd(hw), capture_output=True, timeout=timeout, **child_kwargs())
     except Exception:
         return []
     if (r.returncode != 0 or not r.stdout) and hw:
         # 가속이 안 되면 그 영상은 소프트웨어로 기억하고 바로 다시 (v2.1.7)
         _hw_failed(video, (w, h))
         try:
-            r = subprocess.run(_cmd([]), capture_output=True, creationflags=NOWIN, timeout=timeout)
+            r = subprocess.run(_cmd([]), capture_output=True, timeout=timeout, **child_kwargs())
         except Exception:
             return []
     if r.returncode != 0 or not r.stdout:
@@ -454,13 +476,21 @@ def scene_cuts(ffmpeg, video, t0, t1, threshold=SCENE_THRESHOLD, width=320, time
     if dur <= 0.03:
         return []
     import re
-    cmd = [str(ffmpeg), "-hide_banner", "-loglevel", "info", "-nostats", "-an", "-sn",
-           "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
-           "-vf", f"scale={int(width)}:-2,select='gt(scene,{float(threshold):.3f})',showinfo",
-           "-f", "null", "-"]
+    hw = hwaccel_args(ffmpeg, video, t0, size=(W, H))
+
+    def _cmd(hw_args):
+        return [str(ffmpeg), "-hide_banner", "-loglevel", "info", "-nostats", "-an", "-sn",
+                *hw_args, "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+                "-vf", f"scale={int(width)}:-2,select='gt(scene,{float(threshold):.3f})',showinfo",
+                "-f", "null", "-"]
+
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NOWIN,
-                          timeout=timeout)
+        r = subprocess.run(_cmd(hw), capture_output=True, text=True,
+                           timeout=timeout, **child_kwargs())
+        if (r.returncode != 0 or not ((r.stderr or "") + (r.stdout or ""))) and hw:
+            _hw_failed(video, (W, H))
+            r = subprocess.run(_cmd([]), capture_output=True, text=True,
+                               timeout=timeout, **child_kwargs())
         text = (r.stderr or "") + (r.stdout or "")
     except Exception:
         return []
@@ -542,9 +572,29 @@ def _studio_runs_near(ffmpeg, video, lo, hi, fps=4.0, min_share=MIN_SHARE):
     return runs(studio_flags(rows)) if rows else []
 
 
+def _merge_runs(items):
+    """여러 띠에서 나온 실행 구간을 이어 붙임 — 같은 상태로 겹치거나 0.3초 이내면 하나로 (v2.2.0)"""
+    out = []
+    for r in sorted(items or [], key=lambda x: float(x.get("start") or 0.0)):
+        if out and out[-1].get("studio") == r.get("studio") and \
+                float(r.get("start") or 0.0) <= float(out[-1].get("end") or 0.0) + 0.3:
+            out[-1]["end"] = max(float(out[-1].get("end") or 0.0), float(r.get("end") or 0.0))
+        else:
+            out.append(dict(r))
+    return out
+
+
+def _runs_from_rows(rows, band, min_share=MIN_SHARE):
+    """미리 훑어 둔 2fps rows 에서 [band] 안의 스튜디오 구간만 꺼냄 (v2.2.0)"""
+    lo, hi = float(band[0]), float(band[1])
+    part = [r for r in rows or [] if lo - 1e-6 <= float(r[0]) <= hi + 1e-6]
+    return runs(studio_flags(part)) if part else []
+
+
 def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
                     include_start=True, end_window=10.0, start_window=12.0,
-                    min_len=5.0, progress=None, should_stop=None, bounds=None):
+                    min_len=5.0, progress=None, should_stop=None, bounds=None,
+                    studio_rows=None):
     """찾은 구간의 시작·끝을 스튜디오 화면 경계에 맞춥니다 (v1.5.6)
 
     끝  : 기사 마지막 문장 뒤 **스튜디오가 시작되는 순간 직전**으로 당깁니다
@@ -594,9 +644,25 @@ def refine_segments(found, ffmpeg, video, total=None, min_share=MIN_SHARE,
         floor_len = max(float(min_len), min(8.0, max(0.0, (b - a)) * 0.5))
         lo = max(0.0, a - start_window - 1.0)
         hi = (min(float(total), b + end_window) if total else b + end_window)
+        # v2.2.0 — 구간 전체(4fps) 대신 경계에 필요한 두 띠만: 시작 [a-13, a+2] · 끝 [b-3, b+11]
+        #   (combo_context 의 전체 2fps 스캔 rows 가 있으면 그 rows 에서 꺼내 씁니다 — 중복 스캔 0)
+        ban_hi = (min(float(total), b + float(end_window) + 1.0) if total
+                  else b + float(end_window) + 1.0)
+        bands = [(max(0.0, a - float(start_window) - 1.0), a + 2.0),
+                 (b - 3.0, ban_hi)]
         run_list = []
         try:
-            run_list = _studio_runs_near(ffmpeg, video, lo, hi, min_share=min_share)
+            if studio_rows is not None:
+                for lo_b, hi_b in bands:
+                    if hi_b > lo_b:
+                        run_list += _runs_from_rows(studio_rows, (lo_b, hi_b), min_share=min_share)
+                run_list = _merge_runs(run_list)
+            else:
+                for lo_b, hi_b in bands:
+                    if hi_b > lo_b:
+                        run_list += _studio_runs_near(ffmpeg, video, lo_b, hi_b,
+                                                      min_share=min_share)
+                run_list = _merge_runs(run_list)
         except Exception:
             run_list = []
         # ── 끝: 기사 끝 뒤(또는 끝이 이미 스튜디오 안이면 그 앞) 스튜디오가 시작되는 순간 직전

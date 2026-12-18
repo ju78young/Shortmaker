@@ -5872,15 +5872,58 @@ class LandscapePanel(tk.Frame):
         self._refresh_found_button()
 
     def show_duration(self):
+        """영상 길이·해상도 표시 — v2.2.0 부터 ffprobe 를 백그라운드에서 (화면 멈춤 없음)
+
+        영상을 고른 순간 화면 스레드에서 ffprobe 를 부르면 0.1~0.5초(네트워크 드라이브는 더)
+        멈칫했습니다. 작업 스레드에서 읽어 큐로 화면에 반영합니다.
+        """
         p = self.v["video"].get().strip()
         if not p or not Path(p).is_file():
             self.l_dur.configure(text="")
             return
-        total = sm.video_duration(self.app.ffprobe, Path(p))
-        size = sm.probe_size(self.app.ffprobe, Path(p)) if self.app.ffprobe else None
-        self._total = (str(Path(p)), float(total or 0.0))
-        self.l_dur.configure(text=(f"길이 {sm.fmt_time(total)}" if total else "길이 확인 중")
-                             + (f" · {size[0]}x{size[1]}" if size else ""))
+        ffprobe = getattr(self.app, "ffprobe", None)
+        if not ffprobe:
+            self.l_dur.configure(text="길이 확인 중")
+            self._total = (str(Path(p)), 0.0)
+            return
+        self._dur_gen = getattr(self, "_dur_gen", 0) + 1
+        gen = self._dur_gen
+        try:
+            self.l_dur.configure(text="길이 확인 중")
+        except Exception:
+            pass
+
+        def work():
+            try:
+                total = sm.video_duration(ffprobe, Path(p))
+                size = sm.probe_size(ffprobe, Path(p)) if ffprobe else None
+            except Exception:
+                total, size = None, None
+            try:
+                self.app.q.put(("call", lambda: self._apply_duration(gen, p, total, size)))
+            except Exception:
+                pass
+
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except Exception:
+            pass
+
+    def _apply_duration(self, gen, path, total, size):
+        """백그라운드에서 읽은 길이를 화면에 반영 — 그새 영상이 바뀌었으면 버림 (v2.2.0)"""
+        if gen != getattr(self, "_dur_gen", 0):
+            return
+        try:
+            if str(self.v["video"].get().strip()) != str(path):
+                return
+        except Exception:
+            return
+        self._total = (str(Path(path)), float(total or 0.0))
+        try:
+            self.l_dur.configure(text=(f"길이 {sm.fmt_time(total)}" if total else "길이 확인 중")
+                                 + (f" · {size[0]}x{size[1]}" if size else ""))
+        except Exception:
+            pass
 
     def video_path(self):
         p = self.v["video"].get().strip()

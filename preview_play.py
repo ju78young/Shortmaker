@@ -303,7 +303,10 @@ def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, l
 
 
 def stop(handle):
-    """재생 중인 ffplay 프로세스 끝내기 → True/False (기본 플레이어는 끄지 않음)"""
+    """재생 중인 ffplay 프로세스 끝내기 → True/False (기본 플레이어는 끄지 않음)
+
+    v2.2.0 — 화면 스레드에서 부르므로 wait(3) 대신 wait(0.2) 후 kill() 로 바로 돌아옵니다.
+    """
     try:
         proc = (handle or {}).get("프로세스")
         if proc is None:
@@ -311,9 +314,12 @@ def stop(handle):
         if proc.poll() is None:
             proc.terminate()
             try:
-                proc.wait(timeout=3)
+                proc.wait(timeout=0.2)
             except Exception:
-                proc.kill()
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
         _untrack(proc)
         return True
     except Exception:

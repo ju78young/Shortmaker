@@ -49,8 +49,8 @@ def _tmp(name):
 def test_version_docs():
     section("1) 버전 v2.1.7 · 릴리즈 노트 · 버전 이력 · README · 사용법")
     import build_installer as bi
-    check("APP_VERSION = 2.1.7 이상", sm.APP_VERSION in ("2.1.7", "2.1.8", "2.1.9"), sm.APP_VERSION)
-    check("설치형 VERSION = 2.1.7 이상", bi.VERSION in ("2.1.7", "2.1.8", "2.1.9"), bi.VERSION)
+    check("APP_VERSION = 2.1.7 이상", sm.APP_VERSION in ("2.1.7", "2.1.8", "2.1.9", "2.2.0"), sm.APP_VERSION)
+    check("설치형 VERSION = 2.1.7 이상", bi.VERSION in ("2.1.7", "2.1.8", "2.1.9", "2.2.0"), bi.VERSION)
     notes = HERE / "docs/release-notes-v2.1.7.md"
     check("릴리즈 노트 있음", notes.is_file(), str(notes))
     body = notes.read_text(encoding="utf-8") if notes.is_file() else ""
@@ -59,16 +59,16 @@ def test_version_docs():
         check(f"릴리즈 노트에 {why}", word in body, body[:80])
     vh = text_of("docs/version-history.md")
     check("버전 이력에 v2.1.7", "| v2.1.7 |" in vh, "")
-    check("README 제목 v2.1.7", text_of("README.md").splitlines()[0].rstrip().endswith(("v2.1.7", "v2.1.8", "v2.1.9")),
+    check("README 제목 v2.1.7", text_of("README.md").splitlines()[0].rstrip().endswith(("v2.1.7", "v2.1.8", "v2.1.9", "v2.2.0")),
           text_of("README.md").splitlines()[0])
     check("README 에 v2.1.7 절", "## v2.1.7" in text_of("README.md"), "")
     check("README 에 v2.1.8 절", "## v2.1.8" in text_of("README.md"), "")
     check("사용법 제목 v2.1.7", text_of("사용법.txt").splitlines()[0].strip() in ("쇼츠 메이커 v2.1.7 사용법",
-                                                            "쇼츠 메이커 v2.1.8 사용법", "쇼츠 메이커 v2.1.9 사용법"),
+                                                            "쇼츠 메이커 v2.1.8 사용법", "쇼츠 메이커 v2.1.9 사용법", "쇼츠 메이커 v2.2.0 사용법"),
           text_of("사용법.txt").splitlines()[0])
     check("맥 사용법 제목 v2.1.7",
           text_of("맥_사용법.txt").splitlines()[0].strip().startswith(("쇼츠 메이커 v2.1.7",
-                                                                         "쇼츠 메이커 v2.1.8", "쇼츠 메이커 v2.1.9")),
+                                                                         "쇼츠 메이커 v2.1.8", "쇼츠 메이커 v2.1.9", "쇼츠 메이커 v2.2.0")),
           text_of("맥_사용법.txt").splitlines()[0])
 
 
@@ -269,7 +269,14 @@ def test_boundary_scan():
     long_span = lm.boundary_windows([(0.0, 200.0), (190.0, 400.0)], total=1000.0)
     check("긴 묶음은 290초씩 나눔", all(b - a <= lm.BOUND_SCAN_MAX + 0.01 for a, b in long_span),
           long_span)
-    check("나눠도 각 구간은 한 창에", len(long_span) == 2, long_span)
+    # v2.2.0 — 구간 전체가 아니라 시작·끝 경계 띠(±4초 스냅 범위)만 훑습니다
+    check("경계 띠만 — [0,4] · [178,212] · [396,412]",
+          long_span == [(0.0, 4.0), (178.0, 212.0), (396.0, 412.0)], long_span)
+    for s, e in [(0.0, 200.0), (190.0, 400.0)]:
+        for p in (s, e):
+            check(f"{p:.0f}초 ±4초 스냅 창이 한 창에 덮임",
+                  any(a <= max(0.0, p - 4.0) + 0.01 and b >= p + 4.0 - 0.01 for a, b in long_span),
+                  long_span)
 
     calls = {"scene": 0, "sil": 0}
     real_scene, real_sil = lm.detect_scene_cuts, lm.detect_silences

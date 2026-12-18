@@ -6845,15 +6845,42 @@ class App:
             self._begun.discard(str(path))
 
     def show_duration(self):
+        """영상 길이 표시 — v2.2.0 부터 ffprobe 를 백그라운드 스레드에서 (영상 고를 때 멈칫 없음)"""
         v = Path(self.v_video.get().strip() or ".")
         if not (self.ffprobe and v.is_file()):
             self.v_dur.set("")
             return
-        d = sm.video_duration(self.ffprobe, v)
-        if d:
-            h, rem = divmod(int(d), 3600)
-            m, s = divmod(rem, 60)
-            self.v_dur.set(f"영상 길이 {h}:{m:02d}:{s:02d}" if h else f"영상 길이 {m}:{s:02d}")
+        self._dur_gen = getattr(self, "_dur_gen", 0) + 1
+        gen = self._dur_gen
+        ffprobe = self.ffprobe
+
+        def work():
+            try:
+                d = sm.video_duration(ffprobe, v)
+            except Exception:
+                d = None
+
+            def apply():
+                if gen != getattr(self, "_dur_gen", 0):
+                    return
+                try:
+                    if str(self.v_video.get() or "").strip() != str(v):
+                        return
+                except Exception:
+                    return
+                if d:
+                    h, rem = divmod(int(d), 3600)
+                    m, s = divmod(rem, 60)
+                    self.v_dur.set(f"영상 길이 {h}:{m:02d}:{s:02d}" if h else f"영상 길이 {m}:{s:02d}")
+            try:
+                self.q.put(("call", apply))
+            except Exception:
+                pass
+
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except Exception:
+            pass
 
     def add_item(self):
         a, b = self.e_start.get().strip(), self.e_end.get().strip()
@@ -7029,15 +7056,10 @@ class App:
             messagebox.showwarning("쇼츠 메이커", "구성요소를 설치하지 못했습니다.\n" + str(e))
 
     def log(self, line):
-        """진행 기록 — 버퍼에 넣고, 지금 보고 있는 탭의 기록 칸에도 넣는다"""
-        try:
-            if not hasattr(self, "_log_lines"):
-                self._log_lines = []
-            self._log_lines.append(str(line))
-            if len(self._log_lines) > 400:
-                del self._log_lines[:200]
-        except Exception:
-            pass
+        """진행 기록 — 버퍼에 넣고, 지금 보고 있는 탭의 기록 칸에도 넣는다
+
+        v2.2.0 — 버퍼(_log_lines)에 두 번 쌓이던 것을 _log_add 한 곳만 남김
+        """
         self._log_add(line)
         box = getattr(self, "logbox", None)
         if box is None:                     # 유튜브 탭처럼 기록 칸이 없는 화면

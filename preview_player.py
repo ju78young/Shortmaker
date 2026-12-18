@@ -323,7 +323,11 @@ class PreviewPlayer:
 
     # ------------------------------------------------------------ 정지
     def stop(self):
-        """재생을 끝내고 자원을 정리합니다 → 멈췄으면 True"""
+        """재생을 끝내고 자원을 정리합니다 → 멈췄으면 True
+
+        v2.2.0 — 화면(Tk) 스레드에서 부르므로 오래 기다리지 않습니다:
+        terminate → wait(0.2) → kill, 스레드 join(0.3). (예전 wait(2)+join(1.5) 로 최5초 멈춤)
+        """
         had = self._video is not None or self._audio is not None or bool(self._audio_cmd)
         self._stop.set()
         self._audio_cmd = None
@@ -337,9 +341,12 @@ class PreviewPlayer:
                     if proc.poll() is None:
                         proc.terminate()
                         try:
-                            proc.wait(timeout=2)
+                            proc.wait(timeout=0.2)
                         except Exception:
-                            proc.kill()
+                            try:
+                                proc.kill()
+                            except Exception:
+                                pass
                 except Exception:
                     pass
                 try:
@@ -352,7 +359,7 @@ class PreviewPlayer:
         self._thread = None
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             try:
-                thread.join(timeout=1.5)
+                thread.join(timeout=0.3)
             except Exception:
                 pass
         with self._lock:

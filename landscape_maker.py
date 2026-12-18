@@ -981,6 +981,8 @@ _bound_cache = {}
 _bound_spans = {}            # str(video) → [(a, b, cuts, sils), …]
 BOUND_MERGE_GAP = 45.0       # 구간 사이 빈틈이 이보다 짧으면 한 번에 훑습니다
 BOUND_SCAN_MAX = 290.0       # 한 번에 훑는 최대 길이 (TransNetV2 는 300초까지만 씀)
+BOUND_SNAP_BEFORE = 12.0     # v2.2.0 — 시작·끝 스냅은 ±4초만 보므로 그 앞만 조금 더 본다
+BOUND_SNAP_AFTER = 4.0
 
 
 def detect_scene_cuts(ffmpeg, video, t0=0.0, dur=None, threshold=0.30, fps=4, width=320):
@@ -988,23 +990,52 @@ def detect_scene_cuts(ffmpeg, video, t0=0.0, dur=None, threshold=0.30, fps=4, wi
 
     방송 리포트는 앵커 화면 → 자료 화면 → 현장 화면처럼 화면이 바뀌며 꼭지가 시작됩니다.
     작은 크기로 줄여 초당 4장만 보므로 긴 영상도 빠릅니다.
+    v2.2.0 — 하드웨어 디코딩을 먼저 시도하고, 안 되면 바로 소프트웨어로.
     """
     if not ffmpeg or not video:
         return []
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "info", "-nostats"]
-    if t0:
-        cmd += ["-ss", f"{max(0.0, float(t0)):.3f}"]
-    if dur:
-        cmd += ["-t", f"{float(dur):.3f}"]
-    cmd += ["-i", str(video), "-an", "-sn",
-            "-vf", f"fps={fps},scale={width}:-2,select='gt(scene,{threshold})',showinfo",
-            "-f", "null", "-"]
+    hw = []
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True,
-                           creationflags=sm.NOWIN, timeout=600)
-        text = (r.stderr or "") + (r.stdout or "")
+        import studio_detect as _sd
+        hw = _sd.hwaccel_args(ffmpeg, video, float(t0 or 0.0), size=(_sd.W, _sd.H))
     except Exception:
+        hw = []
+
+    def _cmd(hw_args):
+        c = [ffmpeg, "-hide_banner", "-loglevel", "info", "-nostats", *hw_args]
+        if t0:
+            c += ["-ss", f"{max(0.0, float(t0)):.3f}"]
+        if dur:
+            c += ["-t", f"{float(dur):.3f}"]
+        c += ["-i", str(video), "-an", "-sn",
+              "-vf", f"fps={fps},scale={width}:-2,select='gt(scene,{threshold})',showinfo",
+              "-f", "null", "-"]
+        return c
+
+    def _run(hw_args):
+        kw = {}
+        try:
+            import studio_detect as _sd
+            kw = _sd.child_kwargs()
+        except Exception:
+            kw = {"creationflags": sm.NOWIN}
+        try:
+            return subprocess.run(_cmd(hw_args), capture_output=True, text=True,
+                                  timeout=600, **kw)
+        except Exception:
+            return None
+
+    r = _run(hw)
+    if (r is None or r.returncode != 0) and hw:
+        try:
+            import studio_detect as _sd
+            _sd._hw_failed(video, (_sd.W, _sd.H))
+        except Exception:
+            pass
+        r = _run([])
+    if r is None:
         return []
+    text = (r.stderr or "") + (r.stdout or "")
     out = []
     for m in re.finditer(r"pts_time:\s*([0-9]+(?:\.[0-9]+)?)", text):
         out.append(round(float(t0) + float(m.group(1)), 2))
@@ -1032,8 +1063,14 @@ def detect_silences(ffmpeg, video, t0=0.0, dur=None, noise_db=-32.0, min_d=0.35)
     cmd += ["-i", str(video), "-vn",
             "-af", f"silencedetect=noise={noise_db}dB:d={min_d}", "-f", "null", "-"]
     try:
+        kw = {}
+        try:
+            import studio_detect as _sd
+            kw = _sd.child_kwargs()
+        except Exception:
+            kw = {"creationflags": sm.NOWIN}
         r = subprocess.run(cmd, capture_output=True, text=True,
-                           creationflags=sm.NOWIN, timeout=600)
+                           timeout=600, **kw)
         text = (r.stderr or "") + (r.stdout or "")
     except Exception:
         return []
@@ -1088,31 +1125,73 @@ def _scan_span(ffmpeg, video, a, b):
 
 
 def _covered_span(video, a, b):
-    """이미 넓게 훑어 둔 대역 중 [a, b] 를 덮는 것이 있으면 그 결과 (v2.1.7)"""
-    best = None
-    for sa, sb, cuts, sils in (_bound_spans.get(str(video)) or []):
-        if sa <= a + 0.05 and sb >= b - 0.05:
-            if best is None or (sb - sa) < (best[1] - best[0]):
-                best = (sa, sb, cuts, sils)
-    return None if best is None else (best[2], best[3])
+    """저장된 창들의 합집합이 [a, b] 전체를 덮으면 그 안의 (cuts, sils) (v2.1.7 · v2.2.0 합집합)"""
+    spans = sorted(
+        [(sa, sb, cuts, sils) for sa, sb, cuts, sils in (_bound_spans.get(str(video)) or [])
+         if float(sb) >= float(a) - 0.05 and float(sa) <= float(b) + 0.05],
+        key=lambda x: float(x[0]))
+    if not spans:
+        return None
+    cur = float(a)
+    cuts, sils = [], []
+    for sa, sb, c, s in spans:
+        if float(sa) > cur + 0.06:
+            break                               # 빈틈
+        if float(sb) >= cur - 0.05:
+            cuts += _within(c, max(float(a), float(sa)), min(float(b), float(sb)))
+            sils += _within(s, max(float(a), float(sa)), min(float(b), float(sb)))
+            cur = max(cur, float(sb))
+    if cur < float(b) - 0.05:
+        return None
+    return sorted(set(cuts)), sorted(set(sils))
+
+
+def _covered_items(video, probes):
+    """probes = [(a, b), …] 각각을 저장된 창 하나가 덮으면 그 안의 경계를 합쳐 돌려줌 (v2.2.0)"""
+    spans = _bound_spans.get(str(video)) or []
+    if not spans:
+        return None
+    cuts, sils = [], []
+    for a, b in probes:
+        if float(b) <= float(a):
+            continue
+        hit = None
+        for sa, sb, c, s in spans:
+            if float(sa) <= float(a) + 0.05 and float(sb) >= float(b) - 0.05:
+                if hit is None or (float(sb) - float(sa)) < (float(hit[1]) - float(hit[0])):
+                    hit = (sa, sb, c, s)
+        if hit is None:
+            return None
+        cuts += _within(hit[2], a, b)
+        sils += _within(hit[3], a, b)
+    return sorted(set(cuts)), sorted(set(sils))
 
 
 def boundary_windows(ranges, total=None, pad=8.0, merge_gap=BOUND_MERGE_GAP,
                      max_span=BOUND_SCAN_MAX):
-    """구간 목록 [(시작, 끝), …] → 한 번만 훑을 창 [(a, b), …] (v2.1.7)
+    """구간 목록 [(시작, 끝), …] → 한 번만 훑을 창 [(a, b), …] (v2.1.7 · v2.2.0 경계 띠)
 
-    · 서로 가깝거나(merge_gap 이내) 겹치는 구간은 한 창으로 묶습니다.
+    v2.2.0 — 구간 전체를 훑지 않고, ±4초 스냅에 필요한 경계 띠만 만듭니다.
+      시작 [start-12, start+4] · 끝 [end-4, end+12] (가까우면 한 창으로 묶음).
+      스냅(`article_match.snap_range`)은 시작·끝에서 ±4초 안의 경계만 보므로 결과가 같습니다.
     · 한 창이 max_span(기본 290초)을 넘지 않게 — TransNetV2 는 300초까지만 쓰므로.
-    · 어떤 구간이든 창 **하나 안에** 통째로 들어가게 만듭니다(걸치지 않게).
     """
     spans = []
     for start, end in (ranges or []):
-        a = max(0.0, float(start) - float(pad))
-        b = float(end) + float(pad)
+        try:
+            s, e = float(start), float(end)
+        except (TypeError, ValueError):
+            continue
         if total:
-            b = min(float(total), b)
-        if b > a:
-            spans.append((a, b))
+            s = min(s, float(total))
+            e = min(e, float(total))
+        for a, b in ((s - BOUND_SNAP_BEFORE, s + BOUND_SNAP_AFTER),
+                     (e - BOUND_SNAP_AFTER, e + BOUND_SNAP_BEFORE)):
+            a = max(0.0, a)
+            if total:
+                b = min(float(total), b)
+            if b > a:
+                spans.append((a, b))
     spans.sort()
     out, cur = [], None
     for a, b in spans:
@@ -1153,6 +1232,27 @@ def prepare_boundaries(ffmpeg, video, ranges, total=None, pad=8.0, progress=None
     return done
 
 
+def _snap_boundaries(ffmpeg, video, start, end, total=None):
+    """스냅(±4초)에 필요한 시작·끝 경계만 꺼냄 — 저장된 경계 띠 창에서, 없으면 그 부근만 스캔 (v2.2.0)"""
+    tol = float(BOUND_SNAP_AFTER)               # ±4초 스냅 창과 같은 폭
+    a0 = max(0.0, float(start) - tol)
+    b0 = float(start) + tol
+    a1 = max(0.0, float(end) - tol)
+    b1 = float(end) + tol
+    if total:
+        b0 = min(float(total), b0)
+        b1 = min(float(total), b1)
+    probes = []
+    if b0 > a0:
+        probes.append((a0, b0))
+    if b1 > a1:
+        probes.append((a1, b1))
+    got = _covered_items(video, probes)
+    if got is not None:
+        return got
+    return _scan_span(ffmpeg, video, a0, max(b0, b1))
+
+
 def _snap_found_rows(ffmpeg, video, found, total=None, progress=None, only=None):
     """찾은 구간의 시작·끝을 화면 전환·무음 경계에 맞춥니다 (v1.4.4, v1.5.4에서 분리)
 
@@ -1179,8 +1279,7 @@ def _snap_found_rows(ffmpeg, video, found, total=None, progress=None, only=None)
             if progress:
                 progress(f"※ 경계를 한 번에 훑지 못해 구간별로 봅니다: {e}")
     for f in want:
-        cuts, sils = detect_boundaries(ffmpeg, video, f["start"], f["end"], pad=8.0,
-                                       total=total)
+        cuts, sils = _snap_boundaries(ffmpeg, video, f["start"], f["end"], total=total)
         if not cuts and not sils:
             continue
         ns, ne, moved = am.snap_range(f["start"], f["end"], cuts, sils,
@@ -1473,6 +1572,22 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
     #   리포트가 끝나면 늘 스튜디오 화면으로 돌아옵니다. 기사 끝은 **스튜디오로 바뀍는 순간 직전**,
     #   다음 기사 시작은 **앵커가 소개하는 스튜디오 화면부터** 맞춥니다.
     #   v2.0.3 — 복합 판단에서 '스튜디오(앵커) 감지'를 켜 두면 단독 옵션이 꺼져 있어도 함께 씁니다.
+    # v2.2.0 — 복합 판단을 켜면 영상 전체 2fps 얼굴·화면 rows 를 **여기서 한 번만** 만들어
+    #   스튜디오 보정(3d) · 얼굴 보정(3e) · 복합 판단(3f)이 함께 씁니다 (두 번 훑던 것을 없앰)
+    combo_ctx = None
+    if cfg["복합판단"] and not (should_stop and should_stop()):
+        try:
+            import face_anchor as _fa0
+            _fa0.ensure_embeddings(None, (cfg.get("얼굴엔진") or None), log=progress)
+        except Exception:
+            pass
+        try:
+            combo_ctx = combo_context(ffmpeg, video, S, total=total, progress=progress,
+                                      should_stop=should_stop)
+        except Exception as e:
+            combo_ctx = None
+            if progress:
+                progress(f"  · 복합 판단 준비를 건너뜁니다: {e}")
     use_studio = bool(cfg["스튜디오보정"] or (cfg["복합판단"] and cfg["복합스튜디오"]))
     if use_studio and any(f.get("찾음") for f in found) \
             and not (should_stop and should_stop()):
@@ -1487,7 +1602,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
             found, studio_lines = sd.refine_segments(
                 found, ffmpeg, video, total=total, min_share=cfg["스튜디오비중"],
                 include_start=cfg["스튜디오시작포함"], min_len=cfg["최소길이"],
-                progress=progress, should_stop=should_stop)
+                progress=progress, should_stop=should_stop,
+                studio_rows=((combo_ctx or {}).get("스튜디오rows")))
             times["스튜디오"] = time.time() - t0
             if progress:
                 progress(sd.summary_line(found))
@@ -1518,7 +1634,8 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                     found, ffmpeg, video, total=total, min_len=cfg["리포트최소"],
                     end_window=cfg["얼굴뒤여유"], threshold=face_thr,
                     fps=cfg["얼굴스캔간격"], progress=progress, should_stop=should_stop,
-                    engine=face_engine, lead=cfg["얼굴시작앞당김"])
+                    engine=face_engine, lead=cfg["얼굴시작앞당김"],
+                    rows=((combo_ctx or {}).get("얼굴rows")))
                 times["얼굴"] = time.time() - t0
                 if progress:
                     for line in face_lines:
@@ -1573,8 +1690,10 @@ def find_articles(ffmpeg, video, S, articles, progress=None, should_stop=None,
                 pass
         t0 = time.time()
         try:
-            ctx = combo_context(ffmpeg, video, S, total=total, progress=progress,
-                                should_stop=should_stop)
+            if combo_ctx is None:
+                combo_ctx = combo_context(ffmpeg, video, S, total=total, progress=progress,
+                                          should_stop=should_stop)
+            ctx = combo_ctx
             found, combo_lines = combo_apply(found, ctx, ffmpeg=ffmpeg, video=video,
                                              words=words, total=total, progress=progress,
                                              should_stop=should_stop)
@@ -2960,10 +3079,12 @@ COMBO_SILENCE_TOL = 4.0
 
 
 def combo_context(ffmpeg, video, S=None, total=None, base=None, detector=None,
-                  embedder=None, refs=None, progress=None, should_stop=None):
+                  embedder=None, refs=None, progress=None, should_stop=None,
+                  face_rows=None, studio_rows=None):
     """켜 둔 신호를 미리 모읍니다 — 얼굴 한 번, 스튜디오(화면) 한 번 (v2.0.3)
 
     돌려주는 값: {'켠': [...], 'cfg': {...}, '얼굴rows':…, '스튜디오rows':…, '전체': 초}
+    v2.2.0 — face_rows·studio_rows 를 주면 그 rows 를 그대로 씁니다(다시 훑지 않음).
     """
     import article_segments as art
     import face_anchor as fa
@@ -2979,35 +3100,49 @@ def combo_context(ffmpeg, video, S=None, total=None, base=None, detector=None,
         ctx["얼굴진단"] = ctx["스튜디오진단"] = "영상 길이를 알 수 없어 화면 신호를 건너뜁니다"
         return ctx
     if "얼굴" in on:
-        use = list(refs if refs is not None else fa.reference_embeddings(base, face_engine))
-        if use:
-            try:
-                rows = fa.scan(ffmpeg, video, 0.0, ctx["전체"], fps=cfg["얼굴스캔간격"],
-                               base=base, detector=detector, embedder=embedder, refs=use,
-                               threshold=face_thr, progress=progress,
-                               should_stop=should_stop,
-                               companion=face_comp, engine=face_engine)
-                ctx["얼굴rows"] = rows
-                ctx["얼굴진단"] = fa.diag_line(rows, face_thr, face_comp)
-            except Exception as e:
-                ctx["얼굴진단"] = f"얼굴을 확인하지 못했습니다: {e}"
+        if face_rows is not None:
+            ctx["얼굴rows"] = face_rows
+            ctx["얼굴진단"] = fa.diag_line(face_rows, face_thr, face_comp)
         else:
-            ctx["얼굴진단"] = "등록한 아나운서 얼굴이 없어 얼굴 신호를 건너뜁니다"
+            use = list(refs if refs is not None else fa.reference_embeddings(base, face_engine))
+            if use:
+                try:
+                    rows = fa.scan(ffmpeg, video, 0.0, ctx["전체"], fps=cfg["얼굴스캔간격"],
+                                   base=base, detector=detector, embedder=embedder, refs=use,
+                                   threshold=face_thr, progress=progress,
+                                   should_stop=should_stop,
+                                   companion=face_comp, engine=face_engine)
+                    ctx["얼굴rows"] = rows
+                    ctx["얼굴진단"] = fa.diag_line(rows, face_thr, face_comp)
+                except Exception as e:
+                    ctx["얼굴진단"] = f"얼굴을 확인하지 못했습니다: {e}"
+            else:
+                ctx["얼굴진단"] = "등록한 아나운서 얼굴이 없어 얼굴 신호를 건너뜁니다"
     if "스튜디오" in on:
-        try:
-            rows = sd.scan_video(ffmpeg, video, ctx["전체"], fps=2.0,
-                                 min_share=cfg["스튜디오비중"], progress=progress,
-                                 should_stop=should_stop)
-            ctx["스튜디오rows"] = rows
-            ctx["스튜디오진단"] = sd.studio_diag(rows)
-            if progress and rows:
-                dans = sd.dan_starts(rows)
+        if studio_rows is not None:
+            ctx["스튜디오rows"] = studio_rows
+            ctx["스튜디오진단"] = sd.studio_diag(studio_rows)
+            if progress and studio_rows:
+                dans = sd.dan_starts(studio_rows)
                 if dans:
                     progress("파란 배경 단신 화면 " + str(len(dans)) + "곳 — "
                              + " · ".join(fmt_clock(t) for t in dans[:6])
                              + " (직전 리포트를 이 앞에서 자릅니다)")
-        except Exception as e:
-            ctx["스튜디오진단"] = f"화면을 확인하지 못했습니다: {e}"
+        else:
+            try:
+                rows = sd.scan_video(ffmpeg, video, ctx["전체"], fps=2.0,
+                                     min_share=cfg["스튜디오비중"], progress=progress,
+                                     should_stop=should_stop)
+                ctx["스튜디오rows"] = rows
+                ctx["스튜디오진단"] = sd.studio_diag(rows)
+                if progress and rows:
+                    dans = sd.dan_starts(rows)
+                    if dans:
+                        progress("파란 배경 단신 화면 " + str(len(dans)) + "곳 — "
+                                 + " · ".join(fmt_clock(t) for t in dans[:6])
+                                 + " (직전 리포트를 이 앞에서 자릅니다)")
+            except Exception as e:
+                ctx["스튜디오진단"] = f"화면을 확인하지 못했습니다: {e}"
     if progress:
         for line in (ctx["얼굴진단"], ctx["스튜디오진단"]):
             if line:

@@ -177,9 +177,11 @@ def _session(path=None, base=None):
     import onnxruntime as ort
     opts = ort.SessionOptions()
     try:
-        opts.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 2)))
+        opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
         opts.inter_op_num_threads = 1
         opts.log_severity_level = 3
+        # v2.2.0 — 얼굴 세션과 번갈아 돌 때 스핀 대기로 코어를 뺏지 않게
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     except Exception:
         pass
     sess = None
@@ -209,6 +211,9 @@ def _cpu_session(base=None):
     opts = ort.SessionOptions()
     try:
         opts.log_severity_level = 3
+        opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
+        opts.inter_op_num_threads = 1
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     except Exception:
         pass
     sess = ort.InferenceSession(str(p), sess_options=opts,
@@ -332,19 +337,48 @@ def boundary_times(probs, fps=FPS, t0=0.0, threshold=THRESHOLD, min_gap=0.30):
 
 
 def read_frames(ffmpeg, video, t0, t1, fps=FPS, timeout=180):
-    """영상의 [t0, t1] 을 48×27 RGB 로 → (N, 27, 48, 3) uint8 (없으면 빈 배열)"""
+    """영상의 [t0, t1] 을 48×27 RGB 로 → (N, 27, 48, 3) uint8 (없으면 빈 배열)
+
+    v2.2.0 — 하드웨어 디코딩(-hwaccel)을 먼저 시도하고, 안 되면 바로 소프트웨어로.
+    """
     import numpy as np
     t0 = max(0.0, float(t0))
     dur = max(0.04, float(t1) - t0)
-    cmd = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin",
-           "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
-           "-an", "-sn", "-vf", f"fps={float(fps):g},scale={W}:{H}",
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    hw = []
     try:
-        r = subprocess.run(cmd, capture_output=True, creationflags=NOWIN, timeout=timeout)
+        import studio_detect as sd
+        hw = sd.hwaccel_args(ffmpeg, video, t0, size=(sd.W, sd.H))
     except Exception:
-        return np.zeros((0, H, W, 3), dtype="uint8")
-    if r.returncode != 0 or not r.stdout:
+        hw = []
+
+    def _cmd(hw_args):
+        return [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin",
+                *hw_args,
+                "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
+                "-an", "-sn", "-vf", f"fps={float(fps):g},scale={W}:{H}",
+                "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+
+    def _run(cmd):
+        try:
+            kw = {}
+            try:
+                import studio_detect as sd
+                kw = sd.child_kwargs()
+            except Exception:
+                kw = {"creationflags": NOWIN} if os.name == "nt" else {}
+            return subprocess.run(cmd, capture_output=True, timeout=timeout, **kw)
+        except Exception:
+            return None
+
+    r = _run(_cmd(hw))
+    if (r is None or r.returncode != 0 or not r.stdout) and hw:
+        try:
+            import studio_detect as sd
+            sd._hw_failed(video, (sd.W, sd.H))
+        except Exception:
+            pass
+        r = _run(_cmd([]))
+    if r is None or r.returncode != 0 or not r.stdout:
         return np.zeros((0, H, W, 3), dtype="uint8")
     raw = np.frombuffer(r.stdout, dtype=np.uint8)
     n = raw.size // (W * H * 3)

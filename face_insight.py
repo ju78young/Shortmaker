@@ -173,6 +173,17 @@ def _open_session(path, prefer=None):
     import onnxruntime as ort
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
+    # v2.2.0 — SCRFD·ArcFace 세션을 번갈아 부를 때 스핀 대기로 서로 코어를 뺏지 않게
+    #   (실측 224.6 → 141.4 ms/장) · 화면용으로 코어 하나를 남깁니다
+    try:
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    except Exception:
+        pass
+    try:
+        opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
+        opts.inter_op_num_threads = 1
+    except Exception:
+        pass
     errs = []
     for provs in provider_plan(prefer):
         try:
@@ -554,12 +565,16 @@ class Engine:
             new_w, new_h = size, max(8, int(round(size / ratio)))
         else:
             new_w, new_h = max(8, int(round(size * ratio))), size
+        # v2.2.0 — 정사각 size×size 패딩 대신 입력 비율에 맞춘 캔버스(16:9 → 640×384, 연산 40% 절약)
+        #   스트라이드 격자는 캔버스 크기로, 좌표 역산은 리사이즈된 실제 영상 높이(new_h)로!
+        canvas_w = ((int(new_w) + 31) // 32) * 32
+        canvas_h = ((int(new_h) + 31) // 32) * 32
         try:
             import cv2
             resized = cv2.resize(img, (new_w, new_h))
         except Exception:
             return []
-        canvas = np.zeros((size, size, 3), dtype=np.uint8)
+        canvas = np.zeros((canvas_h, canvas_w, 3), dtype=np.uint8)
         canvas[:new_h, :new_w, :] = resized[:, :, ::-1]      # RGB → BGR (학습과 같은 순서)
         blob = ((canvas.astype(np.float32) - 127.5) / 128.0)
         blob = blob.transpose(2, 0, 1)[None, :, :, :]        # BGR 그대로 (학습과 같은 순서)
@@ -574,7 +589,7 @@ class Engine:
             scores = np.asarray(outs[idx]).reshape(-1)
             bbox_preds = np.asarray(outs[idx + fmc]).reshape(-1, 4) * stride
             kps_preds = np.asarray(outs[idx + fmc * 2]).reshape(-1, 10) * stride
-            fh, fw = size // stride, size // stride
+            fh, fw = canvas_h // stride, canvas_w // stride
             centers = np.stack(np.mgrid[:fh, :fw][::-1], axis=-1).astype(np.float32)
             centers = (centers * stride).reshape((-1, 2))
             centers = np.repeat(centers, 2, axis=0)          # num_anchors = 2

@@ -1068,15 +1068,45 @@ def scan_frames(frames, refs=None, detector=None, embedder=None, threshold=SIM_M
     return out
 
 
+SCAN_CHUNK = 240.0           # v2.2.0 — 대용량 영상도 240초씩 뽑아 RAM 스파이크 없이 (scan_video 와 같은 값)
+
+
+def rows_in(rows, lo, hi):
+    """[(시각, 있음, 유사도)] 에서 [lo, hi] 안의 줄만 (v2.2.0 — 전체 스캔 rows 를 나눠 쓰기)"""
+    lo, hi = float(lo), float(hi)
+    return [r for r in (rows or []) if lo - 1e-6 <= float(r[0]) <= hi + 1e-6]
+
+
 def scan(ffmpeg, video, t0, t1, fps=SCAN_FPS, base=None, detector=None, embedder=None,
          refs=None, threshold=SIM_MIN, progress=None, should_stop=None, companion=None,
          engine=None):
-    """영상의 [t0, t1] 을 훑어 등록한 얼굴이 나오는지 → scan_frames 결과"""
+    """영상의 [t0, t1] 을 훑어 등록한 얼굴이 나오는지 → scan_frames 결과
+
+    v2.2.0 — 240초가 넘으면 잘라서 뽑습니다(grab_frames 가 한 번에 통째로 받아 RAM 을
+    크게 쓰던 것 완화). 결과는 같은 시각 목록입니다.
+    """
     import studio_detect as sd
-    frames = sd.grab_frames(ffmpeg, video, max(0.0, float(t0)), float(t1), fps=fps)
-    return scan_frames(frames, refs=refs, detector=detector, embedder=embedder,
-                       threshold=threshold, base=base, progress=progress,
-                       should_stop=should_stop, companion=companion, engine=engine)
+    a, b = max(0.0, float(t0)), float(t1)
+    if b - a <= SCAN_CHUNK:
+        frames = sd.grab_frames(ffmpeg, video, a, b, fps=fps)
+        return scan_frames(frames, refs=refs, detector=detector, embedder=embedder,
+                           threshold=threshold, base=base, progress=progress,
+                           should_stop=should_stop, companion=companion, engine=engine)
+    out = []
+    t = a
+    while t < b - 0.05:
+        if should_stop and should_stop():
+            break
+        end = min(b, t + SCAN_CHUNK)
+        frames = sd.grab_frames(ffmpeg, video, t, end, fps=fps)
+        part = scan_frames(frames, refs=refs, detector=detector, embedder=embedder,
+                           threshold=threshold, base=base, progress=progress,
+                           should_stop=should_stop, companion=companion, engine=engine)
+        for r in part:
+            if not out or float(r[0]) > float(out[-1][0]) + 1e-6:
+                out.append(r)
+        t = end
+    return out
 
 
 def face_runs(rows, min_run=MIN_RUN):
@@ -1261,9 +1291,10 @@ def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
                       start_window=START_WINDOW, end_window=END_WINDOW,
                       threshold=SIM_MIN, fps=SCAN_FPS, base=None, detector=None,
                       embedder=None, refs=None, progress=None, should_stop=None,
-                      engine=None, lead=None):
+                      engine=None, lead=None, rows=None):
     """영상을 훑어 등록한 아나운서 얼굴로 모든 구간의 시작·끝을 맞춥니다 (v1.5.7 · v2.1.0 엔진 선택)
 
+    v2.2.0 — rows 를 주면 구간마다 다시 훑지 않고 그 전체 스캔 결과에서 [lo, hi] 만 꺼내 씁니다.
     돌려주는 값: (found, [설명 줄]) — 등록 얼굴·엔진이 없으면 그대로 돌려줍니다.
     """
     lines = []
@@ -1277,7 +1308,7 @@ def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
     refs = list(refs if refs is not None else reference_embeddings(base, use))
     if not refs or not found or not ffmpeg:
         return found, lines
-    rows = []
+    got_rows = []
     order = sorted([f for f in found if f.get("찾음")],
                    key=lambda x: float(x.get("start") or 0.0))
     for f in order:
@@ -1288,15 +1319,19 @@ def apply_face_anchor(found, ffmpeg, video, total=None, min_len=80.0,
         hi = b + float(end_window)
         if total:
             hi = min(float(total), hi)
+        if rows is not None:
+            got_rows += rows_in(rows, lo, hi)
+            continue
         if progress:
             progress(f"구간 {f.get('no')}: 아나운서 얼굴을 확인합니다 "
                      f"({fmt(t_span(hi - lo))} 대역)")
         try:
-            rows += scan(ffmpeg, video, lo, hi, fps=fps, base=base, detector=detector,
-                         embedder=embedder, refs=refs, threshold=threshold,
-                         progress=progress, should_stop=should_stop, engine=use)
+            got_rows += scan(ffmpeg, video, lo, hi, fps=fps, base=base, detector=detector,
+                             embedder=embedder, refs=refs, threshold=threshold,
+                             progress=progress, should_stop=should_stop, engine=use)
         except Exception as e:
             lines.append(f"  · 구간 {f.get('no')}: 얼굴 확인을 건너뜁니다 ({e})")
+    rows = got_rows
     if not rows:
         return found, lines
     rows.sort(key=lambda r: r[0])
