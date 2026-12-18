@@ -90,15 +90,41 @@ v2.1.8 코드를 정밀 분석해 보니, 기존 검사가 스텁(가짜 함수)
   묶음 실행에서 검사합니다.
 - `pyflakes` — 운영 모듈 37개에서 새 경고·에러 없음(`bootstrap.py` 의 `undefined name 'net_ssl'` 해소).
 
+## 빌드·자산 (2026-12-18)
+
+GitHub Actions 가 태그 푸시(`v2.1.9`)로 빌드해 올렸습니다 — 둘 다 **success**.
+
+- Windows 설치형 빌드 run `50276565165` — success
+- macOS DMG 빌드 run `50276565125` — success
+
+| 자산 | 크기 | SHA-256 |
+| --- | --- | --- |
+| `Shortmaker-Setup-v2.1.9.exe` | 144,264,904 B (137.6MB) | `6d3c595fd2200905da9048defc728d43d2e106a9a58b293c2b7cb34ec8729b85` |
+| `Shortmaker-Setup-v2.1.9.manifest.json` | 229,349 B | `ecf829265b0be64b4bcc84b31fe3a40be32c7f040fa7666a51c90916e07d7eda` |
+| `Shortmaker-2.1.9-macOS-arm64.dmg` | 391,347,987 B (373.2MB) | `0760f4c80f3a884868b5a39888d58d22bbcd83ed6f283162644635d52353c8fc` |
+| `Shortmaker-2.1.9-macOS-arm64.dmg.sha256` | 99 B | `345a0040f76bf58fa29fe5dbb92feb6620f0202816ead57428941e7b3c03e335` |
+
+- 윈도우 설치형 — 묶은 파일 **3,874개**(`payload_files`), `bin\ffmpeg.exe`·`bin\ffprobe.exe`와 함께
+  **`bin\ffplay.exe` 포함**(manifest 확인). `build_installer.py --verify` 통과
+  (지역 모듈 36개 · .py 37개 문법 · 시크릿 의심 문자열 없음).
+  Python 3.12.16 · 2026-12-18 10:35:05 UTC 빌드.
+- 맥 `.dmg` — Apple Silicon(arm64) 네이티브 · ffmpeg·ffprobe 포함 · ad-hoc 서명 · `hdiutil verify` VALID ·
+  앱 자체 검사(frozen·darwin·arm64·쓰기 가능·글꼴 11) 통과.
+  `eugeneware/ffmpeg-static` 정적 빌드에는 ffprobe/ffmpeg 만 있어 `.app` 에는 ffplay 가 없습니다
+  (spec 은 `tools/ffmpeg/ffplay` 가 있을 때만 넣습니다) — 맥의 별도 창 재생은 ffplay 없이 작업 스레드 클립으로 돕니다.
+- 릴리즈 자산 4종 모두 내려받기 주소 HTTP 200 확인.
+
 ## 확인한 것 / 확인해야 하는 것
 
-- 확인함 — 위 검사 전부, `pyflakes` 정적 검사, `build_installer.FFMPEG_TOOLS`·`ShortsMaker-mac.spec` 에
-  `ffplay` 포함, 원자적 저장(`os.replace`)·자식 프로세스 정리·OAuth 타임아웃 동작(검사에서 확인).
+- 확인함 — 모듈별 회귀 검사 전부 통과(합계 5,103항목 · 실패 0), `tests_build_check.py`(시크릿 검사) 52항목,
+  `tests_mac_frozen.py` 25항목, `pyflakes` 정적 검사, `build_installer.FFMPEG_TOOLS`·`ShortsMaker-mac.spec` 에
+  `ffplay` 포함, 원자적 저장(`os.replace`)·자식 프로세스 정리·OAuth 타임아웃 동작(검사에서 확인),
+  윈도우 설치형 manifest 의 `version=2.1.9`·`bin\ffplay.exe` 포함.
 - 확인해야 함 — 실제 윈도우 PC·맥미니 M4 에서 ffplay 내장 설치형의 **별도 창 재생 소리**,
   ffplay 가 빠진 환경에서 클립이 작업 스레드로 만들어지는지, Cohere 를 고른 16:9 자막 인식.
 
 ## 받는 법
 
-- 윈도우: `Shortmaker-Setup-v2.1.9.exe`
+- 윈도우: `Shortmaker-Setup-v2.1.9.exe` (FFmpeg·ffprobe·ffplay 내장 — 첫 실행에 따로 받지 않음)
 - 맥(Apple Silicon): `Shortmaker-2.1.9-macOS-arm64.dmg`
 - 앱의 `[🔄 업데이트 확인]` 으로도 받을 수 있습니다.
