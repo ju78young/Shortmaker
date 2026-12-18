@@ -103,10 +103,33 @@
   성장하는 MKV 를 미리 훑어 rows 누적, 실패 시 `ok=False` 폴백, `precomputed_rows` 재스캔 0,
   기사 없는 자동 구간·제목·설명·발화 폴백, Auto 동작 설정 저장·구간만 찾기(제작 미실행·완료 안내)·
   자동 기사/제목 정리·직접 기사 보존.
-- 기존 검사(버전 단언은 v2.3.0 허용으로 갱신) 전부 실패 0, `pyflakes` 신규 경고 0.
+- 기존 검사(버전 단언은 v2.3.0 허용으로 갱신) 전부 실패 0, `pyflakes` 신규 경고 0 — 위 「검사」 항목 참고.
 - 이 환경에서는 얼굴·음성 모델과 실제 OBS 녹화를 쓸 수 없어 화면 파트만 실측했습니다 —
   얼굴 등록 PC·실제 OBS 녹화 파일에서 최종 확인이 필요합니다.
 
-## 빌드 · 릴리즈 결과
+## 빌드 · 릴리즈 결과 (2026-12-19)
 
-(빌드·자산 확인 후 추가)
+- **CI**: Windows 설치형 빌드 run `50409573905` **success**, macOS DMG 빌드 run `50409573908` **success**
+- **릴리즈**: https://github.com/ju78young/Shortmaker/releases/tag/v2.3.0
+- **첨부 자산 4종** (모두 HTTP 200 확인):
+
+| 파일명 | 용량 | SHA-256 |
+| --- | --- | --- |
+| `Shortmaker-Setup-v2.3.0.exe` | 144,836,786 B (138.1MB) | `5d857994446eb0faaa4acfec46bf5ffb44e3fdf4d81b7eb1746e0f666fe0f7a1` |
+| `Shortmaker-Setup-v2.3.0.manifest.json` | 229,441 B | `ef3863499842df13e0ed2ad4d58ad6d3a3b8144612b07457aeb2a81da40c464b` |
+| `Shortmaker-2.3.0-macOS-arm64.dmg` | 402,675,321 B (384.0MB) | `5f99f0d3d519ac23c6eac1356b253bdbce4d120f7e64ae2bb9e512afb202c5d8` |
+| `Shortmaker-2.3.0-macOS-arm64.dmg.sha256` | 99 B | `65f620a2e1941f0b5643ca572893925d0a1bebf43a3bbe0f743a6a101bac6640` |
+
+- **윈도우 설치형**: manifest `version=2.3.0` · `payload_files=3,877` · `built_at=2026-12-18 23:26:26`(UTC) · `build_seconds=226.9`.
+  `bin\ffmpeg.exe`·`bin\ffplay.exe`·`아이콘.ico`·`아이콘.png`·`live_video.py` 포함.
+  `build_installer.py --verify` 통과 — 설치 파일 안 항목 3,882개(NSIS 가 넣은 `Uninstall.exe` 제외 대조),
+  묶은 파일 3,877개가 이름 그대로 모두 들어 있음, 지역 모듈 37개(`live_video` 포함)·시작 모듈 19개,
+  프로그램 `.py` 38개 문법 오류 없음, 시크릿·개인정보 의심 문자열 없음.
+- **맥 `.dmg`**: `아이콘.png`(1024×1024 RGBA)로부터 `아이콘.icns`(963,678 B) 생성 확인, PyInstaller arm64 네이티브 빌드,
+  앱 자체 검사 결과 `frozen=True · platform=darwin · machine=arm64 · BASE=~/Documents/Shortmaker · 쓰기 가능 · ffmpeg/ffprobe 동봉`,
+  ad-hoc 서명, `hdiutil verify` **VALID**. `eugeneware/ffmpeg-static`에는 ffplay 가 없어 `.app` 에는 ffplay 가 빠집니다(v2.2.0과 같음).
+- **검사**: Xvfb(1440×900)에서 `build_check`·`mac_frozen`·`tests_v122~v220`·`tests_v230` — **합계 5,256항목 · 실패 0**
+  (`tests_v230.py` 114항목 포함). `pyflakes` 는 기존 경고 17건 그대로, 새 파일·수정 파일 신규 경고 0.
+  `tests_v131` 은 이전 v2.1.9·v2.2.0 기록과 같은 순서 의존 예외(`tests_v123 has no attribute 'test_blue_roi'`)로 이번 변경과 무관합니다.
+- **실기기 확인 필요**: 실제 OBS 녹화 파일(MKV)에서의 실시간 화면·얼굴 rows, 얼굴 등록 PC 에서의 실시간 얼굴 스캔,
+  인텔·AMD 내장 GPU(qsv/amf)·NVIDIA(nvenc)·Apple VideoToolbox 인코딩은 CI/컨테이너에서 실측할 수 없었습니다.
