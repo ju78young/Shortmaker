@@ -27,6 +27,13 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+# v2.1.9 — _fetch() 가 SSL 인증서 문제가 있는 PC 에서 쓰려던 모듈.
+#   import 가 빠져 있어 ffmpeg 내려받기가 매번 NameError 로 실패했습니다.
+try:
+    import net_ssl
+except Exception:  # pragma: no cover - net_ssl 이 없는 환경
+    net_ssl = None
+
 import shorts_maker as sm
 
 FROZEN = bool(getattr(sys, "frozen", False))   # .exe(실행파일) 판인지
@@ -212,7 +219,11 @@ def ffmpeg_dest_dirs():
 
 
 def _unzip_tools(zpath: Path, dest: Path = None):
-    """압축 안의 bin/ffmpeg.exe·ffprobe.exe 를 설치 폴더에 푼다"""
+    """압축 안의 bin/ffmpeg.exe·ffprobe.exe·ffplay.exe 를 설치 폴더에 푼다
+
+    v2.1.9 — 미리보기 소리·별도 창 재생에 쓰는 ffplay.exe 도 함께 풉니다.
+    (릴리즈 자산 ffmpeg-only.zip 에는 ffmpeg 만 들어 있어 ffplay 는 없을 수 있습니다)
+    """
     got = []
     dest = Path(dest or FFMPEG_DIR)
     dest.mkdir(parents=True, exist_ok=True)
@@ -220,7 +231,8 @@ def _unzip_tools(zpath: Path, dest: Path = None):
         for info in z.infolist():
             name = Path(info.filename).name.lower()
             path = info.filename.replace("\\", "/")
-            if name in ("ffmpeg.exe", "ffprobe.exe") and ("/bin/" in path or path.startswith("bin/")):
+            if name in ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") and (
+                    "/bin/" in path or path.startswith("bin/")):
                 with z.open(info) as src, open(dest / name, "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 got.append(name)

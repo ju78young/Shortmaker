@@ -469,6 +469,12 @@ class App:
         self.q = queue.Queue()
         self.stop_flag = threading.Event()
         self.watch_flag = threading.Event()
+        # v2.1.9 — 감시 스레드는 세대마다 제 Event 를 따로 갖습니다(이중 감시 방지)
+        self._watch_events = []
+        self._watch_threads = []
+        self._watch_watcher = None
+        self._edit_waits = []      # 자막 수정 창을 기다리는 작업 스레드 (닫을 때 풀어 줌)
+        self._shutdown_done = False
         self.busy = False
         self.ready = False
         self.preview_img = None
@@ -779,6 +785,12 @@ class App:
         self.root.after(300, self.refresh_finished)
         self.root.after(400, self.check_setup)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        # v2.1.9 — 업데이트 설치로 root.destroy() 를 부르는 길(창 닫기 버튼을 거치지 않음)에서도
+        #   하던 일을 정리하고 창설정을 저장합니다.
+        try:
+            root.bind("<Destroy>", self._on_root_destroy, add="+")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 스타일
     def _styles(self):
@@ -1129,6 +1141,8 @@ class App:
         p = prof(f"set_mode({mode})")          # v1.4.8 — 단계별 시간(SHORTMAKER_PROFILE=1)
         self._capture_mode()
         self._stash_view(self.mode)
+        # v2.1.9 — 탭을 떠나기 전에 돌고 있던 미리보기 재생(칸 안·별도 창)과 소리를 정리
+        self._stop_preview_playback()
         if p:
             p.mark("stash")
         self.mode = mode
@@ -1140,6 +1154,20 @@ class App:
         if p:
             p.mark("save_state(미룸)")
             p.done()
+
+    def _stop_preview_playback(self):
+        """탭을 옮길 때 — 16:9 미리보기 재생(칸 안·별도 창)을 바로 멈춥니다 (v2.1.9)"""
+        panel = getattr(self, "land_panel", None)
+        if panel is None:
+            return
+        try:
+            panel._stop_inline_all()
+        except Exception:
+            pass
+        try:
+            panel.stop_play(silent=True)
+        except Exception:
+            pass
 
     # ------------------------------------------------ v1.4.8 탭 화면 캐시
     def _view_alive(self, view):
@@ -2612,7 +2640,8 @@ class App:
                 path = updater.download(asset["url"], dest, progress=progress)
                 # v1.4.1 — 릴리즈의 확인 기록(manifest)과 크기·sha256 이 같은지 보고 넘긴다
                 ok, why = updater.verify_download(path, rel.get("assets"), asset["name"])
-                self.log(f"  · 받은 파일 확인: {why}")
+                # v2.1.9 — 작업 스레드에서 화면 위젯(self.log)을 직접 만지지 않고 q 로 넘깁니다
+                self.q.put(f"  · 받은 파일 확인: {why}")
                 if not ok:
                     try:
                         Path(path).unlink()
@@ -2651,6 +2680,7 @@ class App:
             messagebox.showinfo("업데이트", "설치 창을 열었습니다.\n설치가 끝나면 새 버전으로 다시 열립니다.",
                                 parent=self.root)
             try:
+                self._closing_for_update = True
                 self.root.after(1200, self.root.destroy)   # 파일 잠금을 피하려고 지금 창을 답는다
             except Exception:
                 pass
@@ -2668,6 +2698,7 @@ class App:
                 f"바뀌지 않으면 '응용 프로그램' 에서 Shortmaker 를 직접 열어 주세요.\n기록: {log}",
                 parent=self.root)
             try:
+                self._closing_for_update = True
                 self.root.after(800, self.root.destroy)   # 앱이 끝나야 새 앱으로 바꿀 수 있습니다
             except Exception:
                 pass
@@ -4785,25 +4816,33 @@ class App:
             self.install_youtube_libs()
         return False
 
-    def upload_bridge(self, path, title, opts):
-        """제작 스레드에서 쇼츠를 다 만든 직후 — 유튜브에 올림 (실패해도 파일은 그대로)"""
+    def upload_bridge(self, path, title, opts, watch=None, thumb=None):
+        """제작 스레드에서 쇼츠를 다 만든 직후 — 유튜브에 올림 (실패해도 파일은 그대로)
+
+        v2.1.9 — watch(자동 감시 중인가)·thumb(썸네일 파일)는 화면 스레드에서 미리 받아 옵니다.
+          작업 스레드에서 Tk 변수(self.v_watch)를 읽지 않습니다.
+        """
         res = {"ok": False, "error": "", "path": str(path), "url": ""}
+        if watch is None:
+            try:
+                watch = bool(self.v_watch.get())
+            except Exception:
+                watch = False
+        if thumb is None:
+            thumb = getattr(self, "thumb_file", "") or ""
         try:
             import youtube_uploader as yu
 
             def prog(pct, note=""):
                 self.q.put(note or f"  유튜브 업로드 {pct}%")
-                try:
-                    if self.v_watch.get():
-                        self.q.put(("autostate", {"stage": "처리 중",
-                                                  "detail": f"유튜브 업로드 {pct}%"}))
-                except Exception:
-                    pass
+                if watch:
+                    self.q.put(("autostate", {"stage": "처리 중",
+                                              "detail": f"유튜브 업로드 {pct}%"}))
             res = yu.upload_video(str(path), title, description=opts["설명"], tags=opts["태그"],
                                   privacy=opts["공개"], category=opts["카테고리"],
                                   add_shorts=opts["쇼츠태그"], base=sm.BASE, progress=prog,
                                   log=lambda m: self.q.put(m),
-                                  thumbnail=(self.thumb_file or None))
+                                  thumbnail=(thumb or None))
         except Exception as e:
             res = {"ok": False, "error": str(e), "path": str(path), "url": ""}
         self.q.put(("yt", res))
@@ -5288,6 +5327,12 @@ class App:
     def apply_preview(self, path, big, mode=None):
         if mode is not None and mode != self.mode:
             return                      # 탭을 바꾼 뒤 늦게 도착한 예전 미리보기 — 버림
+        if not big and self.mode == "land" and getattr(self, "land_panel", None) is not None:
+            try:
+                if self.land_panel.preview_playing():
+                    return              # v2.1.9 — 칸 안 재생 중에는 정지 미리보기가 덮지 않게
+            except Exception:
+                pass
         try:
             img = tk.PhotoImage(file=path)
             # v1.4.6 — 그리는 사이 칸이 좁아졌으면 그 크기로 한 번 더 그립니다
@@ -6265,6 +6310,20 @@ class App:
             self.log(f"※ 유튜브 설정을 설정.ini에 저장하지 못했습니다: {e}")
         self.set_busy(True, "제작 중…" if not yt["자동"] else "제작 · 유튜브 업로드 중…")
         self.stop_flag.clear()
+        # v2.1.9 — 작업 스레드가 Tk 변수를 직접 읽지 않게 여기서 값을 읽어 둡니다
+        try:
+            out_dir = self.v_out.get()
+        except Exception:
+            out_dir = ""
+        try:
+            use_edit = bool(self.v_edit.get()) and bool(S.get("자막"))
+        except Exception:
+            use_edit = False
+        try:
+            watch_on = bool(self.v_watch.get())
+        except Exception:
+            watch_on = False
+        thumb = getattr(self, "thumb_file", "") or ""
 
         def work():
             try:
@@ -6272,9 +6331,11 @@ class App:
                 if yt["자동"]:
                     self.q.put(f"  제작이 끝나면 유튜브에 올립니다 ({PRIVACY_LABELS.get(yt['공개'], yt['공개'])})")
                 made = sm.render_jobs(self.ffmpeg, self.ffprobe, video, jobs, S, images,
-                                      out_dir=self.v_out.get(), should_stop=self.stop_flag.is_set,
-                                      edit_cb=self.edit_bridge if (self.v_edit.get() and S["자막"]) else None,
-                                      upload_cb=(lambda p, t: self.upload_bridge(p, t, yt)) if yt["자동"] else None)
+                                      out_dir=out_dir, should_stop=self.stop_flag.is_set,
+                                      edit_cb=self.edit_bridge if use_edit else None,
+                                      upload_cb=(lambda p, t: self.upload_bridge(
+                                          p, t, yt, watch=watch_on, thumb=thumb))
+                                      if yt["자동"] else None)
                 self.q.put(("done", made))
             except Exception as e:
                 self.q.put(f"✖ 실패: {e}")
@@ -6287,11 +6348,32 @@ class App:
         self.v_status.set("지금 만드는 것까지 끝내고 멈춥니다…")
         self.log("지금 만드는 쇼츠까지 끝내고 멈춥니다...")
 
+    EDIT_WAIT_TIMEOUT = 1800.0      # 자막 수정 창을 기다리는 최대 시간(초) — v2.1.9
+
     def edit_bridge(self, idx, n, label, start, dur, chunks, from_cache):
-        """제작 스레드에서 호출: 화면 쪽에 수정 창을 띄우고 결과가 나올 때까지 기다림"""
+        """제작 스레드에서 호출: 화면 쪽에 수정 창을 띄우고 결과가 나올 때까지 기다림
+
+        v2.1.9 — 무한정 기다리지 않습니다(30분 타임아웃). 수정 창을 못 띄우거나 앱을 닫으면
+        None(취소)으로 풀어 '제작 중'에 영구히 갇히지 않게 합니다.
+        """
         holder, ev = {}, threading.Event()
+        try:
+            self._edit_waits = [x for x in (getattr(self, "_edit_waits", []) or [])
+                                if not x[1].is_set()]
+        except Exception:
+            self._edit_waits = []
+        self._edit_waits.append((holder, ev))
         self.q.put(("edit", ((idx, n, label, start, dur), chunks, from_cache, holder, ev)))
-        ev.wait()
+        if not ev.wait(timeout=float(getattr(self, "EDIT_WAIT_TIMEOUT", 1800.0))):
+            holder["result"] = None
+            try:
+                self.q.put("  ※ 자막 확인·수정을 기다리다 시간이 지나 이 구간은 자막 없이 계속합니다.")
+            except Exception:
+                pass
+        try:
+            self._edit_waits = [x for x in self._edit_waits if x[1] is not ev]
+        except Exception:
+            pass
         return holder.get("result")
 
     def open_editor(self, payload):
@@ -6300,7 +6382,16 @@ class App:
         def done(result):
             holder["result"] = result
             ev.set()
-        SubtitleEditor(self.root, info, chunks, from_cache, done)
+        try:
+            SubtitleEditor(self.root, info, chunks, from_cache, done)
+        except Exception as e:
+            # v2.1.9 — 수정 창을 띄우지 못해도 대기 중인 제작 스레드를 반드시 풀어 줍니다
+            try:
+                self.log(f"※ 자막 확인·수정 창을 열지 못했습니다: {e}")
+            except Exception:
+                pass
+            holder.setdefault("result", None)
+            ev.set()
 
     def pick_watch_dir(self):
         """감시할 폴더 고르기"""
@@ -6314,15 +6405,74 @@ class App:
             else:
                 self.refresh_auto_bar_all()
 
+    def _stop_watchers(self, wait=1.0):
+        """도는 감시 스레드에게 각자의 Event 로 멈추라고 하고 잠깐 기다립니다 (v2.1.9)
+
+        예전에는 watch_flag 하나를 0.4초만 세웠다 끄기 때문에(poll 0.5초 간격) 옛 스레드가
+        신호를 놓치면 영원히 살아 남았습니다. 이제 세대마다 Event 를 따로 두고,
+        한 번 세운 Event 는 다시 지우지 않습니다.
+        """
+        events = list(getattr(self, "_watch_events", []) or [])
+        try:
+            events.append(self.watch_flag)
+        except Exception:
+            pass
+        seen_ids = set()
+        for ev in events:
+            if ev is None or id(ev) in seen_ids:
+                continue
+            seen_ids.add(id(ev))
+            try:
+                ev.set()
+            except Exception:
+                pass
+        threads = list(getattr(self, "_watch_threads", []) or [])
+        for t in threads:
+            if t is None or t is threading.current_thread():
+                continue
+            try:
+                if t.is_alive():
+                    t.join(timeout=max(0.05, float(wait)))
+            except Exception:
+                pass
+        try:
+            self._watch_threads = [t for t in threads if t is not None and t.is_alive()]
+        except Exception:
+            pass
+        # 이미 세워 둔(죽은) 세대 Event 는 잊고, 새 세대가 붙일 자리만 남깁니다
+        try:
+            self._watch_events = [ev for ev in events
+                                  if ev is not None and ev is not self.watch_flag
+                                  and not ev.is_set()]
+        except Exception:
+            self._watch_events = []
+
+    def _mark_watch_seen(self, path):
+        """Auto 감시로 처리한 파일 표시 — 작업이 실제로 시작된 뒤에만 부릅니다 (v2.1.9)"""
+        path = Path(path)
+        w = getattr(self, "_watch_watcher", None)
+        try:
+            if w is not None and Path(w.folder).resolve() == path.parent.resolve():
+                w.mark_handled(path)
+                return
+        except Exception:
+            pass
+        folder = path.parent
+        try:
+            seen = watcher.load_seen(folder)
+            watcher.mark_seen(seen, path)
+            watcher.save_seen(seen, folder)
+        except Exception:
+            pass
+
     def restart_watch(self):
         """감시 폴더가 바뀌었을 때 — 예전 스레드를 멈추고 새 폴더로 다시 지켜봅니다 (v1.5.1)
 
-        예전에는 폴더를 바꿔도 감시 스레드가 **예전 폴더**를 계속 보았습니다(새 파일 감지 안 됨).
+        v2.1.9 — 화면을 멈추던 0.4초 기다림을 없앴습니다. 세대별 Event 로 옛 스레드를
+        확실히 끝낸 뒤 새 스레드를 만듭니다(이중 감시 방지).
         """
         was_on = bool(self.v_watch.get())
-        self.watch_flag.set()               # 예전 스레드에 멈추라고
-        time.sleep(0.4)                     # 한 바퀴 돌 시간
-        self.watch_flag.clear()
+        self._stop_watchers()
         if was_on:
             self.toggle_watch()
         else:
@@ -6436,7 +6586,12 @@ class App:
                 self.v_watch.set(False)
                 messagebox.showerror("쇼츠 메이커", f"감시 폴더를 만들 수 없습니다:\n{folder}\n{e}")
                 return
-            self.watch_flag.clear()
+            self._stop_watchers()            # 앞선 감시 스레드는 확실히 끝내고 (v2.1.9)
+            stop_ev = threading.Event()
+            self.watch_flag = stop_ev        # 이 세대의 정지 Event (live_stt 도 이걸 봅니다)
+            self._watch_events = [ev for ev in (getattr(self, "_watch_events", []) or [])
+                                  if ev is not None and not ev.is_set()]
+            self._watch_events.append(stop_ev)
             self._begun.clear()
             self.save_state()
             try:                       # v1.5.6 — 실시간 받아쓰기 켜기/끄기를 설정.ini 에도 저장
@@ -6458,24 +6613,36 @@ class App:
             self.log(f"Auto 모드 시작: {folder} — 새 영상이 다 쓰이면 자동으로 시작합니다")
             self.v_auto_file.set("")
             self.set_auto_status("대기", "")
-            threading.Thread(target=self._watch_loop, args=(folder,), daemon=True).start()
+            th = threading.Thread(target=self._watch_loop, args=(folder, stop_ev), daemon=True)
+            self._watch_threads.append(th)
+            th.start()
         else:
-            self.watch_flag.set()
+            self._stop_watchers()
             self.v_auto_stage.set("")
             self.v_auto_detail.set("")
             self.v_watch_state.set("")
             self.refresh_auto_bar_all()
             self.log("Auto 모드를 끕니다 — 폴더 감시를 멈춥니다.")
 
-    def _watch_loop(self, folder):
-        """감시 스레드 — 파일이 안정되면 화면 스레드에 넘깁니다"""
+    def _watch_loop(self, folder, stop_ev=None):
+        """감시 스레드 — 파일이 안정되면 화면 스레드에 넘깁니다
+
+        v2.1.9 — 이 세대만의 stop_ev 를 보고, 처리 표시(defer_seen)는 작업이 실제로
+        시작된 뒤 화면 쪽이 mark_handled 로 남깁니다.
+        """
+        stop_ev = stop_ev if stop_ev is not None else self.watch_flag
         w = watcher.FolderWatcher(
             folder, on_file=self._watch_file_seen,
-            log=lambda m: self.q.put(m), stop=self.watch_flag.is_set,
+            log=lambda m: self.q.put(m), stop=stop_ev.is_set,
             tick=lambda n, at: self.q.put(("autostate", {"stage": "대기", "at": at})),
             on_state=lambda d: self.q.put(("autostate", d)),
-            on_growing=self._watch_growing)
-        w.run()
+            on_growing=self._watch_growing, defer_seen=True)
+        self._watch_watcher = w
+        try:
+            w.run()
+        finally:
+            if getattr(self, "_watch_watcher", None) is w:
+                self._watch_watcher = None
 
     def _watch_growing(self, path):
         """감시 스레드에서 호출 — 녹화 중인 파일을 알아봤을 때 (v1.5.6)
@@ -6591,6 +6758,7 @@ class App:
             if waited >= 1800:
                 self.log(f"  ※ {path.name}: 다른 작업이 오래 걸려 이번 파일은 건너뜁니다")
                 self.set_auto_status("오류", "다른 작업이 길어 건너뜀", path.name)
+                self._begun.discard(str(path))     # v2.1.9 — 처리 표시를 남기지 않아 다음에 다시 잡음
                 return
             self.set_auto_status("대기 중", "다른 작업이 끝나기를 기다립니다", path.name)
             try:
@@ -6646,6 +6814,13 @@ class App:
             except Exception as e:
                 self.log(f"  ✖ Auto 모드: {path.name} — 시작하지 못했습니다: {e}")
                 self.set_auto_status("오류", f"시작하지 못했습니다 ({e})", path.name)
+                self._begun.discard(str(path))
+                return
+            # v2.1.9 — 작업이 실제로 시작된(busy=True) 경우에만 처리 표시를 남깁니다
+            if self.busy:
+                self._mark_watch_seen(path)
+            else:
+                self._begun.discard(str(path))
             return
         if self.mode != "shorts":
             self.set_mode("shorts")          # 썸네일 탭이면 쇼츠 제작으로
@@ -6658,10 +6833,16 @@ class App:
         images = self.current_images(quiet=True)
         if images is None:
             self.set_auto_status("오류", "배경 그림을 읽지 못했습니다", path.name)
+            self._begun.discard(str(path))
             return
         self.log(f"  · 감시 자동 시작: {path.name} ({len(jobs)}개)")
         self.set_auto_status("처리 중", f"쇼츠 제작 중 ({len(jobs)}개)", path.name)
         self._launch(path, jobs, S, images)
+        # v2.1.9 — 실제로 제작이 시작된 경우에만 처리 표시를 남깁니다
+        if self.busy:
+            self._mark_watch_seen(path)
+        else:
+            self._begun.discard(str(path))
 
     def show_duration(self):
         v = Path(self.v_video.get().strip() or ".")
@@ -7059,7 +7240,8 @@ class App:
             "yt_url": self.v_url.get().strip(),
         }
         try:
-            STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+            # v2.1.9 — 임시 파일에 다 쓴 뒤 os.replace 로 바꿔 중간에 끊겨도 안 깨지게
+            sm.atomic_write_text(STATE_FILE, json.dumps(st, ensure_ascii=False, indent=2))
         except Exception:
             pass
 
@@ -7067,15 +7249,80 @@ class App:
         if self.busy and not messagebox.askyesno("쇼츠 메이커", "제작 중입니다. 그래도 닫을까요?"):
             return
         # v1.4.8 — 미뤄 둔 창설정 저장을 닫기 전에 반드시 한 번 씀니다
-        if getattr(self, "_save_job", None):
+        # v2.1.9 — 창설정 저장 + 감시·미리보기·인코딩 자식 프로세스 정리 + 임시폴더 삭제
+        self._shutdown_cleanup(save=True)
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _on_root_destroy(self, event=None):
+        """창이 실제로 사라질 때 — 업데이트 설치로 root.destroy() 하는 경로 포함 정리 (v2.1.9)"""
+        try:
+            if event is not None and getattr(event, "widget", None) is not self.root:
+                return
+        except Exception:
+            return
+        try:
+            self._shutdown_cleanup(save=bool(getattr(self, "_closing_for_update", False)))
+        except Exception:
+            pass
+
+    def _shutdown_cleanup(self, save=False):
+        """닫기 전 — 저장 · 감시 중지 · 미리보기/인코딩 자식 프로세스 종료 · 임시폴더 정리 (v2.1.9)"""
+        if getattr(self, "_shutdown_done", False):
+            return
+        self._shutdown_done = True
+        if save:
             try:
-                self.root.after_cancel(self._save_job)
+                if getattr(self, "_save_job", None):
+                    try:
+                        self.root.after_cancel(self._save_job)
+                    except Exception:
+                        pass
+                    self._save_job = None
+                self.save_state()
             except Exception:
                 pass
-            self._save_job = None
-        self.save_state()
-        self.watch_flag.set()
-        self.root.destroy()
+        try:
+            self.stop_flag.set()
+        except Exception:
+            pass
+        # 폴더 감시·실시간 받아쓰기 정지 (이번 세대 Event 를 모두 세움)
+        try:
+            self._stop_watchers(wait=0.6)
+        except Exception:
+            pass
+        # 미리보기 재생(칸 안·별도 창·클립 준비) 정지
+        try:
+            self._stop_preview_playback()
+        except Exception:
+            pass
+        # 자막 수정 창을 기다리는 제작 스레드 풀기 (영구 '제작 중' 방지)
+        for holder, ev in list(getattr(self, "_edit_waits", []) or []):
+            try:
+                holder.setdefault("result", None)
+                ev.set()
+            except Exception:
+                pass
+        self._edit_waits = []
+        # Cohere 워커 정리
+        try:
+            import cohere_stt as _stt
+            _stt.close_workers()
+        except Exception:
+            pass
+        # preview_play 가 띄운 ffplay·클립 ffmpeg 정리
+        try:
+            import preview_play as _pp
+            _pp.stop_all()
+        except Exception:
+            pass
+        # 돌고 있는 ffmpeg 등 자식 프로세스 종료 + 작업 임시폴더 삭제
+        try:
+            sm.cleanup_active_work()
+        except Exception:
+            pass
 
 
 def _selftest(target):

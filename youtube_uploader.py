@@ -19,8 +19,10 @@
 """
 
 import json
+import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -126,16 +128,107 @@ def token_path(base=None):
 
 
 def save_token(creds, path):
+    """로그인 기록 저장 — 임시 파일에 다 쓴 뒤 os.replace 로 바꿉니다 (v2.1.9)"""
     p = Path(path)
     text = creds.to_json() if hasattr(creds, "to_json") else json.dumps({})
-    p.write_text(text, encoding="utf-8")
-    try:                                  # 남의 PC에서 읽지 못하게 (윈도우에서는 무시)
-        import os
-        if os.name != "nt":
-            os.chmod(p, 0o600)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            try:
+                f.flush()
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+        if os.name != "nt":
+            try:
+                os.chmod(tmp, 0o600)
+            except Exception:
+                pass
+        os.replace(tmp, p)
+        if os.name != "nt":
+            try:
+                os.chmod(p, 0o600)
+            except Exception:
+                pass
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
     return p
+
+
+def _timeout_request(timeout=20):
+    """토큰 갱신 Request — 응답 없는 연결에서 무한정 기다리지 않게 timeout 을 겁니다 (v2.1.9)"""
+    from google.auth.transport.requests import Request
+    try:
+        import requests
+        sess = requests.Session()
+        orig = sess.request
+
+        def _request(method, url, **kw):
+            if kw.get("timeout") is None:
+                kw["timeout"] = timeout
+            return orig(method, url, **kw)
+
+        sess.request = _request
+        return Request(session=sess)
+    except Exception:
+        return Request()
+
+
+def _run_local_server(flow, should_stop=None, timeout_seconds=180, **kw):
+    """flow.run_local_server 에 시간제한(기본 3분)과 취소를 붙입니다 (v2.1.9)
+
+    · 브라우저 로그인을 끝내지 않으면 timeout_seconds 뒤 스스로 빠져나옵니다.
+    · should_stop 이 True 가 되면(앱 닫기·중단) 기다리지 않고 바로 YouTubeError 로 멈춥니다.
+      백그라운드 흐름 스레드는 자기 timeout 뒤 로컬 서버를 닫습니다.
+    """
+    if should_stop is not None:
+        try:
+            if should_stop():
+                raise YouTubeError("유튜브 연결을 취소했습니다.")
+        except YouTubeError:
+            raise
+        except Exception:
+            pass
+    box = {}
+
+    def work():
+        try:
+            try:
+                box["creds"] = flow.run_local_server(timeout_seconds=timeout_seconds, **kw)
+            except TypeError:
+                # 아주 예전 google-auth-oauthlib — timeout_seconds 인자를 모르면 빼고 부릅니다
+                box["creds"] = flow.run_local_server(**kw)
+        except Exception as e:
+            box["err"] = e
+
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+    limit = time.time() + float(timeout_seconds) + 5.0
+    while th.is_alive():
+        if should_stop is not None:
+            try:
+                if should_stop():
+                    raise YouTubeError("유튜브 연결을 취소했습니다.")
+            except YouTubeError:
+                raise
+            except Exception:
+                pass
+        if time.time() > limit:
+            raise YouTubeError("브라우저 로그인을 기다리다 시간이 초과되었습니다 (3분). "
+                               "다시 [유튜브 연결/확인]을 눌러 주세요.")
+        th.join(0.2)
+    if "err" in box:
+        raise box["err"]
+    return box.get("creds")
 
 
 # ---------------------------------------------------------------- 라이브러리
@@ -237,8 +330,11 @@ def login_hint(base=None):
             "브라우저에서 구글 계정으로 로그인해 주세요.")
 
 
-def connect(base=None, log=None):
-    """브라우저 로그인 1회 → 로그인 기록 저장. 끝나면 state() 를 돌려줌"""
+def connect(base=None, log=None, should_stop=None):
+    """브라우저 로그인 1회 → 로그인 기록 저장. 끝나면 state() 를 돌려줌
+
+    v2.1.9 — 브라우저 로그인 대기에 3분 제한(timeout_seconds)과 취소(should_stop)를 붙였습니다.
+    """
     log = log or (lambda m: None)
     b = _base(base)
     if missing_libs():
@@ -252,9 +348,12 @@ def connect(base=None, log=None):
     flow = InstalledAppFlow.from_client_secrets_file(str(client), SCOPES)
     log("브라우저가 열리면 구글 계정으로 로그인하고 [허용]을 눌러 주세요...")
     try:
-        creds = flow.run_local_server(port=0, open_browser=True,
-                                      authorization_prompt_message="",
-                                      success_message="연결이 끝났습니다. 이 창을 닫아도 됩니다.")
+        creds = _run_local_server(flow, should_stop=should_stop, timeout_seconds=180,
+                                  port=0, open_browser=True,
+                                  authorization_prompt_message="",
+                                  success_message="연결이 끝났습니다. 이 창을 닫아도 됩니다.")
+    except YouTubeError:
+        raise
     except Exception as e:
         raise YouTubeError(f"브라우저 로그인을 마치지 못했습니다: {e}\n다시 [유튜브 연결/확인]을 눌러 주세요.")
     p = save_token(creds, token_path(b))
@@ -269,7 +368,6 @@ def credentials(base=None, login=False, log=None):
     if missing_libs():
         raise YouTubeError("유튜브 라이브러리가 없습니다. [구성요소 설치]로 설치해 주세요.")
     from google.oauth2.credentials import Credentials
-    from google.auth.transport.requests import Request
     token = find_token(b)
     creds = None
     if token:
@@ -280,7 +378,8 @@ def credentials(base=None, login=False, log=None):
             creds = None
     if creds is not None and getattr(creds, "expired", False) and getattr(creds, "refresh_token", None):
         try:
-            creds.refresh(Request())
+            # v2.1.9 — 응답 없는 연결에서 무한 대기하지 않게 20초 timeout
+            creds.refresh(_timeout_request(20))
             log("  유튜브 로그인을 자동으로 갱신했습니다")
         except Exception as e:
             log(f"  로그인 갱신에 실패했습니다 — 다시 연결해 주세요: {e}")

@@ -132,6 +132,12 @@ class LiveTranscriber(threading.Thread):
         self.growth = Growth(path, poll=poll, settle=settle)
         self._own_tmp = tmp is None
         self.tmp = Path(tmp) if tmp else Path(tempfile.mkdtemp(prefix="shortmaker_live_"))
+        if self._own_tmp:
+            # v2.1.9 — 창을 닫을 때 스레드가 못 지운 임시폴더도 지울 수 있게 기억해 둡니다
+            try:
+                sm.register_tempdir(self.tmp)
+            except Exception:
+                pass
         self.words = []
         self.pos = 0.0            # 여기까지 받아쓰기 완료
         self.audio_sec = 0.0      # 지금까지 확인된 소리 길이
@@ -262,6 +268,10 @@ class LiveTranscriber(threading.Thread):
             return
         try:
             shutil.rmtree(self.tmp, ignore_errors=True)
+        except Exception:
+            pass
+        try:
+            sm.unregister_tempdir(self.tmp)
         except Exception:
             pass
 

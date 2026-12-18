@@ -50,8 +50,8 @@ def _tmp(name):
 def test_version_docs():
     section("1) 버전 v2.1.6 · 설정.ini · 요구 목록 · 빌드 목록 · 스펙")
     import build_installer as bi
-    check("APP_VERSION = 2.1.6 이상", sm.APP_VERSION in ("2.1.6", "2.1.7", "2.1.8"), sm.APP_VERSION)
-    check("설치형 VERSION = 2.1.6 이상", bi.VERSION in ("2.1.6", "2.1.7", "2.1.8"), bi.VERSION)
+    check("APP_VERSION = 2.1.6 이상", sm.APP_VERSION in ("2.1.6", "2.1.7", "2.1.8", "2.1.9"), sm.APP_VERSION)
+    check("설치형 VERSION = 2.1.6 이상", bi.VERSION in ("2.1.6", "2.1.7", "2.1.8", "2.1.9"), bi.VERSION)
     ini = text_of("설정.ini")
     check("설정.ini 시작보정", "시작보정 = 0.2" in ini, "")   # v2.1.8 기본
     check("설정.ini 끝보정", "끝보정 = 0.0" in ini, "")     # v2.1.8 기본

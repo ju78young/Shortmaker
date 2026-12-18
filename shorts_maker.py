@@ -34,7 +34,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -47,7 +49,7 @@ from urllib.parse import parse_qs, urlparse
 #            읽기 전용(코드 서명 대상)이라 그 안에 쓰면 다음 실행 때 사라지거나 서명이 깨집니다.
 FROZEN = bool(getattr(sys, "frozen", False))
 SOURCE_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.1.8"           # 창 제목·업데이트 확인이 함께 쓰는 버전
+APP_VERSION = "2.1.9"           # 창 제목·업데이트 확인이 함께 쓰는 버전
 
 # v1.4.0 — 영상 손질 도구(무음 컷·음량 정규화·출력 검증)와
 #          편집 프로그램용 XML 내보내기를 한 파일씩 따로 두고 여기서 불러 씁니다.
@@ -567,6 +569,146 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 LOG_HOOK = None  # 창 프로그램이 기록을 받아 가기 위한 연결 고리
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # ffmpeg 실행 시 검은 창 숨김
+
+# ---------------------------------------------------------------- 안전한 파일 쓰기·자식 프로세스 추적 (v2.1.9)
+_SETTINGS_LOCK = threading.RLock()     # 설정.ini·창설정 저장을 한 번에 하나씩
+_ACTIVE_PROCS = set()                  # 돌고 있는 긴 작업 자식 프로세스 (ffmpeg 등)
+_TEMP_DIRS = set()                     # 돌고 있는 작업의 임시폴더
+_ACTIVE_LOCK = threading.Lock()
+
+
+def atomic_write_text(path, text, encoding="utf-8", mode=None):
+    """파일을 통째로 안전하게 바꿔 씁니다 — 임시 파일에 다 쓴 뒤 os.replace (v2.1.9)
+
+    쓰다가 프로그램이 꺼지거나 다른 스레드가 읽는 순간에도 반쯤 쓰인 파일이 보이지 않습니다.
+    """
+    p = Path(path)
+    with _SETTINGS_LOCK:
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            with open(tmp, "w", encoding=encoding) as f:
+                f.write(text)
+                try:
+                    f.flush()
+                    os.fsync(f.fileno())
+                except Exception:
+                    pass
+            if mode is not None:
+                try:
+                    os.chmod(tmp, mode)
+                except Exception:
+                    pass
+            os.replace(tmp, p)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
+    return p
+
+
+def tracked_popen(cmd, **kw):
+    """Popen 을 기억해 두어 창을 닫을 때 끊을 수 있게 (v2.1.9)"""
+    p = subprocess.Popen(cmd, **kw)
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS.add(p)
+    return p
+
+
+def run_tracked(cmd, timeout=None, **kw):
+    """subprocess.run 과 같은 결과를 주면서 돌고 있는 프로세스를 기억합니다 (v2.1.9)
+
+    text=True 는 지원하지 않습니다(긴 인코딩·미리보기용 바이트 출력만).
+    """
+    p = tracked_popen(cmd, **kw)
+    try:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                p.kill()
+            except Exception:
+                pass
+            try:
+                out, err = p.communicate()
+            except Exception:
+                out, err = None, None
+            raise
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE_PROCS.discard(p)
+
+
+def register_tempdir(path):
+    """닫을 때 지울 수 있게 작업 임시폴더를 기억해 둡니다"""
+    try:
+        with _ACTIVE_LOCK:
+            _TEMP_DIRS.add(str(path))
+    except Exception:
+        pass
+
+
+def unregister_tempdir(path):
+    try:
+        with _ACTIVE_LOCK:
+            _TEMP_DIRS.discard(str(path))
+    except Exception:
+        pass
+
+
+@contextmanager
+def tracked_tempdir(prefix="shorts_"):
+    """TemporaryDirectory 와 같지만 닫을 때도 지울 수 있게 기억해 둡니다 (v2.1.9)"""
+    d = tempfile.mkdtemp(prefix=prefix)
+    register_tempdir(d)
+    try:
+        yield d
+    finally:
+        unregister_tempdir(d)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def cleanup_active_work():
+    """창을 닫을 때 — 돌고 있는 ffmpeg 등 자식 프로세스 종료 + 작업 임시폴더 삭제 (v2.1.9)"""
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE_PROCS)
+        _ACTIVE_PROCS.clear()
+    n = 0
+    for p in procs:
+        try:
+            if p.poll() is None:
+                p.terminate()
+                n += 1
+        except Exception:
+            pass
+    deadline = time.time() + 1.5
+    for p in procs:
+        try:
+            left = max(0.05, deadline - time.time())
+            if p.poll() is None:
+                p.wait(timeout=min(0.8, left))
+        except Exception:
+            pass
+        try:
+            if p.poll() is None:
+                p.kill()
+        except Exception:
+            pass
+    with _ACTIVE_LOCK:
+        dirs = list(_TEMP_DIRS)
+        _TEMP_DIRS.clear()
+    for d in dirs:
+        try:
+            shutil.rmtree(d, ignore_errors=True)
+        except Exception:
+            pass
+    return n, len(dirs)
 # ---------------------------------------------------------------- 운영체제
 # 윈도우 · 맥(macOS) · 리눅스 어디서든 같은 화면이 뜨도록, 운영체제마다 다른 부분만
 # 이 아래 세 함수(open_target · platform_font_files · video_encoder)에 모아 둡니다.
@@ -931,21 +1073,26 @@ def _ini_set_section(text, section, values):
 
 def save_youtube_settings(opts, path=None):
     """창에서 적은 유튜브 값(설명·태그·공개·자동·#Shorts·카테고리)을 설정.ini [유튜브]에 저장.
+
+    v2.1.9 — 임시 파일+os.replace 로 안전하게 저장하고, 바꾼 값을 바로 다시 읽게 합니다.
     다른 절과 주석은 건드리지 않습니다."""
-    p = Path(path or 설정파일)
-    text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
-    values = {ini: opts[key] for key, ini in YT_INI_KEYS if key in opts}
-    text = _ini_set_section(text, "유튜브", values)
-    p.write_text(text, encoding="utf-8")
+    with _SETTINGS_LOCK:
+        p = Path(path or 설정파일)
+        text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
+        values = {ini: opts[key] for key, ini in YT_INI_KEYS if key in opts}
+        text = _ini_set_section(text, "유튜브", values)
+        atomic_write_text(p, text, encoding="utf-8")
+    invalidate_settings_cache()
     return p
 
 
 def save_model_setting(name, path=None):
     """[자막] 모델 = name 으로 설정.ini 를 고칩니다 (다른 줄·주석은 그대로). (v1.4.2)"""
-    p = Path(path or 설정파일)
-    text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
-    text = _ini_set_section(text, "자막", {"모델": str(name or "자동")})
-    p.write_text(text, encoding="utf-8")
+    with _SETTINGS_LOCK:
+        p = Path(path or 설정파일)
+        text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
+        text = _ini_set_section(text, "자막", {"모델": str(name or "자동")})
+        atomic_write_text(p, text, encoding="utf-8")
     invalidate_settings_cache()
     return p
 
@@ -955,10 +1102,11 @@ def save_speech_engine(value, path=None):
 
     화면에서 엔진을 고르면 바로 저장해 다음 실행에도 그 엔진을 씁니다.
     """
-    p = Path(path or 설정파일)
-    text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
-    text = _ini_set_section(text, "자막", {"음성엔진": stt.normalize(value)})
-    p.write_text(text, encoding="utf-8")
+    with _SETTINGS_LOCK:
+        p = Path(path or 설정파일)
+        text = p.read_text(encoding="utf-8-sig") if p.exists() else DEFAULT_INI
+        text = _ini_set_section(text, "자막", {"음성엔진": stt.normalize(value)})
+        atomic_write_text(p, text, encoding="utf-8")
     invalidate_settings_cache()
     return p
 
@@ -2980,7 +3128,9 @@ def extract_audio(ffmpeg, video, out, start=None, dur=None):
         cmd += ["-t", f"{float(dur):.3f}"]
     cmd += ["-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
             "-c:a", "pcm_s16le", str(out)]
-    r = subprocess.run(cmd, capture_output=True, creationflags=NOWIN)
+    # v2.1.9 — 긴 오디오 뽑기도 추적해 창을 닫을 때 끊습니다
+    r = run_tracked(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    creationflags=NOWIN)
     return r.returncode == 0 and out.exists() and out.stat().st_size > 1000
 
 
@@ -3057,11 +3207,11 @@ def transcribe(ffmpeg, video, start, dur, tmp, S, wav=None, fast=False):
     if use_mlx:
         if audio is None or getattr(audio, "size", 0) == 0:
             wav_out = tmp / f"audio_mlx_{int(float(start or 0))}_{int(float(dur or 0))}.wav"
-            r = subprocess.run(
+            r = run_tracked(
                 [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                  "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
                  "-vn", "-ac", "1", "-ar", "16000", str(wav_out)],
-                capture_output=True, creationflags=NOWIN,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN,
             )
             if r.returncode == 0 and wav_out.exists():
                 audio = read_wav_audio(wav_out, 0.0, None)
@@ -3080,11 +3230,11 @@ def transcribe(ffmpeg, video, start, dur, tmp, S, wav=None, fast=False):
             return []
     if audio is None:
         wav_out = tmp / f"audio_{int(float(start or 0))}_{int(float(dur or 0))}.wav"
-        r = subprocess.run(
+        r = run_tracked(
             [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
              "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
              "-vn", "-ac", "1", "-ar", "16000", str(wav_out)],
-            capture_output=True, creationflags=NOWIN,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN,
         )
         if r.returncode != 0 or not wav_out.exists():
             log("  소리가 없는 영상이라 자막을 건너뜁니다.")
@@ -3497,8 +3647,9 @@ def make_short(ffmpeg, video, start, dur, out, images, has_sub, tmp, S, L=None, 
     detail = ""
     for i, name in enumerate(tries):
         log(f"  영상 만드는 중... ({encoder_label(name)})")
-        r = subprocess.run(head + encoder_args(name, S) + tail, cwd=str(tmp),
-                           creationflags=NOWIN, stderr=subprocess.PIPE)
+        # v2.1.9 — 인코딩 프로세스를 기억해 두어 창을 닫을 때 바로 끊습니다
+        r = run_tracked(head + encoder_args(name, S) + tail, cwd=str(tmp),
+                        creationflags=NOWIN, stderr=subprocess.PIPE)
         if r.returncode == 0:
             if S.get("출력검증") and ffprobe:
                 chk = et.verify_output(ffprobe, out, expect_duration=dur,
@@ -3651,7 +3802,8 @@ def _preview_ffmpeg(ffmpeg, src, start, images, title, S, out_png, L, tmp, size,
     else:
         cmd += ["-ss", f"{start:.3f}", "-t", "1", "-i", str(src)]
     cmd += [*img_args, "-filter_complex", g, "-map", "[v]", "-frames:v", "1", str(out_png)]
-    r = subprocess.run(cmd, cwd=str(tmp), creationflags=NOWIN, capture_output=True)
+    r = run_tracked(cmd, cwd=str(tmp), creationflags=NOWIN,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode != 0 or not Path(out_png).exists():
         raise RuntimeError("미리보기 실패: " + (r.stderr or b"").decode("utf-8", "replace")[-300:])
     return out_png
@@ -3811,7 +3963,7 @@ def render_preview(ffmpeg, video, start, images, title, S, out_png, ffprobe=None
             vsize = DUMMY_SIZE
     L = compute_layout(S, vsize or DUMMY_SIZE, image_size(ffprobe, images[0]),
                        image_size(ffprobe, images[1]), image_size(ffprobe, images[2]))
-    with tempfile.TemporaryDirectory(prefix="shorts_pv_") as t:
+    with tracked_tempdir("shorts_pv_") as t:
         tmp = Path(t)
         if video:
             res = _preview_ffmpeg(ffmpeg, video, start, images, title, S, out_png, L, tmp,
@@ -3969,7 +4121,7 @@ def render_jobs(ffmpeg, ffprobe, video, jobs, S, images, out_dir=None, should_st
         log(f"  ▶ {idx}/{len(jobs)}: {fmt_time(start)} ~ {fmt_time(start + dur)} ({dur:.0f}초) → {out.name}"
             + (f"  (제목: {title.replace('|', ' ')})" if title else ""))
 
-        with tempfile.TemporaryDirectory(prefix="shorts_") as t:
+        with tracked_tempdir("shorts_") as t:
             tmp = Path(t)
             # v1.4.0 — 무음·공백 자동 컷: 긴 정적을 뺀 임시 영상으로 바꿔서 만듭니다
             src_video, src_start, src_dur = Path(video), float(start), float(dur)

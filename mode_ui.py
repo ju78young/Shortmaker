@@ -5029,30 +5029,105 @@ class LandscapePanel(tk.Frame):
         칸 안 재생과 달리 프레임을 파이썬으로 받아 그리지 않아 무겁지 않고,
         ffplay 가 A/V 싱크를 직접 맞추므로 소리와 화면이 정확합니다.
         [⏹ 정지]·다른 구간 누름·창 닫기에서 그 프로세스를 정리합니다.
+        v2.1.9 — ffplay 가 없으면 클립 만들기(make_clip)를 작업 스레드에서 합니다
+        (화면이 수십 초 멈추지 않게). [⏹ 정지]는 그 작업도 바로 끊습니다.
         """
-        self.stop_clip(quiet=True)          # 칸 안 재생·앞서 띄운 별도 창을 먼저 정리
+        self._restore_after_stop = False             # 새 재생을 이어 시작하므로 미리보기 되돌림은 건너뜀
+        self.stop_clip(quiet=True)                   # 칸 안 재생·앞서 띄운 별도 창을 먼저 정리
+        ffmpeg = getattr(self.app, "ffmpeg", None)
+        ffplay = None
         try:
-            info = pp.play(getattr(self.app, "ffmpeg", None), video, start, dur,
+            ffplay = pp.ffplay_path(ffmpeg)
+        except Exception:
+            ffplay = None
+        if not ffplay:
+            self._play_window_clip(video, start, dur)
+            return
+        try:
+            info = pp.play(ffmpeg, video, start, dur,
                            title=f"쇼츠메이커 미리보기 — {pp.span_text(start, dur)}",
-                           log=lambda s: self._inline_log(s))
+                           log=lambda s: self._inline_log(s), clip_fallback=False)
         except Exception as e:
+            self._play_window_clip(video, start, dur, reason=str(e))
+            return
+        if info.get("방법") == "ffplay":
+            self._clip_handle = info.get("프로세스")
+            self._clip_info = info
             try:
-                self.app.log(f"  ※ 별도 창 재생이 안 됩니다(ffmpeg·ffplay 확인): {e}")
+                self.seg_hint.set(f"▶ 별도 창 재생 — {pp.span_text(start, dur)}"
+                                  f" ({info.get('방법')})")
             except Exception:
                 pass
-            self.seg_hint.set(f"별도 창 재생 실패: {e}")
             return
-        self._clip_handle = info.get("프로세스")
+        # ffplay 가 바로 꺼졌거나 쓸 수 없음 — 클립을 작업 스레드에서 만들어 기본 플레이어로
+        self._play_window_clip(video, start, dur, reason=info.get("오류") or "")
+
+    def _play_window_clip(self, video, start, dur, reason=""):
+        """ffplay 없이 별도 창 재생 — 클립 만들기를 작업 스레드에서 (v2.1.9)"""
+        self._clip_token = int(getattr(self, "_clip_token", 0)) + 1
+        token = self._clip_token
+        cancel = threading.Event()
+        self._clip_job = {"cancel": cancel, "token": token}
+        self._clip_info = None
+        self._clip_handle = None
+        try:
+            self.seg_hint.set(f"▶ 별도 창 준비 중 — {pp.span_text(start, dur)}"
+                              f" (ffplay 없음 · 클립을 만드는 중)")
+        except Exception:
+            pass
+        self._inline_log("  · ffplay 가 없어 구간 클립을 만든 뒤 기본 플레이어로 엽니다"
+                         + (f" ({reason})" if reason else ""))
+
+        def work():
+            try:
+                out = pp.make_clip(getattr(self.app, "ffmpeg", None), video, start, dur,
+                                   cancel=cancel)
+                if cancel.is_set():
+                    return
+                if not pp.open_default(out):
+                    raise RuntimeError(
+                        f"미리보기 영상은 만들었지만 재생할 플레이어를 찾지 못했습니다: {out}")
+                info = {"방법": "기본 플레이어", "경로": str(out), "프로세스": None,
+                        "길이": dur, "시작": start}
+                self.app.q.put(("call", lambda: self._play_window_clip_done(token, info)))
+            except Exception as e:
+                if cancel.is_set():
+                    return
+                msg = str(e)
+                self.app.q.put(("call", lambda m=msg: self._play_window_clip_fail(token, m)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _play_window_clip_done(self, token, info):
+        if token != getattr(self, "_clip_token", 0):
+            return
+        self._clip_job = None
         self._clip_info = info
         try:
-            self.seg_hint.set(f"▶ 별도 창 재생 — {pp.span_text(start, dur)}"
+            self.seg_hint.set(f"▶ 별도 창 재생 — {pp.span_text(info['시작'], info['길이'])}"
                               f" ({info.get('방법')})")
+        except Exception:
+            pass
+        self._inline_log(f"  · 미리보기 재생(기본 플레이어): {info['시작']:.1f}초부터 "
+                         f"{info['길이']:.1f}초")
+
+    def _play_window_clip_fail(self, token, msg):
+        if token != getattr(self, "_clip_token", 0):
+            return
+        self._clip_job = None
+        try:
+            self.app.log(f"  ※ 별도 창 재생이 안 됩니다(ffmpeg·플레이어 확인): {msg}")
+        except Exception:
+            pass
+        try:
+            self.seg_hint.set(f"별도 창 재생 실패: {msg}")
         except Exception:
             pass
 
     def play_inline(self, video, start, dur, which="구간", row=None):
         """미리보기 칸 안 재생 시작 — 480p 이하 · 소리는 첫 프레임에 맞춰 (v2.1.8)"""
         import preview_player as pv
+        self._restore_after_stop = False             # 새 재생을 이어 시작하므로 미리보기 되돌림은 건너뜀
         self.stop_clip(quiet=True)
         # 1초 넘김 재생 중이면 먼저 멈춤 (같은 칸을 둘이 쓰면 깜박입니다)
         try:
@@ -5079,6 +5154,11 @@ class LandscapePanel(tk.Frame):
             ffplay = pp.ffplay_path(getattr(self.app, "ffmpeg", None))
         except Exception:
             ffplay = None
+        if not ffplay:
+            try:
+                self._inline_log("  · ffplay 가 없어 소리 없이 재생합니다")
+            except Exception:
+                pass
         player = pv.PreviewPlayer(log=lambda s: self._inline_log(s))
         try:
             info = player.start(getattr(self.app, "ffmpeg", None), video, start, dur, size,
@@ -5139,8 +5219,16 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
 
-    def stop_clip(self, quiet=False):
-        """[⏹ 정지] — 미리보기 재생(칸 안·별도 창)을 끝내고 자원을 정리합니다 (v2.1.8)"""
+    def stop_clip(self, quiet=False, restore=True):
+        """[⏹ 정지] — 미리보기 재생(칸 안·별도 창)을 끝내고 자원을 정리합니다 (v2.1.8)
+
+        v2.1.9 — restore=False 는 다른 구간 재생을 곧바로 이어 시작할 때(선행 정지)에 씁니다.
+          그때는 원래 미리보기로 되돌리는 예약(schedule_preview)을 하지 않아
+          새 재생 화면을 정지 썸네일이 덮지 않습니다. 최종 정지·재생 끝에서만 되돌립니다.
+        """
+        if not getattr(self, "_restore_after_stop", True):
+            restore = False
+            self._restore_after_stop = True
         done = False
         player = getattr(self, "_pv_player", None)
         self._pv_player = None
@@ -5159,11 +5247,30 @@ class LandscapePanel(tk.Frame):
                     done = True
             except Exception:
                 pass
+        # v2.1.9 — ffplay 없이 작업 스레드에서 만들던 별도 창 클립 작업도 취소
+        clip_job = getattr(self, "_clip_job", None)
+        self._clip_job = None
+        if clip_job is not None:
+            try:
+                clip_job.get("cancel").set()
+            except Exception:
+                pass
+            done = True
+        self._clip_token = int(getattr(self, "_clip_token", 0)) + 1
         job = getattr(self, "_pv_job", None)
         self._pv_job = None
         if job is not None:
             try:
                 self.app.root.after_cancel(job)
+            except Exception:
+                pass
+        if not restore:
+            # 앞서 예약해 둔 '정지 미리보기' 예약도 취소 — 재생 중 덮어쓰기 방지 (v2.1.9)
+            try:
+                pv_job = getattr(self.app, "_pv_job", None)
+                if pv_job is not None:
+                    self.app.root.after_cancel(pv_job)
+                    self.app._pv_job = None
             except Exception:
                 pass
         try:
@@ -5180,7 +5287,7 @@ class LandscapePanel(tk.Frame):
                 self.seg_hint.set("재생 중인 미리보기가 없습니다.")
         except Exception:
             pass
-        if done:
+        if done and restore:
             try:      # 원래 미리보기(그 시각 프레임)로 되돌립니다
                 self.app.schedule_preview(force=True)
             except Exception:
@@ -5189,6 +5296,10 @@ class LandscapePanel(tk.Frame):
     def _stop_inline_all(self):
         """탭을 옮기거나 창을 닫을 때 — 재생과 자원을 깔끔히 정리 (v2.1.5 · 별도 창 v2.1.8)"""
         self.stop_clip(quiet=True)
+
+    def preview_playing(self):
+        """미리보기 칸에서 프레임을 재생 중인가 — 정지 미리보기가 덮지 않게 (v2.1.9)"""
+        return getattr(self, "_pv_player", None) is not None
 
     def _sync_play_label(self):
         """[1초 넘김] 단추 글자를 재생 상태에 맞춥니다 (미리보기 머리 줄의 단추)"""
@@ -5294,6 +5405,10 @@ class LandscapePanel(tk.Frame):
     def on_video_changed(self):
         """원본 영상이 바뀌면 — 길이·미리보기 시각을 새로"""
         self.stop_play()
+        try:                       # v2.1.9 — 다른 영상으로 바꾸면 하던 재생·소리도 정리
+            self.stop_clip(quiet=True)
+        except Exception:
+            pass
         self._scrub_t = None
         self._total = None
         self.show_duration()
@@ -5951,30 +6066,76 @@ class LandscapePanel(tk.Frame):
         self.status.set(f"제작 중… (구간 {len(segs)}개)")
         self.app.log(f"━━ 16:9 제작 시작: {video.name} · 구간 {len(segs)}개 → {out_dir}")
         self.set_auto_stage("구간 자르기 중", f"{video.name} · 구간 {len(segs)}개")
+        # v2.1.9 — 작업 스레드는 Tk 변수를 직접 읽지 않습니다. 화면 값은 여기서 다 읽어 둡니다.
+        snap = self._work_snapshot(video=video, out_dir=out_dir)
+        logos = snap["logos"]
 
         def work():
             try:
                 made = lm.make_landscape_segments(
-                    self.app.ffmpeg, self.app.ffprobe, video, out_dir, S, self.logos(),
+                    self.app.ffmpeg, self.app.ffprobe, video, out_dir, S, logos,
                     segments=segs, progress=lambda m: self.app.q.put(f"  {m}"),
                     should_stop=self.app.stop_flag.is_set)
                 if not made:
                     self.app.q.put("  중지했습니다.")
                     self.app.q.put(("call", lambda: self.done([], [])))
                     return
-                self.ensure_thumbnails(made)
+                self.ensure_thumbnails(made, snap=snap)
                 if auto_pub:            # 화면 변수는 여기서 읽지 않습니다 (시작할 때 값을 담아 둠)
                     self.app.q.put(("call", lambda: self.set_auto_stage("업로드 중",
                                                                        f"구간 {len(made)}개")))
                 # v2.0.0 — 켜져 있으면 제작이 끝난 MP4 를 드라이브로 먼저 복사합니다
                 drive_ups = self.copy_to_drive(made, S) if S.get("드라이브자동복사") else []
-                ups = self.upload_made(made, S) if auto_pub else []
+                ups = self.upload_made(made, S, snap=snap) if auto_pub else []
                 self.app.q.put(("call", lambda: self.done(made, ups, drive_ups)))
             except Exception as e:
                 self.app.q.put(f"✖ 실패: {e}")
                 self.app.q.put(("call", lambda: self.done([], [])))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _work_snapshot(self, video=None, out_dir=None):
+        """제작 작업 스레드에 넘길 화면 값 — Tk 변수는 화면 스레드에서 여기서 읽습니다 (v2.1.9)
+
+        ensure_thumbnails · upload_made · _hold_for_review 는 이 dict 만 봅니다.
+        """
+        snap = {"video": None, "out": "", "logos": (None, None), "l1_scale": 100.0,
+                "total": 0.0, "yt": {}, "common_thumb": "", "flags": {},
+                "gate": bool(getattr(self, "_gate_upload", False))}
+        try:
+            v = video if video is not None else self.video_path()
+            snap["video"] = Path(v) if (v is not None and Path(v).is_file()) else None
+        except Exception:
+            snap["video"] = None
+        try:
+            snap["out"] = str(out_dir) if out_dir is not None else self.v["out"].get().strip()
+        except Exception:
+            snap["out"] = ""
+        try:
+            snap["logos"] = self.logos()
+        except Exception:
+            snap["logos"] = (None, None)
+        try:
+            snap["l1_scale"] = float(self.v["l1_scale"].get() or 100)
+        except Exception:
+            snap["l1_scale"] = 100.0
+        try:
+            snap["total"] = self.video_total()
+        except Exception:
+            snap["total"] = 0.0
+        try:
+            snap["common_thumb"] = getattr(self.app, "thumb_file", "") or ""
+        except Exception:
+            snap["common_thumb"] = ""
+        try:
+            snap["yt"] = {no: self.seg_youtube(no) for no in range(1, NSEG + 1)}
+        except Exception:
+            snap["yt"] = {}
+        try:
+            snap["flags"] = self._auto_flags()
+        except Exception:
+            snap["flags"] = {}
+        return snap
 
     def seg_youtube(self, no):
         """구간 번호 → (유튜브 제목, 썸네일 경로). 비어 있으면 ('', '')."""
@@ -5991,14 +6152,20 @@ class LandscapePanel(tk.Frame):
             thumb = ""
         return title, thumb
 
-    def upload_plan(self, item):
+    def upload_plan(self, item, snap=None):
         """구간 하나를 올릴 때 쓸 (제목, 썸네일) — 구간별 값이 비면 공통 값
 
         v1.2.3 — 구간 1~4 마다 제목·썸네일을 따로 지정할 수 있습니다.
-        제목이 비면 예전처럼 파일 이름(path.stem), 썸네일이 비면 [썸네일 제작] 탭의 공통 썸네일."""
+        제목이 비면 예전처럼 파일 이름(path.stem), 썸네일이 비면 [썸네일 제작] 탭의 공통 썸네일.
+        v2.1.9 — snap 을 주면 작업 스레드에서 Tk 변수를 읽지 않고 그 값만 씁니다.
+        """
         no = int(item.get("no") or 1)
-        title, thumb = self.seg_youtube(no)
-        common = getattr(self.app, "thumb_file", "") or ""
+        if snap is not None:
+            title, thumb = (snap.get("yt") or {}).get(no, ("", ""))
+            common = snap.get("common_thumb", "") or ""
+        else:
+            title, thumb = self.seg_youtube(no)
+            common = getattr(self.app, "thumb_file", "") or ""
         if common and not Path(common).is_file():
             common = ""
         if item.get("thumb"):
@@ -6006,15 +6173,28 @@ class LandscapePanel(tk.Frame):
         return {"title": title or Path(item["path"]).stem,
                 "thumbnail": thumb or common}
 
-    def ensure_thumbnails(self, made):
+    def ensure_thumbnails(self, made, snap=None):
         """v1.4.0 — 구간 썸네일을 따로 고르지 않았으면 '첫 화면 + 뉴스 2줄 민트형'으로 만듭니다.
 
         만든 파일은 <완성>/썸네일/<영상이름>_썸네일.jpg 에 남아 업로드·미리보기에 바로 쓰입니다.
+        v2.1.9 — 작업 스레드에서는 snap(화면 스레드에서 읽어 둔 값)만 씁니다.
         """
-        video = self.video_path()
+        if snap is not None:
+            video = snap.get("video")
+            if video is not None and not Path(video).is_file():
+                video = None
+        else:
+            video = self.video_path()
         if not made or video is None:
             return made
-        out_dir = Path(self.v["out"].get().strip() or sm.완성) / "썸네일"
+        if snap is not None:
+            base_out = Path(str(snap.get("out") or "").strip() or sm.완성)
+            logos = tuple(snap.get("logos") or (None, None))
+            l1_scale = snap.get("l1_scale", 100)
+            total = snap.get("total", 0.0)
+        else:
+            base_out = Path(self.v["out"].get().strip() or sm.완성)
+        out_dir = base_out / "썸네일"
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
         except Exception as e:
@@ -6022,14 +6202,19 @@ class LandscapePanel(tk.Frame):
             return made
         logo = None
         try:
-            first = self.logos()[0]
+            if snap is not None:
+                first = logos[0] if logos else None
+                scale = float(l1_scale or 100)
+            else:
+                first = self.logos()[0]
+                scale = float(self.v["l1_scale"].get() or 100) if first else 100.0
             if first:
                 logo = {"on": True, "path": str(first), "pos": "좌상단",
-                        "scale": float(self.v["l1_scale"].get() or 100), "dx": 0, "dy": 0}
+                        "scale": scale, "dx": 0, "dy": 0}
         except Exception:
             logo = None
         for item in made:
-            plan = self.upload_plan(item)
+            plan = self.upload_plan(item, snap=snap)
             if plan.get("thumbnail"):
                 item["thumb"] = plan["thumbnail"]      # 이미 고른 썸네일이 있으면 그대로
                 continue
@@ -6038,7 +6223,8 @@ class LandscapePanel(tk.Frame):
             frame = out_dir / f".{stem}_frame.png"
             try:
                 lm.extract_frame(self.app.ffmpeg, video, float(item.get("start") or 0.0),
-                                 frame, size=(1280, 720), total=self.video_total())
+                                 frame, size=(1280, 720),
+                                 total=(total if snap is not None else self.video_total()))
                 tm.news_thumb_from_frame(frame, plan["title"], out, logo=logo)
                 try:
                     frame.unlink()
@@ -6063,10 +6249,10 @@ class LandscapePanel(tk.Frame):
             out[no] = (bool(f.get("자동진행", True)), list(f.get("검토이유") or []))
         return out
 
-    def _hold_for_review(self, item, why, S):
+    def _hold_for_review(self, item, why, S, snap=None):
         """자동 업로드에서 빼고 '검토 필요' 목록에 남기기 (v1.5.0)"""
-        video = self.video_path()
-        plan = self.upload_plan(item)
+        video = snap.get("video") if snap is not None else self.video_path()
+        plan = self.upload_plan(item, snap=snap)
         entry = {"영상": str(video) if video else "", "no": item.get("no"),
                  "start": item.get("start"), "end": item.get("end"),
                  "제목": plan.get("title") or Path(item["path"]).stem,
@@ -6079,22 +6265,27 @@ class LandscapePanel(tk.Frame):
             self.app.q.put(f"  ※ 검토 목록에 남기지 못했습니다: {e}")
         return entry
 
-    def upload_made(self, made, S):
+    def upload_made(self, made, S, snap=None):
         """만든 구간들을 유튜브에 차례로 — 한 구간이 실패해도 나머지 구간은 계속 올립니다
 
         v1.5.0 — 신뢰도가 낮은 구간은 올리지 않고 '검토 필요' 목록으로 넘깁니다.
         v1.5.1 — Auto 모드뿐 아니라 **[제작 시작]을 눌러 만든 경우에도** 기사로 찾은 구간의
                  신뢰도가 낮으면 검토 목록으로 넘깁니다(통과 구간·직접 적은 시각은 바로 올림).
+        v2.1.9 — 작업 스레드에서는 snap(화면 스레드에서 읽어 둔 값)만 씁니다.
         """
         ups = []
-        flags = self._auto_flags()
-        gate = bool(getattr(self, "_gate_upload", False))
+        if snap is not None:
+            flags = dict(snap.get("flags") or {})
+            gate = bool(snap.get("gate", False))
+        else:
+            flags = self._auto_flags()
+            gate = bool(getattr(self, "_gate_upload", False))
         allow_low = bool(S.get("검토낮아도올리기"))
         held = []
         for item in made or []:
             if self.app.stop_flag.is_set():
                 break
-            plan = self.upload_plan(item)
+            plan = self.upload_plan(item, snap=snap)
             title, thumb = plan["title"], plan["thumbnail"]
             try:
                 no = int(item.get("no"))
@@ -6103,9 +6294,9 @@ class LandscapePanel(tk.Frame):
             ok_conf, why = flags.get(no, (True, []))
             if flags and not ok_conf and not allow_low:
                 # v1.5.1 — 기사로 찾은 구간의 신뢰도가 낮으면 **수동 제작이어도** 검토 목록으로.
-                #   (통과한 구간·직접 적은 시각·쇼츠는 그대로 올립니다)
+                #   (통과 구간·직접 적은 시각·쇼츠는 그대로 올립니다)
                 reason = " · ".join(why) or "신뢰도가 낮습니다"
-                held.append(self._hold_for_review(item, why, S))
+                held.append(self._hold_for_review(item, why, S, snap=snap))
                 self.app.q.put(f"  ⏸ 구간 {no}: 자동 업로드 보류 — {reason} "
                                f"(파일은 완성 폴더에 있고, 유튜브 탭에서 확인 후 올릴 수 있습니다)")
                 continue
@@ -7701,8 +7892,9 @@ class ModelSettingsDialog(tk.Toplevel):
                 self._say("✖ " + title + " 실패: " + str(e))
             finally:
                 self._busy = False
+                # v2.1.9 — 작업 스레드에서 Tk(self.after)를 부르지 않고 화면 스레드 큐로 넘깁니다
                 try:
-                    self.after(0, self.refresh)
+                    self.app.q.put(("call", self.refresh))
                 except Exception:
                     pass
 
@@ -8205,6 +8397,9 @@ class NewsDeskDialog(tk.Toplevel):
             self.b_load.configure(state="disabled")
         except Exception:
             pass
+        # v2.1.9 — 작업 스레드에서 Tk 변수를 읽지 않게 여기서 미리 캡처합니다
+        types = tuple(self._types() or ())
+        skip_skip = bool(self.skip_skip.get())
 
         def work():
             try:
@@ -8225,8 +8420,8 @@ class NewsDeskDialog(tk.Toplevel):
                         news = str(cues[0].get("news_id") or "")
                 if not news:
                     raise nd.NewsDeskError("불러올 뉴스(프로그램)를 찾지 못했습니다 — 이름을 적어 주세요")
-                items, info = nd.server_items(url, token, date, news, types=self._types(),
-                                              skip_skip=self.skip_skip.get())
+                items, info = nd.server_items(url, token, date, news, types=types,
+                                              skip_skip=skip_skip)
                 self.app.q.put(("call", lambda: self.show_items(items, info, programs, news)))
             except Exception as e:
                 msg = str(e)
@@ -8297,7 +8492,7 @@ class NewsDeskDialog(tk.Toplevel):
                 import cue_ocr as co
                 items, info = co.cue_items_from_image(
                     path, types=types, skip_skip=skip_skip,
-                    progress=lambda m: self.app.log("  " + str(m)))
+                    progress=lambda m: self.app.q.put("  " + str(m)))
                 self.app.q.put(("call", lambda: self.show_photo(items, info)))
             except Exception as e:
                 msg = str(e)

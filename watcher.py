@@ -179,7 +179,7 @@ class FolderWatcher(threading.Thread):
 
     def __init__(self, folder, on_file, log=None, stop=None, wait=DEFAULT_WAIT,
                  poll=DEFAULT_POLL, seen=None, tick=None, on_state=None,
-                 on_growing=None):
+                 on_growing=None, defer_seen=False):
         super().__init__(daemon=True)
         self.folder = Path(folder)
         self.on_file = on_file
@@ -191,9 +191,21 @@ class FolderWatcher(threading.Thread):
         self.tick = tick                    # 새 파일을 살펴본 뒤 (몇 개, 시각) — 화면 갱신용
         self.on_state = on_state            # {'stage','file','detail'} — 화면 상태 표시용
         self.on_growing = on_growing        # 크기가 커지는 파일(녹화 중) — 한 번만 부름
+        # v2.1.9 — defer_seen=True: 감시기는 처리 표시를 남기지 않고, 작업이 실제로
+        #   시작된 뒤 화면 쪽이 mark_handled(path) 로 남깁니다(건너뜀·실패 시 다시 잡게).
+        self.defer_seen = bool(defer_seen)
+        self._seen_lock = threading.RLock()
         self._warned = set()
         self._growing = set()               # 이미 알린 '녹화 중' 파일
         self._error_at = 0.0
+
+    def mark_handled(self, path, save=True):
+        """처리 표시를 남깁니다 — 작업이 실제로 시작된 뒤에만 부릅니다 (v2.1.9)"""
+        with self._seen_lock:
+            mark_seen(self.seen, path)
+            if save:
+                save_seen(self.seen, self.folder)
+        return True
 
     def _state(self, stage, file="", detail=""):
         if self.on_state:
@@ -217,12 +229,15 @@ class FolderWatcher(threading.Thread):
         if not self.folder.is_dir():
             self.log(f"  ※ 감시 폴더가 아직 없습니다: {self.folder} — 폴더가 생기면 이어서 봅니다")
         while not self.stop():
-            found = scan(self.folder, self.seen, on_error=self._folder_error)
+            with self._seen_lock:
+                found = scan(self.folder, self.seen, on_error=self._folder_error)
             for path in found:
                 if self.stop():
                     break
                 self._state("감지", path.name, "복사가 끝났는지 확인 중")
                 if not is_stable(path, wait=self.wait, stop=self.stop):
+                    if self.stop():              # v2.1.9 — 멈춤 신호로 끝난 것이면 더 알리지 않고 나감
+                        break
                     sig = file_signature(path) or (0, 0)
                     if self.on_growing and path not in self._growing and sig[0] > 0:
                         self._growing.add(path)
@@ -243,19 +258,26 @@ class FolderWatcher(threading.Thread):
                 self.log(f"  ▶ 새 영상: {path.name} — 작업을 시작합니다")
                 self._state("처리 중", path.name, "작업을 시작합니다")
                 try:
-                    self.on_file(path)
+                    accepted = self.on_file(path)
                 except Exception as e:
                     self.log(f"  ※ 자동 시작 실패: {e} — 다음 차례에 다시 해 봅니다")
                     self._state("오류", path.name, f"자동 시작 실패 ({e})")
                     continue                    # 처리 표시를 남기지 않고 다시 시도
-                mark_seen(self.seen, path)
-                save_seen(self.seen, self.folder)
+                if accepted is False:
+                    self.log(f"  … {path.name} — 아직 시작하지 못해 처리 표시를 남기지 않습니다")
+                    continue
+                if not self.defer_seen:
+                    with self._seen_lock:
+                        mark_seen(self.seen, path)
+                        save_seen(self.seen, self.folder)
             if self.tick:
                 try:
                     self.tick(len(found), time.strftime("%H:%M:%S"))
                 except Exception:
                     pass
-            for _ in range(int(max(1, self.poll * 2))):
+            # v2.1.9 — 멈춤 신호에 빨리 반응하도록 조금씩(최대 0.25초) 나눠 잡니다
+            step = min(0.25, max(0.05, self.poll / 4.0))
+            for _ in range(max(1, int(round(self.poll / step)))):
                 if self.stop():
                     return
-                time.sleep(0.5)
+                time.sleep(step)

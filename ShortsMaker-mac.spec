@@ -122,7 +122,8 @@ for name in ("사용법.txt", "맥_사용법.txt", "THIRD_PARTY_LICENSES.txt", "
         datas.append((str(p), "."))
 
 # ---------------------------------------------------------------- ffmpeg (arm64)
-for tool in ("ffmpeg", "ffprobe"):
+# v2.1.9 — ffplay 가 있으면 미리보기 소리·별도 창 재생에 함께 넣습니다 (없으면 넣지 않음)
+for tool in ("ffmpeg", "ffprobe", "ffplay"):
     p = PROJECT / "tools" / "ffmpeg" / tool
     if p.is_file():
         binaries.append((str(p), "bin"))

@@ -14,7 +14,6 @@ import math
 import os
 import re
 import subprocess
-import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -366,19 +365,23 @@ def load_land_settings(path=None, base=None):
 
 
 def save_land_settings(values, path=None):
-    """[가로영상] 절만 바꿔 씁니다 (다른 절·주석 그대로)"""
-    p = Path(path or sm.설정파일)
-    text = p.read_text(encoding="utf-8-sig") if p.exists() else sm.DEFAULT_INI
-    vals = {}
-    for k, v in values.items():
-        if str(k).startswith("기사"):
-            continue          # 여러 줄 기사 원고는 창설정.json 에만 둡니다 (설정.ini 형식 보호)
-        if k in DEFAULT or slot_key_ok(k):
-            if isinstance(v, bool):
-                v = "True" if v else "False"
-            vals[k] = str(v)
-    text = sm._ini_set_section(text, SECTION, vals)
-    p.write_text(text, encoding="utf-8")
+    """[가로영상] 절만 바꿔 씁니다 (다른 절·주석 그대로)
+
+    v2.1.9 — 임시 파일+os.replace 로 안전하게 저장합니다(저장 중 읽기·강제 종료에도 안 깨짐).
+    """
+    with sm._SETTINGS_LOCK:
+        p = Path(path or sm.설정파일)
+        text = p.read_text(encoding="utf-8-sig") if p.exists() else sm.DEFAULT_INI
+        vals = {}
+        for k, v in values.items():
+            if str(k).startswith("기사"):
+                continue      # 여러 줄 기사 원고는 창설정.json 에만 둡니다 (설정.ini 형식 보호)
+            if k in DEFAULT or slot_key_ok(k):
+                if isinstance(v, bool):
+                    v = "True" if v else "False"
+                vals[k] = str(v)
+        text = sm._ini_set_section(text, SECTION, vals)
+        sm.atomic_write_text(p, text, encoding="utf-8")
     _LAND_CACHE.clear()
     sm.invalidate_settings_cache()
     return p
@@ -784,7 +787,8 @@ def extract_frame(ffmpeg, video, t, out_png, size=None, total=None):
         if size:
             cmd += ["-vf", f"scale={max(2, int(size[0]))}:{max(2, int(size[1]))}:flags=lanczos"]
         cmd += [str(out_png)]
-        r = subprocess.run(cmd, capture_output=True, creationflags=sm.NOWIN)
+        r = sm.run_tracked(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           creationflags=sm.NOWIN)
         if r.returncode == 0 and out_png.exists() and out_png.stat().st_size > 0:
             return out_png
         last = (r.stderr or b"").decode("utf-8", "replace")[-200:]
@@ -1278,7 +1282,7 @@ def _transcribe_with_prewords(ffmpeg, video, S, prewords, prompt="", progress=No
         if progress:
             progress(f"마지막 남은 {fmt_clock(max(0.0, float(total) - start))}만 마저 받아씁니다 "
                      f"(이미 {fmt_clock(tail_end)}까지 받아 둠)")
-        with tempfile.TemporaryDirectory(prefix="pre_") as td:
+        with sm.tracked_tempdir("pre_") as td:
             tmp = Path(td)
             extra = _transcribe_windows(ffmpeg, video, [(start, float(total))], tmp, sub,
                                         None, progress, should_stop, fast=True, tag="마무리 ")
@@ -2444,7 +2448,7 @@ def _transcribe_for_analysis(ffmpeg, video, S, prompt="", progress=None, should_
         progress("소리 추출 — 영상 전체에서 한 번만 뽑습니다"
                  + (f" ({fmt_clock(total)})" if total else ""))
     t0 = time.time()
-    with tempfile.TemporaryDirectory(prefix="art_") as td:
+    with sm.tracked_tempdir("art_") as td:
         tmp = Path(td)
         whole = tmp / "whole.wav"
         got_wav = sm.extract_audio(ffmpeg, video, whole)
@@ -2712,6 +2716,20 @@ def detection_slots(segments, limit=SEGMENTS):
     return slots
 
 
+def subtitle_settings(S=None):
+    """16:9 자막 받아쓰기에 넘길 설정 — 음성 엔진(Whisper/Cohere) 설정을 그대로 따릅니다 (v2.1.9)
+
+    예전에는 sub_S 에 음성엔진 키가 빠져 있어 16:9 자막이 항상 Whisper 로 인식했습니다.
+    """
+    S = S or {}
+    return {"모델": S.get("모델") or "", "언어": S.get("언어") or "",
+            "부호제거": S.get("부호제거", True), "최대글자": S.get("최대글자", 24),
+            "가속": S.get("가속") or "자동", "가속도": "",
+            "음성엔진": S.get("음성엔진") or "whisper",
+            "음성엔진폴백": S.get("음성엔진폴백", True),
+            "Cohere창초": S.get("Cohere창초") or 120.0}
+
+
 def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
                    progress=None, should_stop=None):
     """16:9 영상 한 개 만들기 — 만든 파일 경로를 돌려줍니다."""
@@ -2729,7 +2747,7 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
                        tuple(logos or ()) + (None,) * (2 - len(logos or ())))
     if progress:
         progress(f"구간 {fmt_clock_fine(start)} ~ {fmt_clock_fine(start + dur)} ({dur:.1f}초)")
-    with tempfile.TemporaryDirectory(prefix="land_") as t:
+    with sm.tracked_tempdir("land_") as t:
         tmp = Path(t)
         # v1.4.0 — [편집] 무음 컷을 16:9 에서도 적용 (켜져 있을 때만)
         _m0 = S
@@ -2754,9 +2772,8 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
                 sm.log(f"  ※ 무음 컷을 하지 못해 원본 그대로 만듭니다: {_e}")
         chunks = []
         if S.get("자막사용"):
-            sub_S = {"모델": S.get("모델") or "", "언어": S.get("언어") or "",
-                     "부호제거": S.get("부호제거", True), "최대글자": S.get("최대글자", 24),
-                     "가속": S.get("가속") or "자동", "가속도": ""}
+            # v2.1.9 — 음성엔진(Cohere 등) 설정도 그대로 넘겨 16:9 자막이 같은 엔진을 쓰게
+            sub_S = subtitle_settings(S)
             if should_stop and should_stop():
                 return None
             # v2.1.7 — 여러 구간을 동시에 만들 때 음성 인식 모델은 한 번에 하나만
@@ -2789,7 +2806,8 @@ def make_landscape(ffmpeg, ffprobe, video, out, S, logos, start=0.0, end=0.0,
         for i, name in enumerate(tries):
             if progress:
                 progress(f"영상 만드는 중 ({sm.encoder_label(name)})")
-            r = subprocess.run(base + sm.encoder_args(name, {"crf": 20}) + audio + tail,
+            # v2.1.9 — 인코딩 프로세스를 기억해 두어 창을 닫을 때 끊습니다
+            r = sm.run_tracked(base + sm.encoder_args(name, {"crf": 20}) + audio + tail,
                                cwd=str(tmp), creationflags=sm.NOWIN, stderr=subprocess.PIPE)
             if r.returncode == 0:
                 try:
@@ -2848,7 +2866,8 @@ def _preview_ffmpeg(ffmpeg, video, start, logos, S, out_png, L, tmp, size, is_im
     else:
         cmd += ["-ss", f"{start:.3f}", "-t", "1", "-i", str(video)]
     cmd += [*img_args, "-filter_complex", g, "-map", "[v]", "-frames:v", "1", str(out_png)]
-    r = subprocess.run(cmd, cwd=str(tmp), creationflags=sm.NOWIN, capture_output=True)
+    r = sm.run_tracked(cmd, cwd=str(tmp), creationflags=sm.NOWIN,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode != 0 or not Path(out_png).exists():
         raise RuntimeError("미리보기 실패: " + (r.stderr or b"").decode("utf-8", "replace")[-300:])
     return out_png
@@ -2861,9 +2880,10 @@ def _preview_pillow(ffmpeg, video, start, logos, S, L, out_png, size, tmp):
     W, H = L["W"], L["H"]
     frame_path = Path(tmp) / "frame.png"
     if video:
-        r = subprocess.run([ffmpeg or "ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.3f}",
+        r = sm.run_tracked([ffmpeg or "ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.3f}",
                             "-i", str(video), "-frames:v", "1", str(frame_path)],
-                           capture_output=True, creationflags=sm.NOWIN)
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           creationflags=sm.NOWIN)
         if r.returncode != 0 or not frame_path.exists():
             raise RuntimeError("프레임을 읽지 못했습니다")
         frame = Image.open(frame_path).convert("RGB")
@@ -2904,7 +2924,7 @@ def render_preview(ffmpeg, ffprobe, video, start, logos, S, out_png, size=(960, 
     logos = tuple(logos or ()) + (None,) * (2 - len(logos or ()))
     vsize = (sm.probe_size(ffprobe, video) if video else None) or (LAND_W, LAND_H)
     L = compute_layout(S, vsize, logos)
-    with tempfile.TemporaryDirectory(prefix="land_pv_") as t:
+    with sm.tracked_tempdir("land_pv_") as t:
         tmp = Path(t)
         if video and ffmpeg:
             try:

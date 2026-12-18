@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -32,6 +33,56 @@ CLIP_DIR_NAME = "미리보기_재생"
 CLIP_MIN = 1.0                 # 이보다 짧은 구간은 이만큼은 재생
 CLIP_MAX = 300.0               # 너무 긴 구간 전체 재생은 막습니다(5분)
 _CACHE = []                    # 만든 클립 파일 (오래된 것부터 지움)
+_ACTIVE = set()                # 돌고 있는 ffplay·클립 ffmpeg 프로세스 (닫을 때 끝내려고)
+_ACTIVE_LOCK = threading.Lock()
+
+
+def _track(proc):
+    try:
+        with _ACTIVE_LOCK:
+            _ACTIVE.add(proc)
+    except Exception:
+        pass
+    return proc
+
+
+def _untrack(proc):
+    try:
+        with _ACTIVE_LOCK:
+            _ACTIVE.discard(proc)
+    except Exception:
+        pass
+
+
+def _terminate_proc(proc, wait=1.0):
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=wait)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def stop_all():
+    """창을 닫을 때 — preview_play 가 띄운 ffplay·클립 ffmpeg 를 모두 끝냅니다"""
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE)
+        _ACTIVE.clear()
+    for p in procs:
+        _terminate_proc(p)
+        for stream in (getattr(p, "stdout", None), getattr(p, "stderr", None)):
+            try:
+                if stream is not None:
+                    stream.close()
+            except Exception:
+                pass
+    return len(procs)
 
 
 def _base(base=None):
@@ -78,8 +129,12 @@ def ffplay_path(ffmpeg=None):
     return None
 
 
-def make_clip(ffmpeg, video, start, dur, out=None, base=None, timeout=180):
-    """원본의 [start, start+dur] 만 mp4 로 자릅니다 → Path (소리 포함 · ultrafast)"""
+def make_clip(ffmpeg, video, start, dur, out=None, base=None, timeout=180, cancel=None):
+    """원본의 [start, start+dur] 만 mp4 로 자릅니다 → Path (소리 포함 · ultrafast)
+
+    v2.1.9 — cancel(threading.Event)을 주면 [⏹ 정지] 때 돌고 있는 ffmpeg 를 바로 끊습니다.
+    (화면 스레드에서 부를 때는 작업 스레드에서 불러 화면이 멈추지 않게 합니다)
+    """
     if not ffmpeg:
         raise RuntimeError("ffmpeg 가 없어 미리보기를 만들 수 없습니다")
     video = Path(str(video))
@@ -97,13 +152,42 @@ def make_clip(ffmpeg, video, start, dur, out=None, base=None, timeout=180):
            "-map", "0:v:0?", "-map", "0:a:0?",
            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)]
+    proc = None
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NOWIN,
-                          timeout=timeout)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL, creationflags=NOWIN)
+        _track(proc)
+        deadline = time.time() + max(1.0, float(timeout or 180))
+        timed_out = False
+        while proc.poll() is None:
+            if cancel is not None and cancel.is_set():
+                _terminate_proc(proc)
+                raise RuntimeError("미리보기 만들기를 멈췄습니다")
+            if time.time() > deadline:
+                timed_out = True
+                _terminate_proc(proc)
+                break
+            try:
+                proc.wait(timeout=0.05)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            out_b, err_b = proc.communicate(timeout=2)
+        except Exception:
+            out_b, err_b = b"", b""
+        if timed_out:
+            raise RuntimeError("미리보기 영상을 만들다 시간이 초과되었습니다")
+    except RuntimeError:
+        raise
     except Exception as e:
         raise RuntimeError(f"미리보기 영상을 만들지 못했습니다: {e}")
-    if r.returncode != 0 or not out.is_file() or out.stat().st_size < 1000:
-        msg = (r.stderr or r.stdout or "").strip().splitlines()
+    finally:
+        if proc is not None:
+            _untrack(proc)
+    if proc.returncode != 0 or not out.is_file() or out.stat().st_size < 1000:
+        text = (err_b or out_b or b"").decode("utf-8", "replace") if isinstance(
+            err_b or out_b, (bytes, bytearray)) else str(err_b or out_b or "")
+        msg = text.strip().splitlines()
         raise RuntimeError("미리보기 영상을 만들지 못했습니다"
                            + (f": {msg[-1]}" if msg else ""))
     _CACHE.append(out)
@@ -158,11 +242,16 @@ def window_cmd(ffplay, video, start, dur, title=None):
             "-autoexit", "-window_title", str(title or "미리보기")]
 
 
-def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, log=None):
+def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, log=None,
+         clip_fallback=True, cancel=None):
     """그 대역을 소리와 함께 재생 → {'방법','경로','프로세스','길이','시작'}
 
     · ffplay 가 있으면 자르지 않고 그 자리에서 재생(가장 빠름 · 영상+소리 한 창)
     · 없으면 mp4 로 잘라 기본 플레이어로 열기
+
+    v2.1.9 — 화면 스레드에서 0.4초 기다리던 것을 없앴습니다(바로 끝난 경우만
+    아주 짧게 확인). ffplay 가 없을 때 클립을 만드는 일은 부르는 쪽(mode_ui.play_window)이
+    작업 스레드에서 합니다 — 이 함수는 clip_fallback=False 면 클립을 만들지 않습니다.
     """
     start = max(0.0, float(start or 0.0))
     dur = max(CLIP_MIN, min(CLIP_MAX, float(dur or CLIP_MIN)))
@@ -176,11 +265,22 @@ def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, l
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                         creationflags=NOWIN)
+                _track(proc)
                 # ffplay가 바로 꺼졌으면(옵션 오류 등) 잘라서 엽니다.
-                time.sleep(0.4)
+                # v2.1.9 — 0.4초 기다리던 것을 아주 짧게(최대 50ms). 바로 살아 있으면 그대로 재생.
+                try:
+                    proc.wait(timeout=0.05)
+                except subprocess.TimeoutExpired:
+                    pass
+                except Exception:
+                    pass
                 if proc.poll() is not None and proc.returncode != 0:
+                    _untrack(proc)
                     if log:
                         log("  · ffplay가 바로 꺼져서 잘라서 엽니다")
+                    if not clip_fallback:
+                        return {"방법": "실패", "경로": str(video), "프로세스": None,
+                                "길이": dur, "시작": start, "오류": "ffplay가 바로 꺼짐"}
                 else:
                     if log:
                         log(f"  · 미리보기 재생(ffplay 별도 창): {start:.1f}초부터 {dur:.1f}초")
@@ -189,7 +289,10 @@ def play(ffmpeg, video, start, dur, base=None, title=None, prefer_ffplay=True, l
             except Exception as e:
                 if log:
                     log(f"  · ffplay 재생이 안 되어 잘라서 엽니다: {e}")
-    out = make_clip(ffmpeg, video, start, dur, base=base)
+    if not clip_fallback:
+        return {"방법": "클립필요", "경로": str(video), "프로세스": None,
+                "길이": dur, "시작": start, "오류": "ffplay 없음"}
+    out = make_clip(ffmpeg, video, start, dur, base=base, cancel=cancel)
     ok = open_default(out)
     if not ok:
         raise RuntimeError(f"미리보기 영상은 만들었지만 재생할 플레이어를 찾지 못했습니다: {out}")
@@ -211,6 +314,7 @@ def stop(handle):
                 proc.wait(timeout=3)
             except Exception:
                 proc.kill()
+        _untrack(proc)
         return True
     except Exception:
         return False

@@ -49,7 +49,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 HERE = Path(__file__).resolve().parent
-VERSION = "2.1.8"
+VERSION = "2.1.9"
 APPNAME = "쇼츠 메이커"
 DIST = HERE / "dist"
 BUILD = HERE / "build" / "installer"
@@ -74,7 +74,7 @@ PREINSTALL = ["Pillow>=10.0", "yt-dlp", "onnxruntime",
 # v1.3.0 — ffmpeg·ffprobe 를 설치 파일에 기본으로 넣습니다 (맥 .dmg 처럼 첫 실행부터 바로 동작)
 #   처음 실행 준비 창에서는 이 폴더(bin)의 ffmpeg 를 찾아 그대로 쓰고, 다시 받지 않습니다.
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
-FFMPEG_TOOLS = ("ffmpeg.exe", "ffprobe.exe")
+FFMPEG_TOOLS = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe")
 WITH_FFMPEG = True          # --no-ffmpeg 로 끄면 첫 실행 때 내려받는 예전 방식
 
 # 설치 파일에 넣을 프로그램 파일·폴더 (build_check.py 의 배포 목록과 같게)
@@ -409,7 +409,7 @@ Function un.KillRunning
   System::Call 'kernel32::SetEnvironmentVariable(t "SM_INSTALL_DIR", t "$INSTDIR")'
   System::Call 'kernel32::GetCurrentProcessId() i .r1'
   System::Call 'kernel32::SetEnvironmentVariable(t "SM_SELF_PID", t "$1")'
-  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"$$names=@('python.exe','pythonw.exe','ffmpeg.exe','ffprobe.exe'); $$self=[int]$$env:SM_SELF_PID; Get-CimInstance Win32_Process | Where-Object { $$_.Name -and ($$names -contains $$_.Name.ToLower()) -and $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) -and $$_.ProcessId -ne $$self -and $$_.ParentProcessId -ne $$self } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
+  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"$$names=@('python.exe','pythonw.exe','ffmpeg.exe','ffprobe.exe','ffplay.exe'); $$self=[int]$$env:SM_SELF_PID; Get-CimInstance Win32_Process | Where-Object { $$_.Name -and ($$names -contains $$_.Name.ToLower()) -and $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) -and $$_.ProcessId -ne $$self -and $$_.ParentProcessId -ne $$self } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
   Pop $0
   Sleep 900
 FunctionEnd
@@ -423,7 +423,7 @@ Function KillRunning
   System::Call 'kernel32::SetEnvironmentVariable(t "SM_INSTALL_DIR", t "$INSTDIR")'
   System::Call 'kernel32::GetCurrentProcessId() i .r1'
   System::Call 'kernel32::SetEnvironmentVariable(t "SM_SELF_PID", t "$1")'
-  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"$$names=@('python.exe','pythonw.exe','ffmpeg.exe','ffprobe.exe'); $$self=[int]$$env:SM_SELF_PID; Get-CimInstance Win32_Process | Where-Object { $$_.Name -and ($$names -contains $$_.Name.ToLower()) -and $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) -and $$_.ProcessId -ne $$self -and $$_.ParentProcessId -ne $$self } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
+  nsExec::ExecToLog "powershell -NoProfile -ExecutionPolicy Bypass -Command $\"$$names=@('python.exe','pythonw.exe','ffmpeg.exe','ffprobe.exe','ffplay.exe'); $$self=[int]$$env:SM_SELF_PID; Get-CimInstance Win32_Process | Where-Object { $$_.Name -and ($$names -contains $$_.Name.ToLower()) -and $$_.ExecutablePath -and ($$_.ExecutablePath -like ($$env:SM_INSTALL_DIR + '\*')) -and $$_.ProcessId -ne $$self -and $$_.ParentProcessId -ne $$self } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }$\""
   Pop $0
   Sleep 900
 FunctionEnd
@@ -694,7 +694,7 @@ def verify(exe: Path) -> bool:
     log(f"  설치 파일 안 항목 {len(files)}개")
 
     must = ["python/pythonw.exe", "python/python.exe", "python/python312.dll",
-            *(("bin/ffmpeg.exe", "bin/ffprobe.exe") if WITH_FFMPEG else ()),
+            *(("bin/ffmpeg.exe", "bin/ffprobe.exe", "bin/ffplay.exe") if WITH_FFMPEG else ()),
             "python/DLLs/_tkinter.pyd", "python/DLLs/tcl86t.dll", "python/DLLs/tk86t.dll",
             "python/tcl/tcl8.6/init.tcl", "python/tcl/tk8.6/tk.tcl",
             "python/Lib/tkinter/__init__.py", "python/Lib/site-packages/PIL/__init__.py",
@@ -780,7 +780,7 @@ def verify(exe: Path) -> bool:
     else:
         if script.count("Function KillRunning") < 1 or script.count("Function un.KillRunning") < 1:
             problems.append("KillRunning 함수(설치·제거)가 들어 있지 않습니다")
-        for name in ("pythonw.exe", "python.exe", "ffmpeg.exe", "ffprobe.exe"):
+        for name in ("pythonw.exe", "python.exe", "ffmpeg.exe", "ffprobe.exe", "ffplay.exe"):
             if name not in script:
                 problems.append(f"KillRunning 종료 대상에 {name} 이 없습니다")
         if "SM_SELF_PID" not in script:
