@@ -80,3 +80,27 @@ v2.1.9 코드를 정밀 점검해 보니, 구간 찾기와 인코딩 시간의 �
 - 기존 검사(버전 단언은 v2.2.0 허용으로 갱신) + `tests_v220.py` 전부 실패 0, `pyflakes` 운영 모듈 경고 없음.
 - 이번 환경에서는 실제 GPU(qsv/amf/nvenc)·Tk 화면 실기기 동작은 확인할 수 없었습니다 —
   인텔·AMD 내장 GPU 노트북과 윈도우/맥 실기기에서 최종 확인이 필요합니다.
+
+## 빌드 · 릴리즈 결과 (2026-12-18)
+
+- **CI**: Windows 설치형 빌드 run `50307166599` **success** (첫 시도는 외부 FFmpeg 내려받기 503으로 실패해 재실행), macOS DMG 빌드 run `50307166667` **success**
+- **릴리즈**: https://github.com/ju78young/Shortmaker/releases/tag/v2.2.0
+- **첨부 자산 4종** (모두 HTTP 200 확인):
+
+| 파일명 | 용량 | SHA-256 |
+| --- | --- | --- |
+| `Shortmaker-Setup-v2.2.0.exe` | 144,818,118 B (138.1MB) | `3f970c05b11180ec0eb36689e4792c8dc3990fe377aec478f7c0190108cc5161` |
+| `Shortmaker-Setup-v2.2.0.manifest.json` | 229,385 B | `ecfacd75a8234dfff32bd31ed837529988931297450954c0fc8ab5790540034f` |
+| `Shortmaker-2.2.0-macOS-arm64.dmg` | 403,387,545 B (384.7MB) | `5c4d7043fed0ffe4528b3818f32af958ea8d058e7a17d751da56ce567b85485b` |
+| `Shortmaker-2.2.0-macOS-arm64.dmg.sha256` | 99 B | `943d3c9301e44354d169ef4bc73b19233e836d6572dcd019d6a147664e81cf19` |
+
+- **윈도우 설치형**: manifest `version=2.2.0` · `payload_files=3,875` · `bin\ffmpeg.exe`·`bin\ffplay.exe`·`아이콘.ico`·`아이콘.png` 포함.
+  `build_installer.py --verify` 통과 — 설치 파일 안 항목 3,880개(NSIS 가 넣은 `Uninstall.exe` 제외 대조), 묶은 파일 3,875개가 이름 그대로 모두 들어 있음,
+  지역 모듈 36개·프로젝트 `.py` 37개 문법 오류 없음, 시크릿·개인정보 의심 문자열 없음, 2026-12-18 13:46:01 UTC 빌드.
+- **맥 `.dmg`**: `아이콘.png`(1024×1024 RGBA)로부터 `아이콘.icns`(963,678 B) 생성 확인(`sips`·`iconutil`), PyInstaller arm64 네이티브 빌드,
+  앱 자체 검사(frozen·darwin·arm64·`~/Documents/Shortmaker`·쓰기·글꼴·ffmpeg/ffprobe) 통과, ad-hoc 서명, `hdiutil verify` **VALID**.
+  `eugeneware/ffmpeg-static`에는 ffplay 가 없어 `.app` 에는 ffplay 가 빠집니다(별도 창 재생은 작업 스레드 클립으로 동작 — v2.1.9와 같음).
+- **검사**: Xvfb(1440×900)에서 기존 40개 모듈 + `tests_v219.py`(125항목) + `tests_v220.py`(112항목) — **합계 5,180항목 · 실패 0**.
+  `pyflakes` 운영 모듈 새 경고 없음. `tests_v131`은 이전부터 있던 순서 의존 예외(기존 기록과 동일).
+- **실기기 확인 필요**: 실제 인텔·AMD 내장 GPU(qsv/amf)·NVIDIA(nvenc)·Apple VideoToolbox 인코딩, 맥·윈도우 화면의 체감 반응속도,
+  얼굴·화면 rows 공유 결과의 실방송 영상 동등성.
