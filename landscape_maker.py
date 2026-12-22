@@ -3756,9 +3756,22 @@ def find_auto_segments(ffmpeg, ffprobe, video, S, prewords=None, precomputed_row
     info = {"리포트": reports, "뺀구간": skipped, "전체": float(total), "방식": how,
             "단어수": len(words), "캐시": bool(cached), "찾은수": len(found),
             "시작": float(t0 or 0.0), "걸린시간": round(time.time() - t_all, 2)}
+    # v2.3.1 — 화면·얼굴·발화를 함께 따져 경계 신뢰도와 경계 근거를 붙이고,
+    #          저신뢰·분석 실패·단신·예고·인터뷰 구간은 자동 진행 대신 검토 대상으로 보냅니다
+    try:
+        import auto_validate as av
+        found, info = av.validate_auto_segments(
+            found, info, words=words, face_rows=face_rows, studio_rows=studio_rows,
+            total=total, cfg=cfg, face_thr=face_thr, face_comp=face_comp, progress=progress)
+    except Exception as e:
+        if progress:
+            progress(f"  · 자동 구간 검증을 건너뜁니다: {e}")
     if progress:
         progress(f"기사 없이 자동으로 찾은 구간 {len(found)}개 ({how}) — "
                  + " · ".join(f"{f['no']}: {fmt_clock_fine(f['start'])}~{fmt_clock_fine(f['end'])}"
                               f" '{f['제목'][:18]}'" for f in found[:6])
                  + (" …" if len(found) > 6 else ""))
+        n_review = int(info.get("검토수") or 0)
+        if n_review:
+            progress(f"  · 검토 필요 {n_review}개 — 자동 업로드에서 빼고 확인 목록으로 넘깁니다")
     return found, info
