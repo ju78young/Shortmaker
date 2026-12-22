@@ -385,6 +385,20 @@ class LandscapePanel(tk.Frame):
         self._seg_desc = {}
         self._confirm_only = False
         self._auto_titles = set()
+        self._auto_title_values = {}
+        self._seg_desc_auto = {}
+        # v2.3.1 — 작업 시작 시점의 설정 스냅숏 (중간에 화면 값을 바꿔도 이번 작업에 영향 없게)
+        self._job = None
+        try:
+            _atv = st.get("auto_title_values") or {}
+            if isinstance(_atv, dict):
+                self._auto_title_values = {int(k): str(v) for k, v in _atv.items()}
+            _sda = st.get("seg_desc_auto") or {}
+            if isinstance(_sda, dict):
+                self._seg_desc_auto = {int(k): str(v) for k, v in _sda.items()}
+        except Exception:
+            self._auto_title_values = {}
+            self._seg_desc_auto = {}
         try:
             for _x in (st.get("auto_titles") or []):
                 self._auto_titles.add(int(_x))
@@ -394,6 +408,11 @@ class LandscapePanel(tk.Frame):
         for i in range(1, NSEG_MAX + 1):
             self.v[f"yt{i}_title"] = sv(f"yt{i}_title", "")
             self.v[f"yt{i}_thumb"] = sv(f"yt{i}_thumb", "")
+        # 예전 저장값(auto_titles 만 있고 값 기록이 없을 때)은 지금 제목을 자동 제목으로 기억
+        for _no in list(self._auto_titles):
+            _k = f"yt{_no}_title"
+            if _no not in self._auto_title_values and _k in self.v:
+                self._auto_title_values[int(_no)] = str(self.v[_k].get() or "").strip()
         # v1.4.1 — 화면에는 기본 4개만. 값이 들어 있는 칸이 더 있으면 그만큼 보여 줍니다.
         #   v2.0.0 — 얼굴 단독 찾기로 늘어난 9~20번 자리도 함께 셉니다.
         busy = 0
@@ -780,7 +799,7 @@ class LandscapePanel(tk.Frame):
             return self.AUTO_STAGES.index(s)
         if s == "완료":
             return 4
-        if s == "오류":
+        if s in ("오류", "취소"):
             return -1
         if s in ("", "대기", "감시"):
             return 0
@@ -817,6 +836,8 @@ class LandscapePanel(tk.Frame):
                 return f"{head} — ✅ 구간 찾기 완료"
             return f"{head} — 완료 ✓"
         if idx < 0:
+            if s == "취소":
+                return f"{head} — 취소됨"
             return f"{head} — {s or '오류'} ✕"
         if s in ("감지", "대기 중", "처리 중", "오류"):     # 단계 사이의 상태
             return f"{head} — {s}"
@@ -4508,26 +4529,45 @@ class LandscapePanel(tk.Frame):
             self.app.log(f"  · 구간 {i} 기사: {art.article_title(text)[:40]} ({len(text)}자)")
 
     def clear_auto_articles(self):
-        """기사 없이 자동으로 채운 기사·설명을 지웁니다 — 새 녹화 파일이 들어왔을 때 (v2.3.0)
+        """기사 없이 자동으로 채운 기사·제목·설명을 지웁니다 — 새 녹화 파일이 들어왔을 때 (v2.3.0)
 
-        사용자가 직접 적거나 고친 기사(auto=False)는 지우지 않습니다.
+        사용자가 직접 적거나 고친 기사·제목·설명(auto=False · 값이 바뀐 것)은 지우지 않습니다.
+        v2.3.1 — 자동으로 넢은 제목·설명은 «그 값 그대로일 때만» 지웁니다.
         """
         for i in list(getattr(self, "_articles_auto", set()) or []):
             self.set_article(i, "", quiet=True)
-            try:
+            if i in (getattr(self, "_seg_desc_auto", {}) or {}):
                 self._seg_desc.pop(i, None)
-            except Exception:
-                pass
+                self._seg_desc_auto.pop(i, None)
+            else:
+                try:
+                    self._seg_desc.pop(i, None)
+                except Exception:
+                    pass
         self._articles_auto = set()
         self._articles_auto_for = ""
         for no in list(getattr(self, "_auto_titles", set()) or []):
             try:
                 key = f"yt{no}_title"
                 if key in self.v:
-                    self.v[key].set("")
+                    cur = str(self.v[key].get() or "").strip()
+                    prev = (getattr(self, "_auto_title_values", {}) or {}).get(int(no))
+                    if prev is None or cur == prev:
+                        self.v[key].set("")
+                    # 값이 바뀌었으면 사용자가 고친 제목 — 남깁니다
             except Exception:
                 pass
         self._auto_titles = set()
+        self._auto_title_values = {}
+        for no in list(getattr(self, "_seg_desc_auto", {}) or {}):
+            prev = (getattr(self, "_seg_desc_auto", {}) or {}).get(no)
+            cur = (getattr(self, "_seg_desc", {}) or {}).get(no)
+            if cur is None or cur == prev:
+                try:
+                    self._seg_desc.pop(no, None)
+                except Exception:
+                    pass
+        self._seg_desc_auto = {}
 
     def clear_article(self, i):
         self.set_article(i, "", quiet=True)
@@ -5602,6 +5642,106 @@ class LandscapePanel(tk.Frame):
         except Exception:
             pass
 
+    # ------------------------------------------------------------ v2.3.1 작업 스냅숏
+    def _begin_job(self, video, S, auto_start, confirm_only, articles=None, face_opt=None):
+        """작업 시작 시점의 설정을 한곳에 박아 둡니다 — 중간에 바꿔도 이번 작업은 그대로
+
+        · auto_mode : 시작할 때의 Auto 동작(full / segments) — '구간만 찾기'면 자르기·업로드를 금지
+        · yt        : 시작할 때의 유튜브 자동발행 여부
+        · S         : 분석·제작 설정 스냅숏
+        · out       : 저장 폴더
+        """
+        auto_mode = "full"
+        try:
+            if hasattr(self.app, "v_auto_mode"):
+                auto_mode = str(self.app.v_auto_mode.get() or "full")
+        except Exception:
+            auto_mode = "full"
+        try:
+            yt = bool(self.v["yt"].get()) if "yt" in self.v else False
+        except Exception:
+            yt = False
+        try:
+            out_dir = str(self.v["out"].get().strip()) if "out" in self.v else ""
+        except Exception:
+            out_dir = ""
+        self._job = {
+            "video": str(video or ""),
+            "S": dict(S or {}),
+            "auto_start": bool(auto_start),
+            "confirm_only": bool(confirm_only),
+            "auto_mode": auto_mode,
+            "yt": yt,
+            "out": out_dir,
+            "articles": [list(x) for x in (articles or [])],
+            "face_opt": dict(face_opt or {}),
+        }
+        return self._job
+
+    def _is_cancelled(self):
+        try:
+            return bool(self.app.stop_flag.is_set())
+        except Exception:
+            return False
+
+    def _job_final_S(self, job):
+        """작업 스냅숏 S 에 **분석이 채운 구간·기사**만 더합니다 (v2.3.1)
+
+        스냅숏은 분석 시작 시점 값이지만, 구간 시간과 기사는 분석 결과가 채운 값이라
+        그대로 시작하면 예전 구간으로 잘리게 됩니다 — 그 칸들만 최신으로 맞춥니다.
+        """
+        try:
+            S = dict((job or {}).get("S") or {})
+        except Exception:
+            S = {}
+        try:
+            segs = self.segment_settings()
+            for _i in self._seg_ids():
+                for _k in ("사용", "시작", "끝"):
+                    _key = f"구간{_i}{_k}"
+                    if _key in segs:
+                        S[_key] = segs.get(_key)
+        except Exception:
+            pass
+        try:
+            for _i in self._seg_ids():
+                S[f"기사{_i}"] = (self._articles.get(_i) or "")
+        except Exception:
+            pass
+        out = dict(job or {})
+        out["S"] = S
+        return out
+
+    def _job_auto_allowed(self):
+        """이번 작업을 자동으로 이어서 제작해도 되는가 — '구간만 찾기'·취소·확인 후 제작은 금지"""
+        job = getattr(self, "_job", None) or {}
+        if str(job.get("auto_mode") or "") == "segments":
+            return False
+        if getattr(self, "_confirm_only", False):
+            return False
+        if not getattr(self, "_auto_start", False):
+            return False
+        if self._is_cancelled():
+            return False
+        return True
+
+    def _finish_cancelled(self, quiet=False):
+        """취소된 작업은 완료로 표시하지 않습니다 (v2.3.1)"""
+        self._auto_start = False
+        self._confirm_only = False
+        self._job = None
+        try:
+            v = self.video_path()
+            name = v.name if v is not None else ""
+        except Exception:
+            name = ""
+        try:
+            self.status.set("취소했습니다.")
+            self.app.log("  · 작업을 취소했습니다 — 완료로 표시하지 않습니다")
+            self.app.set_auto_status("취소", "사용자가 취소했습니다", name)
+        except Exception:
+            pass
+
     def find_by_articles(self, auto_start=False, prewords=None, face_only=None,
                          precomputed=None, confirm_only=False):
         """기사 원고로 구간 찾기 — v1.5.6부터 녹화 중 미리 받아쓴 낱말(prewords)을 넘길 수 있음
@@ -5646,6 +5786,7 @@ class LandscapePanel(tk.Frame):
             return
         self._auto_start = bool(auto_start)
         self._confirm_only = bool(confirm_only)
+        self._begin_job(video, S, auto_start, confirm_only, articles=articles)
         self._found_source = "기사"
         self._found = []
         self._found_all = []
@@ -5707,7 +5848,7 @@ class LandscapePanel(tk.Frame):
         · '찾은 만큼 늘리기' 가 켜져 있으면 구간 칸을 count 개까지 늘려 그 자리에
         · 꺼져 있으면 체크된 칸 수만큼만 (나머지 리포트는 넣지 않음)
         """
-        opt = self.face_only_options()
+        opt = (getattr(self, "_job", None) or {}).get("face_opt") or self.face_only_options()
         ids = self._seg_ids()
         checked = [i for i in ids if bool(self.v[f"s{i}_on"].get())]
         count = max(0, int(count))
@@ -5772,6 +5913,7 @@ class LandscapePanel(tk.Frame):
         opt = self.face_only_options()
         self._auto_start = bool(auto_start)
         self._confirm_only = bool(confirm_only)
+        self._begin_job(video, S, auto_start, confirm_only, face_opt=opt)
         self._found_source = "자동" if auto_split else "얼굴"
         self._found = []
         self._found_all = []
@@ -5823,6 +5965,10 @@ class LandscapePanel(tk.Frame):
         """얼굴로 찾은 리포트 → 구간 칸 채우기 (찾은 만큼 칸을 늘립니다, v2.0.0)"""
         self.app.set_busy(False)
         info = dict(info or {})
+        # v2.3.1 — 분석 도중 사용자가 취소했으면 완료로 표시하지 않고 아무것도 이어가지 않습니다
+        if self._is_cancelled():
+            self._finish_cancelled()
+            return
         rows = list(found or [])
         if not rows:
             self._found_all = []
@@ -5837,10 +5983,14 @@ class LandscapePanel(tk.Frame):
                 pass
             self._auto_start = False
             self._confirm_only = False
+            self._job = None
             return
         slots = self.face_target_slots(len(rows))
         placed = []
         _auto_arts = []
+        _auto_titles_vals = dict(getattr(self, "_auto_title_values", {}) or {})
+        _auto_desc_vals = dict(getattr(self, "_seg_desc_auto", {}) or {})
+        _wrote_auto = False
         self._writing_time = True
         try:
             for i in self._seg_ids():          # 먼저 비우고
@@ -5858,11 +6008,26 @@ class LandscapePanel(tk.Frame):
                     getattr(self, "_found_source", "") == "자동"
                 if key in self.v:
                     cur_title = self.v[key].get().strip()
-                    if auto_rep and rep.get("제목") and (not cur_title
-                                                         or no in getattr(self, "_auto_titles", set())):
-                        self.v[key].set(str(rep.get("제목")))
+                    prev_auto = _auto_titles_vals.get(int(no))
+                    still_auto = bool(int(no) in getattr(self, "_auto_titles", set())
+                                      and (prev_auto is None or cur_title == prev_auto))
+                    if auto_rep and rep.get("제목") and (not cur_title or still_auto):
+                        val = str(rep.get("제목")).strip()
+                        self.v[key].set(val)
                         try:
                             self._auto_titles.add(int(no))
+                            self._auto_title_values[int(no)] = val
+                            _auto_titles_vals[int(no)] = val
+                            _wrote_auto = True
+                        except Exception:
+                            pass
+                    elif auto_rep and cur_title and int(no) in getattr(self, "_auto_titles", set()) \
+                            and prev_auto is not None and cur_title != prev_auto:
+                        # 사용자가 고친 제목 — 자동으로 보지 않고 남깁니다
+                        try:
+                            self._auto_titles.discard(int(no))
+                            self._auto_title_values.pop(int(no), None)
+                            _auto_titles_vals.pop(int(no), None)
                         except Exception:
                             pass
                     elif not cur_title:
@@ -5879,10 +6044,23 @@ class LandscapePanel(tk.Frame):
                         or no in getattr(self, "_articles_auto", set())):
                     self.set_article(no, art_text, quiet=True, auto=True)
                     self._articles_auto_for = str(self.video_path() or "")
+                    _wrote_auto = True
             except Exception:
                 pass
             if desc:
-                self._seg_desc[no] = desc
+                # v2.3.1 — 사용자가 고친 설명(자동 값과 다름)은 보존
+                cur_desc = (getattr(self, "_seg_desc", {}) or {}).get(no)
+                prev_desc = _auto_desc_vals.get(no)
+                if cur_desc is None or cur_desc == prev_desc:
+                    self._seg_desc[no] = desc
+                    self._seg_desc_auto[no] = desc
+                    _auto_desc_vals[no] = desc
+                    _wrote_auto = True
+                elif no in getattr(self, "_seg_desc_auto", {}):
+                    self._seg_desc_auto.pop(no, None)
+                    _auto_desc_vals.pop(no, None)
+        if _wrote_auto:
+            self._articles_auto_for = str(self.video_path() or "")
         for no in slots:
             self._update_len_from_range(no)
         self._found = placed
@@ -5891,10 +6069,22 @@ class LandscapePanel(tk.Frame):
         src = getattr(self, "_found_source", "얼굴")
         head_txt = ("기사 없이 자동으로 찾은 구간" if src == "자동" else "얼굴로 찾은 리포트")
         for rep in placed:
+            extra = ""
+            if rep.get("시작신뢰도") is not None or rep.get("끝신뢰도") is not None:
+                extra = (f" · 신뢰 시작 {float(rep.get('시작신뢰도') or 0):.2f}"
+                         f"/끝 {float(rep.get('끝신뢰도') or 0):.2f}")
+                if rep.get("종류"):
+                    extra += f" · {rep.get('종류')}"
             self.app.log(f"  · 구간 {rep['no']}: {lm.fmt_clock_fine(rep['start'])} ~ "
                          f"{lm.fmt_clock_fine(rep['end'])} ({float(rep.get('길이') or 0):.0f}초 · "
                          f"{'자동 ' + str(rep.get('방식') or '') if src == '자동' else '얼굴'}) "
-                         f"'{str(rep.get('제목') or '')[:24]}'")
+                         f"'{str(rep.get('제목') or '')[:24]}'{extra}")
+            for line in (rep.get("판단근거") or []):
+                self.app.log(f"      근거 — {line}")
+        reviews = [rep for rep in placed if not rep.get("자동진행", True)]
+        for rep in reviews:
+            self.app.log(f"  ⚠ 구간 {rep.get('no')}: 검토 필요 — "
+                         + " · ".join(rep.get("검토이유") or []))
         skipped = info.get("뺀구간") or []
         text = " · ".join(f"{r['no']}: {lm.fmt_clock_fine(r['start'])}~{lm.fmt_clock_fine(r['end'])}"
                           for r in placed[:5])
@@ -5903,6 +6093,8 @@ class LandscapePanel(tk.Frame):
         tail = f" · 최소 길이보다 짧아 뺨 {len(skipped)}개" if skipped else ""
         if len(rows) > len(placed):
             tail += f" · 칸이 모자라 {len(rows) - len(placed)}개는 넣지 않음"
+        if reviews:
+            tail += f" · 검토 필요 {len(reviews)}개(자동 업로드 보류)"
         self.found_text.set(f"{head_txt} {len(placed)}개 — {text}{tail}. "
                             "미리보기로 확인하고 [16:9 제작 시작]을 누르세요.")
         self.status.set(f"구간 {len(placed)}개를 채웠습니다.")
@@ -5915,23 +6107,33 @@ class LandscapePanel(tk.Frame):
                 pass
         self._refresh_found_button()
         self.app.schedule_preview()
-        if getattr(self, "_auto_start", False):
+        job = getattr(self, "_job", None) or {}
+        segments_mode = str(job.get("auto_mode") or "") == "segments"
+        if placed and self._job_auto_allowed():
             self._auto_start = False
+            self._job = None
             self.app.log("  · 얼굴로 구간을 찾았습니다 — 16:9 제작을 이어서 시작합니다")
-            self.start()
-        elif placed and getattr(self, "_confirm_only", False):
+            self.start(job=self._job_final_S(job))
+        elif placed and (getattr(self, "_confirm_only", False) or segments_mode):
+            self._auto_start = False
             self._confirm_only = False
+            self._job = None
             try:
                 self.app.set_auto_status("구간 찾기 완료", "확인 후 제작하세요",
                                          Path(str(self.video_path() or "")).name)
             except Exception:
                 pass
             self.app.log("  · Auto ✅ 구간 찾기 완료 — 화면에서 확인한 뒤 [16:9 제작 시작]을 누르세요")
+        else:
+            self._job = None
 
 
     def _detect_failed(self, e):
         """받아쓰기·분석이 아예 안 됐을 때 — 이유를 화면·기록에 남기고 직접 입력을 안내 (v1.4.4)"""
         self.app.set_busy(False)
+        if self._is_cancelled():
+            self._finish_cancelled()
+            return
         src = getattr(self, "_found_source", "기사")
         msg = str(e).strip() or repr(e)
         self.status.set("구간을 찾지 못했습니다")
@@ -5944,6 +6146,7 @@ class LandscapePanel(tk.Frame):
         if confirm_only:
             self._confirm_only = False
             self._auto_start = False
+            self._job = None
             try:
                 self.app.set_auto_status("오류", f"구간을 찾지 못했습니다 ({msg})",
                                          Path(str(self.video_path() or "")).name)
@@ -5953,7 +6156,9 @@ class LandscapePanel(tk.Frame):
         if getattr(self, "_auto_start", False):
             # AUTO 모드는 사람이 화면을 보고 있지 않다 — 창을 띄워 멈추지 않고 기록만 남김
             self._auto_start = False
+            self._job = None
             return
+        self._job = None
         try:
             messagebox.showwarning(f"{src}로 구간 찾기",
                                    msg + "\n\n구간 카드의 시작·끝 칸에 직접 적을 수도 있습니다.",
@@ -5964,6 +6169,9 @@ class LandscapePanel(tk.Frame):
     def apply_articles(self, found, dialog=True, from_rejudge=False):
         """찾은 기사/패턴 구간 → 구간 1~4 칸에 채우기 (v1.5.0 — 신뢰도·후보 목록)"""
         self.app.set_busy(False)
+        if self._is_cancelled():
+            self._finish_cancelled()
+            return
         src = getattr(self, "_found_source", "기사")
         ok = [f for f in found if f.get("찾음")]
         self._found = ok
@@ -6048,12 +6256,17 @@ class LandscapePanel(tk.Frame):
             self.app.log(f"  ⚠ 구간 {f.get('no')}: 검토 필요 — "
                          + " · ".join(f.get("검토이유") or []))
         self.app.schedule_preview()
-        if ok and getattr(self, "_auto_start", False):
+        job = getattr(self, "_job", None) or {}
+        segments_mode = str(job.get("auto_mode") or "") == "segments"
+        if ok and self._job_auto_allowed():
             self._auto_start = False
+            self._job = None
             self.app.log("  · 기사 구간을 찾았습니다 — 16:9 제작을 이어서 시작합니다")
-            self.start()
-        elif ok and getattr(self, "_confirm_only", False):
+            self.start(job=self._job_final_S(job))
+        elif ok and (getattr(self, "_confirm_only", False) or segments_mode):
+            self._auto_start = False
             self._confirm_only = False
+            self._job = None
             try:
                 self.app.set_auto_status("구간 찾기 완료", "확인 후 제작하세요",
                                          Path(str(self.video_path() or "")).name)
@@ -6061,8 +6274,18 @@ class LandscapePanel(tk.Frame):
                 pass
             self.app.log("  · Auto ✅ 구간 찾기 완료 — 화면에서 확인한 뒤 [16:9 제작 시작]을 누르세요")
         elif not ok:
+            was_confirm = bool(getattr(self, "_confirm_only", False))
             self._auto_start = False
             self._confirm_only = False
+            self._job = None
+            if was_confirm:
+                try:
+                    self.app.set_auto_status("오류", "구간을 찾지 못했습니다",
+                                             Path(str(self.video_path() or "")).name)
+                except Exception:
+                    pass
+        else:
+            self._job = None
 
     def apply_candidate(self, no, start, end):
         """후보 구간을 구간 칸에 넣기 — [이 구간 쓰기] (v1.4.4)"""
@@ -6273,6 +6496,10 @@ class LandscapePanel(tk.Frame):
         out["articles_auto"] = sorted(int(i) for i in (getattr(self, "_articles_auto", set()) or set()))
         out["articles_auto_for"] = str(getattr(self, "_articles_auto_for", "") or "")
         out["auto_titles"] = sorted(int(i) for i in (getattr(self, "_auto_titles", set()) or set()))
+        out["auto_title_values"] = {str(k): str(v) for k, v in
+                                    (getattr(self, "_auto_title_values", {}) or {}).items()}
+        out["seg_desc_auto"] = {str(k): str(v) for k, v in
+                                (getattr(self, "_seg_desc_auto", {}) or {}).items()}
         # v1.5.7 — 세부 옵션 접기/펴기 상태
         out["adv_open"] = bool(getattr(self, "_adv_open", False))
         return out
@@ -6298,12 +6525,23 @@ class LandscapePanel(tk.Frame):
         return self.render_snapshot(self.snapshot(), out, size)
 
     # ------------------------------------------------------------ 제작
-    def start(self):
+    def start(self, job=None):
+        """16:9 제작 시작 — job 스냅숏을 주면 그 시점의 설정·유튜브 여부를 그대로 씁니다 (v2.3.1)"""
         video = self.video_path()
+        if job is not None:
+            try:
+                jv = str(job.get("video") or "")
+                if jv and Path(jv).is_file():
+                    video = Path(jv)
+            except Exception:
+                pass
         if video is None:
             messagebox.showwarning("가로 영상", "원본 영상을 고르세요.")
             return
-        S = self.settings()
+        if job is not None:
+            S = dict(job.get("S") or self.settings())
+        else:
+            S = self.settings()
         total = sm.video_duration(self.app.ffprobe, video)
         try:
             segs = lm.enabled_segments(S, total)
@@ -6315,19 +6553,26 @@ class LandscapePanel(tk.Frame):
             return
         # v1.5.1 — [유튜브 자동발행] 이 켜져 있으면 시작 전에 올릴 수 있는 상태인지 확인
         #   (쇼츠 탭과 같은 안내: 올릴 수 없으면 '자동발행을 끄고 파일만 저장'을 물어봅니다)
-        auto_pub = bool(self.v["yt"].get())
+        if job is not None:
+            auto_pub = bool(job.get("yt"))
+        else:
+            auto_pub = bool(self.v["yt"].get())
         if auto_pub and hasattr(self.app, "ensure_youtube_ready"):
             try:
                 if not self.app.ensure_youtube_ready():
                     return
             except Exception as e:
                 self.app.log(f"※ 유튜브 상태를 확인하지 못했습니다: {e}")
-            auto_pub = bool(self.v["yt"].get())     # 안내에서 끄셨으면 다시 읽음
+            if job is None:
+                auto_pub = bool(self.v["yt"].get())     # 안내에서 끄셨으면 다시 읽음
         try:
             lm.save_land_settings(S)
         except Exception as e:
             self.app.log(f"※ 설정.ini 에 저장하지 못했습니다: {e}")
-        out_dir = Path(self.v["out"].get().strip() or sm.완성)
+        if job is not None and str(job.get("out") or "").strip():
+            out_dir = Path(str(job.get("out")).strip())
+        else:
+            out_dir = Path(self.v["out"].get().strip() or sm.완성)
         out_dir.mkdir(parents=True, exist_ok=True)
         self.app.stop_flag.clear()
         self.app.set_busy(True, "16:9 제작 · 유튜브 업로드 중…" if auto_pub else "16:9 제작 중…")
@@ -6344,16 +6589,29 @@ class LandscapePanel(tk.Frame):
                     self.app.ffmpeg, self.app.ffprobe, video, out_dir, S, logos,
                     segments=segs, progress=lambda m: self.app.q.put(f"  {m}"),
                     should_stop=self.app.stop_flag.is_set)
+                if self.app.stop_flag.is_set():
+                    # v2.3.1 — 취소된 작업은 썸네일·드라이브·유튜브 업로드로 이어가지 않습니다
+                    self.app.q.put("  중지했습니다.")
+                    self.app.q.put(("call", lambda: self.done(made, [])))
+                    return
                 if not made:
                     self.app.q.put("  중지했습니다.")
                     self.app.q.put(("call", lambda: self.done([], [])))
                     return
                 self.ensure_thumbnails(made, snap=snap)
+                if self.app.stop_flag.is_set():
+                    self.app.q.put("  중지했습니다.")
+                    self.app.q.put(("call", lambda: self.done(made, [])))
+                    return
                 if auto_pub:            # 화면 변수는 여기서 읽지 않습니다 (시작할 때 값을 담아 둠)
                     self.app.q.put(("call", lambda: self.set_auto_stage("업로드 중",
                                                                        f"구간 {len(made)}개")))
                 # v2.0.0 — 켜져 있으면 제작이 끝난 MP4 를 드라이브로 먼저 복사합니다
                 drive_ups = self.copy_to_drive(made, S) if S.get("드라이브자동복사") else []
+                if self.app.stop_flag.is_set():
+                    self.app.q.put("  중지했습니다.")
+                    self.app.q.put(("call", lambda: self.done(made, [])))
+                    return
                 ups = self.upload_made(made, S, snap=snap) if auto_pub else []
                 self.app.q.put(("call", lambda: self.done(made, ups, drive_ups)))
             except Exception as e:
@@ -6597,9 +6855,17 @@ class LandscapePanel(tk.Frame):
 
     def done(self, made, uploads, drive=None):
         drive = list(drive or [])
+        cancelled = self._is_cancelled()
+        self._job = None
         # v1.5.1 — AUTO 모드면 결과를 AUTO 바·상태 줄·진행 기록에 남기고 다시 대기로
+        # v2.3.1 — 취소·실패 작업은 ‘완료’로 표시하지 않습니다
         try:
             if bool(self.v["watch"].get()):
+                if cancelled:
+                    self.app.set_auto_status("취소", "사용자가 취소했습니다",
+                                             Path(str(self.video_path() or "")).name)
+                    self.app.set_busy(False)
+                    return
                 ok = sum(1 for u in (uploads or []) if u.get("ok"))
                 bad = len(uploads or []) - ok
                 tail = (f"저장 {len(made or [])}개" if made else "저장된 파일 없음")
@@ -6607,7 +6873,14 @@ class LandscapePanel(tk.Frame):
                     tail += f" · 업로드 성공 {ok} · 실패 {bad}"
                 if drive:
                     tail += " · " + gd.summary_line(drive)
-                self.app.set_auto_status("완료" if made else "오류", tail)
+                if not made:
+                    self.app.set_auto_status("오류", tail)
+                elif uploads and ok == 0:
+                    self.app.set_auto_status("오류", "업로드 실패 — " + tail)
+                elif uploads and bad > 0:
+                    self.app.set_auto_status("오류", "일부 업로드 실패 — " + tail)
+                else:
+                    self.app.set_auto_status("완료", tail)
                 self.app.set_busy(False)
                 return
         except Exception:
@@ -6615,6 +6888,10 @@ class LandscapePanel(tk.Frame):
         self.set_auto_stage("감시 중", "")
         self.app.set_busy(False)
         made = list(made or [])
+        if cancelled:
+            self.status.set("취소했습니다 — 완료하지 않았습니다.")
+            self.app.log("  · 중지했습니다 — 완료로 표시하지 않습니다")
+            return
         if made:
             if len(made) == 1:
                 self.status.set(f"완료: {made[0]['path']}")

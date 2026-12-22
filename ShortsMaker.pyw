@@ -6461,6 +6461,13 @@ class App:
                                   and not ev.is_set()]
         except Exception:
             self._watch_events = []
+        # v2.3.1 — 돌고 있는 실시간 화면 분석(ffmpeg 포함)도 바로 끊습니다
+        for _lv in list((getattr(self, "_live_videos", {}) or {}).values()):
+            try:
+                if _lv is not None and hasattr(_lv, "cancel"):
+                    _lv.cancel()
+            except Exception:
+                pass
 
     def _mark_watch_seen(self, path):
         """Auto 감시로 처리한 파일 표시 — 작업이 실제로 시작된 뒤에만 부릅니다 (v2.1.9)"""
@@ -6534,6 +6541,8 @@ class App:
             return f"🔴 AUTO 처리 중: {name} — {detail or '작업 중'}"
         if stage == "완료":
             return f"🔴 AUTO 완료: {name}" + (f" — {detail}" if detail else "")
+        if stage == "취소":
+            return f"🔴 AUTO 취소: {name or folder_name}" + (f" — {detail}" if detail else "")
         if stage == "오류":
             return f"🔴 AUTO 오류: {name or folder_name}" + (f" — {detail}" if detail else "")
         return f"🔴 AUTO · {stage}" + (f" — {detail}" if detail else "")
@@ -6611,6 +6620,7 @@ class App:
                                   if ev is not None and not ev.is_set()]
             self._watch_events.append(stop_ev)
             self._begun.clear()
+            self._watch_waiting = set()
             self.save_state()
             try:                       # v1.5.6 — 실시간 받아쓰기 켜기/끄기를 설정.ini 에도 저장
                 import landscape_maker as _lm_w
@@ -6816,6 +6826,17 @@ class App:
         """
         path = Path(path)
         key = str(path)
+        waiting = getattr(self, "_watch_waiting", None)
+        if waiting is None:
+            waiting = set()
+            self._watch_waiting = waiting
+        if key in self._begun and not getattr(self, "busy", False):
+            # v2.3.1 — 이미 시작한 파일이면 다시 시작하지 않음 (단, 다른 작업이 도는 중이면 아래 대기 흐름 유지)
+            return
+        if key in self._begun and getattr(self, "busy", False) and waited < 1800:
+            return                       # 이미 이 파일로 작업을 시작했습니다 — 중복 예약하지 않음
+        if waited == 0 and key in waiting:
+            return                       # 이미 끝부분 마무리를 기다리는 체인이 있습니다
         lives = getattr(self, "_lives", None) or {}
         lvids = getattr(self, "_live_videos", None) or {}
         lt = lives.get(key)
@@ -6823,6 +6844,7 @@ class App:
         # v1.5.6 — 미리 받아쓰기/화면 분석이 아직 끝마무리 중이면 조금만 기다렸다가 시작
         pending = (lt is not None and not lt.done()) or (lv is not None and not lv.done())
         if pending and waited < 300:
+            waiting.add(key)
             self.set_auto_status("녹화 중",
                                  f"녹화 끝 — 마지막 남은 부분 마무리 중 "
                                  f"({self._live_detail_for(path)})", path.name)
@@ -6831,6 +6853,21 @@ class App:
             except Exception:
                 pass
             return
+        waiting.discard(key)
+        if pending:
+            # v2.3.1 — 기다려도 끝나지 않았으면 미완료 결과를 쓰지 않고, 돌고 있는 분석은 끕니다
+            try:
+                if lv is not None and not lv.done() and hasattr(lv, "cancel"):
+                    lv.cancel()
+            except Exception:
+                pass
+            self.log("  · 실시간 화면 분석이 제때 끝나지 않아 결과를 쓰지 않습니다 — 녹화가 끝난 뒤 다시 훑습니다")
+            try:
+                self._live_videos.pop(key, None)
+            except Exception:
+                pass
+            precomputed = None
+            lv = None
         self._begun.add(key)
         prewords = None
         if lt is not None:
@@ -6859,6 +6896,15 @@ class App:
                 res = lv.result() if hasattr(lv, "result") else lvid
             except Exception:
                 res = None
+            if res and res.get("취소"):
+                self.log("  · 실시간 화면 분석이 취소되어 결과를 쓰지 않습니다 — 녹화가 끝난 뒤 다시 훑습니다")
+                res = None
+            elif res and not res.get("ok"):
+                why = " · ".join(str(x) for x in (res.get("이유") or [])) or str(res.get("error") or "")
+                self.log(f"  · 미리 훑은 화면 분석이 완성되지 않았습니다"
+                         + (f" ({why})" if why else "")
+                         + " — 녹화가 끝난 뒤 다시 훑습니다")
+                res = None
             if res and res.get("ok") and (res.get("얼굴rows") or res.get("스튜디오rows")):
                 precomputed = res
                 stv = lv.state() if hasattr(lv, "state") else {}
@@ -6866,7 +6912,14 @@ class App:
                          f"화면 {len(res.get('스튜디오rows') or [])}줄 · "
                          f"얼굴 {len(res.get('얼굴rows') or [])}줄 "
                          f"(녹화 중 {stv.get('chunks', 0)}토막 · 다시 훑지 않음)")
-            else:
+                # v2.3.1 — 얼굴만 실패했으면 화면 결과는 그대로 쓰고 얼굴만 다시 확인하게 둡니다
+                if res.get("얼굴활성") and not res.get("얼굴ok"):
+                    self.log(f"  · 얼굴 분석만 실패({res.get('얼굴상태') or '오류'}) — "
+                             "화면 결과는 그대로 쓰고 얼굴만 다시 확인합니다")
+                if res.get("화면실패프레임"):
+                    self.log(f"  · 화면 분류 실패 {res.get('화면실패프레임')}프레임 — "
+                             "그 프레임은 경계 판단에서 뺐습니다")
+            elif res is not None:
                 self.log("  · 미리 훑은 화면 분석이 완성되지 않아 녹화가 끝난 뒤 화면을 다시 훑습니다")
         if self.busy:                       # 다른 제작이 끝나기를 기다렸다가 다시 (화면은 멈추지 않음)
             if waited >= 1800:
@@ -6883,11 +6936,15 @@ class App:
         self.set_auto_status("처리 중", "원본 영상으로 잡는 중", path.name)
         self.v_video.set(str(path))
         self.show_duration()
-        # v2.3.0 — 지난 녹화에서 받아쓴 내용으로 자동 채운 기사는 새 녹화가 오면 지웁니다
+        # v2.3.0 — 지난 녹화에서 받아쓴 내용으로 자동 채운 기사·제목·설명은 새 녹화가 오면 지웁니다
+        # v2.3.1 — 사용자가 직접 쓰거나 고친 것은 남깁니다 (clear_auto_articles 가 값이 바뀐 것을 보존)
         try:
             if self.land_panel is not None and hasattr(self.land_panel, "clear_auto_articles"):
                 af = str(getattr(self.land_panel, "_articles_auto_for", "") or "")
-                if af and af != str(path):
+                auto_any = bool(getattr(self.land_panel, "_articles_auto", None)
+                                or getattr(self.land_panel, "_auto_titles", None)
+                                or getattr(self.land_panel, "_seg_desc_auto", None))
+                if auto_any and af != str(path):
                     self.land_panel.clear_auto_articles()
         except Exception:
             pass
