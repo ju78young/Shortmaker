@@ -585,9 +585,14 @@ def _merge_runs(items):
 
 
 def _runs_from_rows(rows, band, min_share=MIN_SHARE):
-    """미리 훑어 둔 2fps rows 에서 [band] 안의 스튜디오 구간만 꺼냄 (v2.2.0)"""
+    """미리 훑어 둔 2fps rows 에서 [band] 안의 스튜디오 구간만 꺼냄 (v2.2.0)
+
+    v2.3.1 — 분류에 실패한 프레임(`분석실패`)은 경계 판단에서 뺍니다.
+    """
     lo, hi = float(band[0]), float(band[1])
-    part = [r for r in rows or [] if lo - 1e-6 <= float(r[0]) <= hi + 1e-6]
+    part = [r for r in rows or []
+            if lo - 1e-6 <= float(r[0]) <= hi + 1e-6
+            and not (isinstance(r[1], dict) and r[1].get("분석실패"))]
     return runs(studio_flags(part)) if part else []
 
 
@@ -782,6 +787,8 @@ def scan_video(ffmpeg, video, total, fps=2.0, chunk=SCAN_CHUNK, min_share=MIN_SH
     if total <= 0:
         return out
     t = 0.0
+    fail_n = 0
+    last_err = ""
     while t < total - 0.05:
         if should_stop and should_stop():
             break
@@ -796,14 +803,29 @@ def scan_video(ffmpeg, video, total, fps=2.0, chunk=SCAN_CHUNK, min_share=MIN_SH
                 continue
             try:
                 r = classify_frame(rgb, prev, min_share=min_share)
-            except Exception:
-                r = {"studio": False, "score": 0.0, "단신": False, "비율": 0.0}
-            r["리포트앵커"] = bool(r.get("studio")) and not bool(r.get("단신"))
+            except Exception as e:
+                # v2.3.1 — 정상 비스튜디오 화면과 구분: 한 번 더 해 보고, 그래도 오류면 표시만 해 둡니다
+                last_err = f"{type(e).__name__}: {e}"
+                try:
+                    r = classify_frame(rgb, None, min_share=min_share)
+                except Exception as e2:
+                    last_err = f"{type(e2).__name__}: {e2}"
+                    fail_n += 1
+                    r = {"studio": False, "score": 0.0, "단신": False, "비율": 0.0,
+                         "분석실패": True, "분석오류": last_err[:80]}
+            if r.get("분석실패"):
+                if progress:
+                    progress(f"  · 화면 분류 오류 {int(tt // 60)}:{int(tt % 60):02d} — {last_err[:80]}")
+            r["리포트앵커"] = (bool(r.get("studio")) and not bool(r.get("단신"))
+                            and not r.get("분석실패"))
             out.append((float(tt), r))
             prev = rgb
         if progress and end < total:
             progress(f"스튜디오 화면 확인 중… {int(end)}초 / {int(total)}초")
         t = end
+    if out and fail_n >= 3 and fail_n / max(1, len(out)) >= 0.05:
+        raise RuntimeError(f"화면 분류 오류 {fail_n}/{len(out)}프레임 ({last_err[:80]}) — "
+                           "화면 경계를 확인할 수 없습니다")
     return out
 
 
@@ -884,7 +906,10 @@ def studio_diag(rows, ok_score=0.55):
     if not rows:
         return "스튜디오 진단: 훑은 장면이 없습니다"
     where = f" ({int(float(t) // 60)}:{int(float(t) % 60):02d} 부근)" if t is not None else ""
-    return f"스튜디오 점수 최고 {pct_score(best)} (기준 {pct_score(ok_score)})" + where
+    fails = sum(1 for _tt, rr in rows or []
+                if isinstance(rr, dict) and rr.get("분석실패"))
+    tail = f" · 분류 실패 {fails}프레임(경계 판단에서 제외)" if fails else ""
+    return f"스튜디오 점수 최고 {pct_score(best)} (기준 {pct_score(ok_score)})" + where + tail
 
 
 # ============================================== 파란 배경 단신 화면 (v2.0.3 · 실제 뉴스 화면 기준)
@@ -985,6 +1010,9 @@ def anchor_runs(rows, min_len=1.0):
     cur = None
     for t, r in rows or []:
         r = r or {}
+        if r.get("분석실패"):
+            # v2.3.1 — 분류 실패 프레임은 '비스튜디오'가 아니라 '모름' — 경계로 확정하지 않습니다
+            continue
         if r.get("리포트앵커"):
             kind = "리포"
         elif r.get("단신"):
