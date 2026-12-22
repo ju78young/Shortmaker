@@ -80,6 +80,31 @@ v2.3.0 에서 새로 넣은 **녹화 중 실시간 화면·얼굴 분석**과 **
   자동 구간 검증(얼굴 단독 금지·종류 구분·검토 대상), 배포판 신규 모듈 포함.
 - `tests_build_check.py` — 52검사 전부 통과. 기존 검사의 버전 단언은 v2.3.1 허용으로 갱신했습니다.
 
+
+## 빌드 · 릴리즈 결과 (2026-12-23)
+
+- **CI**: Windows 설치형 빌드 run `51180870770` **success**, macOS DMG 빌드 run `51180870615` **success**
+- **릴리즈**: https://github.com/ju78young/Shortmaker/releases/tag/v2.3.1
+- **첨부 자산 4종** (모두 HTTP 200 확인):
+
+| 파일명 | 용량 | SHA-256 |
+| --- | --- | --- |
+| `Shortmaker-Setup-v2.3.1.exe` | 144,855,848 B (138.1MB) | `ab5784111207626afe082e40ecd7f01c73ed156b28b4b5d07e7e8be76c8a05eb` |
+| `Shortmaker-Setup-v2.3.1.manifest.json` | 229,500 B | `081da3e9ab99cc3b70fa015ec3fc5e36895c953173ee7273435b3de6caba4bd4` |
+| `Shortmaker-2.3.1-macOS-arm64.dmg` | 406,434,759 B (387.6MB) | `a73f0bffb72c8c9ff71046653d2b8d878f8b17ff6bfd18ba634d0bf702dbbf3e` |
+| `Shortmaker-2.3.1-macOS-arm64.dmg.sha256` | 99 B | `66139c14227b7c6f21284e09287120f5405309d357384c173acc800b87fdabf7` |
+
+- **윈도우 설치형**: manifest `version=2.3.1` · `payload_files=3,879` · `built_at=2026-12-22 22:04:17`(UTC) · `build_seconds=216.2`.
+  `bin\ffmpeg.exe`·`live_video.py`·`auto_validate.py` 포함.
+  `build_installer.py --verify` 통과 — 설치 파일 안 항목 3,884개(NSIS 가 넣은 `Uninstall.exe` 제외 대조),
+  묶은 파일 3,879개가 이름 그대로 모두 들어 있음, 지역 모듈 38개(`auto_validate` 포함)·시작 모듈 19개,
+  프로그램 `.py` 39개 문법 오류 없음, 시크릿·개인정보 의심 문자열 없음.
+- **맥 `.dmg`**: `아이콘.icns`(963,678 B) 생성 확인, PyInstaller arm64 네이티브 빌드,
+  앱 자체 검사 결과 `frozen=True · platform=darwin · machine=arm64 · BASE=~/Documents/Shortmaker · 쓰기 가능 · ffmpeg/ffprobe 동봉`,
+  ad-hoc 서명, `hdiutil verify` **VALID**. 맥 CI 단위 검사 `tests_mac_frozen` 25항목 통과 0실패.
+- **검사**: Xvfb(1440×900)에서 `tests_v231` — **163항목 · 실패 0**, `tests_build_check` — **52항목 · 실패 0**,
+  `tests_v220`(버전 단언 갱신 확인) — **112항목 · 실패 0**.
+
 ## 실기기 확인 필요
 
 - 실제 OBS 녹화 파일(MKV)에서 긴 녹화의 30초 청크 분석·메모리·취소 반응,
