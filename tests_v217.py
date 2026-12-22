@@ -49,8 +49,8 @@ def _tmp(name):
 def test_version_docs():
     section("1) 버전 v2.1.7 · 릴리즈 노트 · 버전 이력 · README · 사용법")
     import build_installer as bi
-    check("APP_VERSION = 2.1.7 이상", sm.APP_VERSION in ("2.1.7", "2.1.8", "2.1.9", "2.2.0", "2.3.0"), sm.APP_VERSION)
-    check("설치형 VERSION = 2.1.7 이상", bi.VERSION in ("2.1.7", "2.1.8", "2.1.9", "2.2.0", "2.3.0"), bi.VERSION)
+    check("APP_VERSION = 2.1.7 이상", sm.APP_VERSION in ("2.1.7", "2.1.8", "2.1.9", "2.2.0", "2.3.0", "2.3.1"), sm.APP_VERSION)
+    check("설치형 VERSION = 2.1.7 이상", bi.VERSION in ("2.1.7", "2.1.8", "2.1.9", "2.2.0", "2.3.0", "2.3.1"), bi.VERSION)
     notes = HERE / "docs/release-notes-v2.1.7.md"
     check("릴리즈 노트 있음", notes.is_file(), str(notes))
     body = notes.read_text(encoding="utf-8") if notes.is_file() else ""
@@ -59,16 +59,16 @@ def test_version_docs():
         check(f"릴리즈 노트에 {why}", word in body, body[:80])
     vh = text_of("docs/version-history.md")
     check("버전 이력에 v2.1.7", "| v2.1.7 |" in vh, "")
-    check("README 제목 v2.1.7", text_of("README.md").splitlines()[0].rstrip().endswith(("v2.1.7", "v2.1.8", "v2.1.9", "v2.2.0", "v2.3.0")),
+    check("README 제목 v2.1.7", text_of("README.md").splitlines()[0].rstrip().endswith(("v2.1.7", "v2.1.8", "v2.1.9", "v2.2.0", "v2.3.0", "v2.3.1")),
           text_of("README.md").splitlines()[0])
     check("README 에 v2.1.7 절", "## v2.1.7" in text_of("README.md"), "")
     check("README 에 v2.1.8 절", "## v2.1.8" in text_of("README.md"), "")
     check("사용법 제목 v2.1.7", text_of("사용법.txt").splitlines()[0].strip() in ("쇼츠 메이커 v2.1.7 사용법",
-                                                            "쇼츠 메이커 v2.1.8 사용법", "쇼츠 메이커 v2.1.9 사용법", "쇼츠 메이커 v2.2.0 사용법", "쇼츠 메이커 v2.3.0 사용법"),
+                                                            "쇼츠 메이커 v2.1.8 사용법", "쇼츠 메이커 v2.1.9 사용법", "쇼츠 메이커 v2.2.0 사용법", "쇼츠 메이커 v2.3.0 사용법", "쇼츠 메이커 v2.3.1 사용법"),
           text_of("사용법.txt").splitlines()[0])
     check("맥 사용법 제목 v2.1.7",
           text_of("맥_사용법.txt").splitlines()[0].strip().startswith(("쇼츠 메이커 v2.1.7",
-                                                                         "쇼츠 메이커 v2.1.8", "쇼츠 메이커 v2.1.9", "쇼츠 메이커 v2.2.0", "쇼츠 메이커 v2.3.0")),
+                                                                         "쇼츠 메이커 v2.1.8", "쇼츠 메이커 v2.1.9", "쇼츠 메이커 v2.2.0", "쇼츠 메이커 v2.3.0", "쇼츠 메이커 v2.3.1")),
           text_of("맥_사용법.txt").splitlines()[0])
 
 

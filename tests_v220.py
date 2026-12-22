@@ -63,15 +63,15 @@ def _tmp(name):
 # ================================================================ 1) 버전 · 새 아이콘
 def test_version_and_icon():
     section("1) 버전 v2.2.0 · 릴리즈 노트 · 아이콘(투명 PNG·다중 ICO)")
-    check("APP_VERSION = 2.2.0 이상", sm.APP_VERSION in ("2.2.0", "2.3.0"), sm.APP_VERSION)
-    check("build_installer.VERSION = 2.2.0 이상", bi.VERSION in ("2.2.0", "2.3.0"), bi.VERSION)
-    check("README 제목 v2.2.0 이상", text_of("README.md").splitlines()[0].rstrip().endswith(("v2.2.0", "v2.3.0")),
+    check("APP_VERSION = 2.2.0 이상", sm.APP_VERSION in ("2.2.0", "2.3.0", "2.3.1"), sm.APP_VERSION)
+    check("build_installer.VERSION = 2.2.0 이상", bi.VERSION in ("2.2.0", "2.3.0", "2.3.1"), bi.VERSION)
+    check("README 제목 v2.2.0 이상", text_of("README.md").splitlines()[0].rstrip().endswith(("v2.2.0", "v2.3.0", "v2.3.1")),
           text_of("README.md").splitlines()[0])
     check("README 에 v2.2.0 절", "## v2.2.0" in text_of("README.md"), "")
-    check("사용법 제목 v2.2.0 이상", text_of("사용법.txt").splitlines()[0].strip() in ("쇼츠 메이커 v2.2.0 사용법", "쇼츠 메이커 v2.3.0 사용법"),
+    check("사용법 제목 v2.2.0 이상", text_of("사용법.txt").splitlines()[0].strip() in ("쇼츠 메이커 v2.2.0 사용법", "쇼츠 메이커 v2.3.0 사용법", "쇼츠 메이커 v2.3.1 사용법"),
           text_of("사용법.txt").splitlines()[0])
     check("사용법에 ■ v2.2.0 절", "■ v2.2.0" in text_of("사용법.txt"), "")
-    check("맥 사용법 제목 v2.2.0 이상", text_of("맥_사용법.txt").splitlines()[0].strip().startswith(("쇼츠 메이커 v2.2.0", "쇼츠 메이커 v2.3.0")),
+    check("맥 사용법 제목 v2.2.0 이상", text_of("맥_사용법.txt").splitlines()[0].strip().startswith(("쇼츠 메이커 v2.2.0", "쇼츠 메이커 v2.3.0", "쇼츠 메이커 v2.3.1")),
           text_of("맥_사용법.txt").splitlines()[0])
     check("버전 이력에 v2.2.0", "| v2.2.0 |" in text_of("docs/version-history.md"), "")
     notes = HERE / "docs/release-notes-v2.2.0.md"
