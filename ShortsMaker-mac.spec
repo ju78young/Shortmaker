@@ -98,6 +98,7 @@ hiddenimports += [
     "mode_ui", "landscape_maker", "thumbnail_maker", "ui_widgets", "updater",
     "layout_prefs", "layout_editor", "pattern_segments", "article_match",
     "net_ssl", "scroll_util", "live_stt", "live_video", "studio_detect", "face_anchor",
+    "auto_validate",
     "face_insight", "newsdesk_sync", "preview_play", "gdrive_copy", "help_ui",
     "certifi",
     "mlx_whisper", "mlx.core", "scipy", "scipy.signal", "numba", "llvmlite",

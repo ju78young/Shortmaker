@@ -86,6 +86,7 @@ APP_FILES = [
     "edit_tools.py", "nle_export.py", "article_segments.py",
     "pattern_segments.py", "article_match.py",
     "watcher.py", "live_stt.py", "live_video.py", "studio_detect.py", "face_anchor.py", "face_insight.py",
+    "auto_validate.py",
     "end_screen.py",
     "newsdesk_sync.py", "preview_play.py", "gdrive_copy.py",
     # v2.1.5 — 장면 전환 모델 · 앱 안 미리보기 재생 · 영상에서 얼굴/끝 화면 뽑기
@@ -706,6 +707,7 @@ def verify(exe: Path) -> bool:
             "ShortsMaker.pyw", "shorts_maker.py", "mode_ui.py", "youtube_panel.py",
             "landscape_maker.py", "cohere_stt.py",
             "live_stt.py", "live_video.py", "studio_detect.py", "help_ui.py",
+            "auto_validate.py",
             "thumbnail_maker.py", "bootstrap.py", "license_config.json",
             "ui_widgets.py", "license_manager.py", "license_ui.py",
             "youtube_uploader.py", "updater.py",
